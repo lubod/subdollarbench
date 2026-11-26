@@ -522,7 +522,9 @@ not planned.
   **Free models on their own board** (operator, 2026-11-26: "add also
   free models but separate from paid table"): round 98 drafted, then
   withdrawn (operator, 2026-11-26: "ignore free models and paid
-  nemotron-3.5-super-v"). No free track and no nemotron in `.53`.
+  nemotron-3.5-super-v"). No free track in `.53`. Then "add paid
+  nemotron": nvidia/nemotron-3.5-super-vl joins the line-up last (row
+  `e4c886f`, pin `primeintellect/nvfp4`, $0.15/$0.45, cache read $0.02).
   **3 careers in parallel from now** (operator, 2026-11-26: "each model
   should run 3 careers in parallel from now on, it seems to be ok"):
   from glm on, one grid with `--lanes 3` and cap $13.5. Muse-ember's
