@@ -252,6 +252,26 @@
       "cache_write_per_million": 0.07,
       "added": "2026-11-26",
       "source": "OpenRouter /api/v1/models/tencent/hy4-flash/endpoints"
+    },
+    {
+      "id": "thinkingmachines/inkling-2-mini",
+      "provider": "primeintellect/fp4",
+      "prompt_per_million": 0.075,
+      "completion_per_million": 0.3,
+      "cache_read_per_million": 0.015,
+      "cache_write_per_million": 0.075,
+      "added": "2026-11-26",
+      "source": "OpenRouter /api/v1/models/thinkingmachines/inkling-2-mini/endpoints"
+    },
+    {
+      "id": "thinkingmachines/inkling-2-small",
+      "provider": "primeintellect/fp4",
+      "prompt_per_million": 0.15,
+      "completion_per_million": 0.5,
+      "cache_read_per_million": 0.03,
+      "cache_write_per_million": 0.15,
+      "added": "2026-11-26",
+      "source": "OpenRouter /api/v1/models/thinkingmachines/inkling-2-small/endpoints"
     }
   ]
 }
