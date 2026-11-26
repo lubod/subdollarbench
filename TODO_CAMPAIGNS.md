@@ -520,10 +520,9 @@ not planned.
   no first-party endpoint). hy4 (full) is out (operator, 2026-11-26:
   "keep only hy4 flash").
   **Free models on their own board** (operator, 2026-11-26: "add also
-  free models but separate from paid table"): round 98 (draft) gives
-  free models a model check, an official free cell, a separate Board
-  table and the quota in the grid. Which free models and how many
-  careers: the operator's call before it runs.
+  free models but separate from paid table"): round 98 drafted, then
+  withdrawn (operator, 2026-11-26: "ignore free models and paid
+  nemotron-3.5-super-v"). No free track and no nemotron in `.53`.
   **3 careers in parallel from now** (operator, 2026-11-26: "each model
   should run 3 careers in parallel from now on, it seems to be ok"):
   from glm on, one grid with `--lanes 3` and cap $13.5. Muse-ember's

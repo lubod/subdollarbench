@@ -96,4 +96,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [95](95.md) | Rules `.52`: one store loss cannot poison a career | merged |
 | [96](96.md) | A messy rehearsal: catch real-candidate bugs before paid runs | merged |
 | [97](97.md) | The replay fixtures' history and the grid self-test | merged |
-| [98](98.md) | Free models get their own board | draft |
+| [98](98.md) | Free models get their own board | withdrawn |
