@@ -500,3 +500,23 @@ not planned.
   verification and the rollback snapshot kept the damage. Grid stopped
   at 04:21 CET hold; careers 1-2 never started; about $2.84 real spent.
   Round 95 (`.52`) first, then mimo again.
+
+- **2026-11-26, mimo `.53` done** (3 careers): 68.6 / 23.8 / 70.0,
+  median 68.6; $8.97 real (the hidden 0-point phase included). The
+  third career's first run scored 0 (no `Cargo.lock`, the model's
+  contract miss), was hidden by the guard and re-run on the operator's
+  "rerun". The checker found 0 red flags.
+
+- **The `.53` line-up** (operator, 2026-11-26: "keep just luna, add
+  deepseek, hy4 flash, check for other model, inkling?"): gpt-6-luna-pro
+  is out. In order, each on the operator's word: meta/muse-ember
+  (running, started 09:14 CET), glm-5.3-flash, qwen3.8-flash,
+  gpt-6-luna, tencent/hy4-flash (new row `9c20dc8`, pin `tencent/fp8`,
+  base $0.07/$0.281; launch discount 50 %), minimax-m3.1-flash
+  (off-peak), claude-haiku-5.5, deepseek-v4.1-flash-1017 (`.53` rerun,
+  off-peak). Open: hy4 (full) kept or replaced by hy4-flash;
+  thinkingmachines/inkling-2-mini (new 2026-11-21, $0.075/$0.30, pin
+  candidates `primeintellect/fp4` or `relace/fp4`; no first-party
+  endpoint) on the operator's word. Every model check is stale and
+  `model-check.sh` refuses beside a running grid, so each check runs in
+  the gap before its model's grid.
