@@ -514,9 +514,17 @@ not planned.
   gpt-6-luna, tencent/hy4-flash (new row `9c20dc8`, pin `tencent/fp8`,
   base $0.07/$0.281; launch discount 50 %), minimax-m3.1-flash
   (off-peak), claude-haiku-5.5, deepseek-v4.1-flash-1017 (`.53` rerun,
-  off-peak). Open: hy4 (full) kept or replaced by hy4-flash;
-  thinkingmachines/inkling-2-mini (new 2026-11-21, $0.075/$0.30, pin
-  candidates `primeintellect/fp4` or `relace/fp4`; no first-party
-  endpoint) on the operator's word. Every model check is stale and
+  off-peak), thinkingmachines/inkling-2-mini and inkling-2-small
+  (operator, 2026-11-26 "add inkling mini and also small"; rows
+  `3e602b3`, pin `primeintellect/fp4`, $0.075/$0.30 and $0.15/$0.50;
+  no first-party endpoint). Open: hy4 (full) kept or replaced by
+  hy4-flash.
+  **3 careers in parallel from now** (operator, 2026-11-26: "each model
+  should run 3 careers in parallel from now on, it seems to be ok"):
+  from glm on, one grid with `--lanes 3` and cap $13.5. Muse-ember's
+  career 0 was already running alone, so its careers 1-2 start on 2
+  lanes when it ends clean (`~/sdb-cmp/post53mb.sh`); `grid.sh` starts
+  lanes at worker 1 (`WORKER_BASE=1`), so a second grid cannot run
+  beside it. Every model check is stale and
   `model-check.sh` refuses beside a running grid, so each check runs in
   the gap before its model's grid.
