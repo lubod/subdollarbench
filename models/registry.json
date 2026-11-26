@@ -272,6 +272,16 @@
       "cache_write_per_million": 0.15,
       "added": "2026-11-26",
       "source": "OpenRouter /api/v1/models/thinkingmachines/inkling-2-small/endpoints"
+    },
+    {
+      "id": "nvidia/nemotron-3.5-super-vl",
+      "provider": "primeintellect/nvfp4",
+      "prompt_per_million": 0.15,
+      "completion_per_million": 0.45,
+      "cache_read_per_million": 0.02,
+      "cache_write_per_million": 0.15,
+      "added": "2026-11-26",
+      "source": "OpenRouter /api/v1/models/nvidia/nemotron-3.5-super-vl/endpoints"
     }
   ]
 }
