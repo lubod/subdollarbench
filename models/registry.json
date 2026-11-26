@@ -242,6 +242,16 @@
       "cache_write_per_million": 0.0,
       "added": "2026-11-23",
       "source": "OpenRouter /api/v1/models/inclusionai/ling-3.2-flash:free/endpoints"
+    },
+    {
+      "id": "tencent/hy4-flash",
+      "provider": "tencent/fp8",
+      "prompt_per_million": 0.07,
+      "completion_per_million": 0.281,
+      "cache_read_per_million": 0.003,
+      "cache_write_per_million": 0.07,
+      "added": "2026-11-26",
+      "source": "OpenRouter /api/v1/models/tencent/hy4-flash/endpoints"
     }
   ]
 }
