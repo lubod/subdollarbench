@@ -517,8 +517,13 @@ not planned.
   off-peak), thinkingmachines/inkling-2-mini and inkling-2-small
   (operator, 2026-11-26 "add inkling mini and also small"; rows
   `3e602b3`, pin `primeintellect/fp4`, $0.075/$0.30 and $0.15/$0.50;
-  no first-party endpoint). Open: hy4 (full) kept or replaced by
-  hy4-flash.
+  no first-party endpoint). hy4 (full) is out (operator, 2026-11-26:
+  "keep only hy4 flash").
+  **Free models on their own board** (operator, 2026-11-26: "add also
+  free models but separate from paid table"): round 98 (draft) gives
+  free models a model check, an official free cell, a separate Board
+  table and the quota in the grid. Which free models and how many
+  careers: the operator's call before it runs.
   **3 careers in parallel from now** (operator, 2026-11-26: "each model
   should run 3 careers in parallel from now on, it seems to be ok"):
   from glm on, one grid with `--lanes 3` and cap $13.5. Muse-ember's
