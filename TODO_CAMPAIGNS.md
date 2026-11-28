@@ -556,3 +556,10 @@ not planned.
   not found, retried by the grid. Next-round candidates: name a local
   proxy fault apart from a provider one; the checker's R5 counts grading
   time as a turn (muse, 2,070 s from READY to the verdict).
+
+- **2026-11-28, "go mimo"** (operator, on the option "runs after glm"):
+  mimo's original third `.53` career continues at phase 2 once glm's 12
+  phases are all `ok` (`~/sdb-cmp/post53b2.sh`: model check first, one
+  lane, ledger `runs/.grid-v53b-mimo-ledger.tsv`, cap $9). Queued before
+  glm's report on that word. An unfinished visible career keeps its model
+  out of `ranked_models` (`src/report/grid.rs:3169`).
