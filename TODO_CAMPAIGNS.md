@@ -534,3 +534,12 @@ not planned.
   beside it. Every model check is stale and
   `model-check.sh` refuses beside a running grid, so each check runs in
   the gap before its model's grid.
+
+- **2026-11-28, glm `.53`: a 0-point phase counted** (operator "1"):
+  career 1's phase 2 scored 0 (the catch-up of stage 1 failed with `ERR
+  syntax` on `... and (...) Or (...)`; stages 7-10 all need stage 1, so
+  the phase was 0 by `needs`). The guard held it; the operator chose to
+  count it. The ledger row's stop was marked `ok` (backup and the hidden
+  marker in `.git/sdb-gates/holds/`), and career 1 continues at phase 3
+  after grid53g ends (`~/sdb-cmp/post53g2.sh`, one lane, same ledger).
+  Hiding and re-running only failed careers would bias a model upward.
