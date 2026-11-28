@@ -1005,3 +1005,21 @@ The benchmark answers "what does a dollar buy" (round 23):
   removed round 35's two bench-host skips and added
   `r37_f1_worker_ports_do_not_collide`; round 43 deleted the retired
   verifiers, so coverage measures the whole active tree.
+
+## 42. A model's own low score is never re-run (2026-11-28)
+
+- **Why** (operator, 2026-11-28: "rule, continue mimo c3"): mimo's third
+  `.53` career scored 0 on phase 1 (no `Cargo.lock`, its own contract
+  miss) and was hidden and re-run (70.0). glm's second career then scored
+  0 on phase 2 (its parser failed `WHERE ... and ... Or ...`). Re-running
+  only the careers that went badly keeps the good draws and drops the bad
+  ones: one re-run moved mimo's median from 23.8 to 68.6.
+- **Rule:** a career is re-run only for a harness, grader or provider
+  fault (a `provider_fault`, a harness fault, a grader bug shown by
+  evidence). A low or zero score the model caused stands. When the guard
+  holds on a model-caused 0, the reviewer shows the evidence, the
+  operator confirms, the ledger row's stop is marked `ok` (the backup and
+  the hidden marker go to `<git-common-dir>/sdb-gates/holds/`), the phase
+  is unhidden, and the career continues from that phase.
+- **Mimo:** the re-run career (`runs/.grid-v53c-mimo-ledger.tsv`, 70.0)
+  is hidden; the original third career continues from its phase 1.

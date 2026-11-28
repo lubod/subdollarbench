@@ -178,6 +178,11 @@ A round's "done" record lives in its round file, not in
   for it, then the operator's word; no round. Changing an **existing**
   model's row is a reviewed change (a round), because it changes that
   model's results; its running careers refuse the changed row.
+- **A model's own low score stands** (operator, 2026-11-28, DECISIONS
+  #42): a career is re-run only for a harness, grader or provider fault,
+  never for a low or zero score the model caused. A guard hold on a
+  model-caused 0 is confirmed by the operator, the row's stop is marked
+  `ok`, the phase unhidden, and the career continues.
 - **Long jobs outlive the session** (`docs/DECISIONS.md` #24): the flake
   bar, the load bar, the grid and multi-hour probes start through
   `scripts/detach.sh <name> -- <command...>`. It runs them as a systemd
