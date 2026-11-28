@@ -543,3 +543,16 @@ not planned.
   marker in `.git/sdb-gates/holds/`), and career 1 continues at phase 3
   after grid53g ends (`~/sdb-cmp/post53g2.sh`, one lane, same ledger).
   Hiding and re-running only failed careers would bias a model upward.
+
+- **2026-11-28, glm `.53`: a second 0-point phase counted** (operator
+  "count"): ledger career 0's phase 2 (the stage 1 catch-up answered `ERR
+  internal` instead of `ERR syntax` to a malformed `INSERT`; 7-10 skipped
+  by `needs`). Row marked `ok`, unhidden; phases 3-4 follow grid53g
+  (`~/sdb-cmp/post53g2.sh`). Its first phase-1 run was lost to a power
+  cut (2026-11-28 16:42 UTC) with stages 0-4 full and restarted; career
+  2's phase-1 run was lost and restarted too. Ledger career 1's phase 4
+  was a `provider_fault` that the log shows as local: `getaddrinfo
+  ETIMEOUT egress-proxy` (11 empty responses in 90 turns, stage 19); cause
+  not found, retried by the grid. Next-round candidates: name a local
+  proxy fault apart from a provider one; the checker's R5 counts grading
+  time as a turn (muse, 2,070 s from READY to the verdict).
