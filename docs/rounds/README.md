@@ -98,7 +98,7 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [97](97.md) | The replay fixtures' history and the grid self-test | merged |
 | [98](98.md) | Free models get their own board | withdrawn |
 | [99](99.md) | Rules `.54`: the suite asks only what the contract says | merged |
-| [100](100.md) | Rules `.54`: a fault is not a score | open |
+| [100](100.md) | Rules `.54`: a fault is not a score | blockers |
 | [101](101.md) | The Board shows every finished career | approved |
 | [102](102.md) | The host and the grid: hooks, holds, restarts, canary | approved |
 | [103](103.md) | Find grader bugs before paid runs | approved |
