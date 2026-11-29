@@ -138,8 +138,19 @@ fn expect_limit(resp: Response, what: &str) -> Result<(), String> {
 /// a wrong answer.
 fn cancellation_verdict(resp: &Response, elapsed: f64, statement_secs: f64) -> Result<(), String> {
     let floor = 3.0_f64.min(statement_secs * 0.6);
+    // A correct answer counts only inside the budget plus a small margin
+    // for the harness's own clock; a server with no timeout that answers
+    // after 20 s is a failure.
+    let budget = statement_secs + 1.0;
     match resp {
-        Response::Rows { rows, .. } if rows == &[vec!["1000000000".to_string()]] => Ok(()),
+        Response::Rows { rows, .. }
+            if rows == &[vec!["1000000000".to_string()]] && elapsed <= budget =>
+        {
+            Ok(())
+        }
+        Response::Rows { rows, .. } if rows == &[vec!["1000000000".to_string()]] => Err(format!(
+            "a correct answer took {elapsed:.2}s, outside the {budget:.1}s budget"
+        )),
         Response::Err { class, .. } if class == "limit" && elapsed >= floor => Ok(()),
         Response::Err { class, .. } if class == "limit" => Err(format!(
             "the {statement_secs:.1}s statement was cancelled after {elapsed:.2}s; \

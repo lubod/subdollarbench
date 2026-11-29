@@ -291,6 +291,10 @@ fn r99_a3_cancellation_verdicts() {
         "a correct fast answer must pass"
     );
     assert!(
+        cancellation_verdict(&rows("1000000000"), 7.0, 5.0).is_err(),
+        "a correct answer outside the budget must fail"
+    );
+    assert!(
         cancellation_verdict(&rows("1"), 0.4, 5.0).is_err(),
         "a wrong answer must fail"
     );

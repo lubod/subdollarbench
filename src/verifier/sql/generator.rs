@@ -1510,7 +1510,14 @@ impl Generator {
                 let k = 1 + self.rng.below(room as u64);
                 (format!("({} + {k})", c.name), 0, b + k as u128)
             }
-            _ => (format!("{}({})", self.kw("length"), c.name), 0, 20),
+            // R99-1: LENGTH is a text operation; an INTEGER key stays
+            // the column itself.
+            _ if c.ty == Ty::Text => (
+                format!("{}({})", self.kw("length"), c.name),
+                0,
+                b.min(TEXT_BOUND),
+            ),
+            _ => (c.name.clone(), 0, b),
         }
     }
 
@@ -2605,9 +2612,6 @@ impl Generator {
                 }
             }
         };
-        if std::env::var("SDB_PROBE_DEBUG").ok().as_deref() == Some("1") {
-            eprintln!("PROBE which={which} sql={sql}");
-        }
         self.stmt(sql, Kind::Probe, false)
     }
 
