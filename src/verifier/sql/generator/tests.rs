@@ -1243,35 +1243,31 @@ fn r99_a2_no_mixed_types() {
 /// `INNER JOIN`, never a bare `JOIN`.
 #[test]
 fn r99_a4_inner_join_only() {
-    use regex::Regex;
-    let join = Regex::new(r"(?i)\bjoin\b").unwrap();
+    // R99-6: the whole file without its comment lines, so a query on a
+    // line of its own (or continued over two) is scanned too.
+    let bare = regex::Regex::new(r"(\S+)\s+JOIN\b").unwrap();
+    let any = regex::Regex::new(r"\bJOIN\b").unwrap();
     for file in ["security.rs", "memory.rs", "perfscore.rs"] {
         let path = format!("{}/src/verifier/sql/{file}", env!("CARGO_MANIFEST_DIR"));
-        let text = std::fs::read_to_string(&path).unwrap();
-        for line in text.lines() {
-            let upper = line.to_ascii_uppercase();
-            if line.trim_start().starts_with("//")
-                || line.trim_start().starts_with('"')
-                || (!upper.contains("SELECT") && !upper.contains("FROM"))
-            {
-                continue;
-            }
-            for m in join.find_iter(line) {
-                let before = line[..m.start()].trim_end();
-                let word = before
-                    .split_whitespace()
-                    .last()
-                    .unwrap_or("")
-                    .to_ascii_uppercase();
-                assert!(
-                    matches!(
-                        word.as_str(),
-                        "INNER" | "LEFT" | "RIGHT" | "FULL" | "CROSS" | "OUTER"
-                    ),
-                    "{file}: a bare JOIN in {line:?}"
-                );
-            }
+        let text: String = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .map(|l| l.trim_end_matches('\\').to_string() + "\n")
+            .collect();
+        let joins = any.find_iter(&text).count();
+        assert!(joins > 0, "{file}: no JOIN found, the scan is blind");
+        let mut stated = 0usize;
+        for c in bare.captures_iter(&text) {
+            let word = c[1].trim_start_matches('"');
+            assert!(
+                matches!(word, "INNER" | "LEFT" | "OUTER"),
+                "{file}: a bare JOIN in {:?}",
+                &c[0]
+            );
+            stated += 1;
         }
+        assert_eq!(stated, joins, "{file}: a JOIN the scan did not judge");
     }
 }
 
