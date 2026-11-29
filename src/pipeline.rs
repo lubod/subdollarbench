@@ -1541,6 +1541,8 @@ pub struct PipelineOutput {
     pub stop_reason: Option<String>,
     /// R48 F2: seconds spent waiting for the host grading lock.
     pub grading_wait_s: f64,
+    /// R100 B6: seconds spent grading, the lock waits included.
+    pub grading_total_s: f64,
     /// R95 F2: the last verification left a store that passed the upgrade
     /// check at the end of a fully passed ticket (see
     /// `VerificationOutcome::store_verified`).
@@ -1568,11 +1570,6 @@ pub(crate) fn provider_fault_line(reason: &str) -> String {
     format!("provider transport: {reason}")
 }
 
-/// R100-8: a repair's wait is recorded whether it succeeded or failed.
-fn add_grading_wait(total: &mut f64, wait_s: f64) {
-    *total += wait_s.max(0.0);
-}
-
 /// R100 B5: a repair's cache writes join the stage's recorded totals.
 fn absorb_repair_cache_writes(
     omp: &mut crate::sandbox::omp::OmpSessionStats,
@@ -1591,16 +1588,6 @@ fn insensitive_suite_error(stage: u32, narrow: bool) -> String {
             "feature (whole-file fallback)"
         }
     )
-}
-
-/// R100 B6: grading time extends a ticket's deadline; only the grading
-/// wait is added (the sessions together stay bounded by the original
-/// agent time).
-fn extend_ticket_deadline(
-    deadline: Option<std::time::Instant>,
-    grading_wait_s: f64,
-) -> Option<std::time::Instant> {
-    deadline.map(|d| d + std::time::Duration::from_secs_f64(grading_wait_s.max(0.0)))
 }
 
 fn agent_error_end(e: &anyhow::Error) -> AgentErrorEnd {
@@ -1667,6 +1654,8 @@ pub struct VerificationOutcome {
     pub pass_rate: f64,
     /// R48 F2: seconds this verification waited for the grading lock.
     pub grading_wait_s: f64,
+    /// R100 B6: this verification's whole length, the lock wait included.
+    pub grading_total_s: f64,
     pub passed_stages: u32,
     pub total_stages: u32,
     pub stage_results: Vec<crate::verifier::StageResult>,
@@ -1892,8 +1881,9 @@ impl BenchmarkPipeline {
             let extra_throughput: Option<f64> = None;
             let extra_robustness: Vec<crate::verifier::StageResult> = Vec::new();
             let mut infra_error = false;
-            // R100-7: the whole grading time (lock wait + verification)
-            // extends the ticket's deadline, not the lock wait alone.
+            // R100 B6: the whole verification moves the ticket's deadline;
+            // the lock wait alone is excluded from the phase wall.
+            let mut grading_wait_s = 0.0f64;
             let grading_start = std::time::Instant::now();
 
             // A campaign ticket is judged on its acceptance subset; the
@@ -1954,7 +1944,10 @@ impl BenchmarkPipeline {
                     let path = crate::grading::lock_path();
                     match tokio::task::spawn_blocking(move || crate::grading::acquire(&path)).await
                     {
-                        Ok(Ok(lock)) => Some(lock),
+                        Ok(Ok(lock)) => {
+                            grading_wait_s = lock.wait.as_secs_f64();
+                            Some(lock)
+                        }
                         // A lock we cannot take is a harness fault, never a
                         // quiet unlocked grading run.
                         Ok(Err(e)) => {
@@ -3700,7 +3693,8 @@ impl BenchmarkPipeline {
                 disqualification_reason,
                 infra_error,
                 store_verified,
-                grading_wait_s: grading_start.elapsed().as_secs_f64(),
+                grading_wait_s,
+                grading_total_s: grading_start.elapsed().as_secs_f64(),
             }
         })
     }
@@ -3962,8 +3956,10 @@ impl BenchmarkPipeline {
         let mut harness_fault: Option<String> = None;
         // R93 G2: one absolute deadline for the ticket's first and repair
         // sessions; the repair gets only the remainder.
-        let mut ticket_deadline =
-            crate::scoring::ticket_deadline(std::time::Instant::now(), config.timeout_min);
+        let mut clock = crate::scoring::TicketClock::start(crate::scoring::ticket_deadline(
+            std::time::Instant::now(),
+            config.timeout_min,
+        ));
         // Campaign rounds (§5.1 of gui-spec.md): one record per
         // verification, the initial try and every repair round.
         let mut campaign_rounds: Vec<crate::report::archive::CampaignRound> = Vec::new();
@@ -3994,7 +3990,7 @@ impl BenchmarkPipeline {
                         None
                     },
                     max_effective_usd: None,
-                    timeout_seconds: ticket_deadline.and_then(|d| {
+                    timeout_seconds: clock.deadline.and_then(|d| {
                         crate::scoring::remaining_session_seconds(d, std::time::Instant::now())
                     }),
                 };
@@ -4137,7 +4133,6 @@ impl BenchmarkPipeline {
         // References are only for the agent and the bench: detach them
         // while verifying so a candidate cannot proxy to `ref-*`.
         sandbox.detach_references();
-        let mut grading_wait_s = 0.0f64;
         let mut v_outcome = if agent_never_ran {
             // Round-13 R1: nothing the agent touched exists to grade; a
             // fault outcome carries no stage results.
@@ -4157,6 +4152,7 @@ impl BenchmarkPipeline {
                 infra_error: true,
                 store_verified: false,
                 grading_wait_s: 0.0,
+                grading_total_s: 0.0,
             }
         } else {
             Self::run_verification(
@@ -4187,10 +4183,8 @@ impl BenchmarkPipeline {
             )
             .await
         };
-        grading_wait_s += v_outcome.grading_wait_s;
-        // R100 B6: grading time (lock wait and verification) never eats
-        // the ticket's repair/lite budget.
-        ticket_deadline = extend_ticket_deadline(ticket_deadline, v_outcome.grading_wait_s);
+        // R100 B6: grading never uses up the ticket's repair or lite.
+        clock.graded(v_outcome.grading_wait_s, v_outcome.grading_total_s);
         campaign_rounds.push(crate::report::archive::CampaignRound {
             round: 0,
             passed_stages: v_outcome.passed_stages,
@@ -4290,10 +4284,10 @@ impl BenchmarkPipeline {
                         crate::scoring::TurnAllowance::Uncapped => None,
                         crate::scoring::TurnAllowance::Capped(n) => Some(n),
                     };
-                    let repair_timeout = ticket_deadline.and_then(|d| {
+                    let repair_timeout = clock.deadline.and_then(|d| {
                         crate::scoring::remaining_session_seconds(d, std::time::Instant::now())
                     });
-                    if ticket_deadline.is_some() && repair_timeout.is_none() {
+                    if clock.deadline.is_some() && repair_timeout.is_none() {
                         logger.log(&format!(
                             "[LIMIT] Repair round {round} not started: the ticket's wall passed"
                         ));
@@ -4541,11 +4535,8 @@ impl BenchmarkPipeline {
                     }
 
                     sandbox.reattach_references();
-                    // R100 B6: a successful repair's grading wait counts
-                    // too, and extends the next round's deadline.
-                    add_grading_wait(&mut grading_wait_s, next_outcome.grading_wait_s);
-                    ticket_deadline =
-                        extend_ticket_deadline(ticket_deadline, next_outcome.grading_wait_s);
+                    // R100 B6: on both paths, the successful repair's too.
+                    clock.graded(next_outcome.grading_wait_s, next_outcome.grading_total_s);
                     if next_outcome.pass_rate >= 100.0 {
                         logger.log(&format!(
                         "[FEEDBACK] SUCCESS! Candidate surgically repaired to 100.0% stage pass in round {}!",
@@ -5084,7 +5075,8 @@ impl BenchmarkPipeline {
             harness_fault,
             max_call_usd: omp_stats.max_call_usd,
             stop_reason,
-            grading_wait_s,
+            grading_wait_s: clock.lock_wait_s,
+            grading_total_s: clock.grading_s,
             store_verified: v_outcome.store_verified,
         })
     }

@@ -1273,6 +1273,7 @@ fn r88_stage_outcome(out: crate::pipeline::PipelineOutput) -> crate::campaign::S
         failure: None,
         harness_fault: out.harness_fault.clone(),
         grading_wait_s: out.grading_wait_s,
+        grading_total_s: out.grading_total_s,
     }
 }
 

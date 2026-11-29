@@ -5725,37 +5725,6 @@ fn r100_b2_disk_fill_verified() {
     assert_eq!(room.status.code(), Some(9), "{room:?}");
 }
 
-/// R100 B6: grading time extends the repair/lite deadline, not the agent
-/// sessions' own budget.
-#[test]
-fn r100_b6_lock_wait_keeps_repair() {
-    let base = std::time::Instant::now();
-    let extended = extend_ticket_deadline(Some(base), 120.0).unwrap();
-    assert_eq!(extended - base, std::time::Duration::from_secs(120));
-    assert!(extend_ticket_deadline(None, 120.0).is_none());
-}
-
-/// R100 B6: the extension equals the grading wait, so a ticket gains no
-/// agent time.
-#[test]
-fn r100_b6_sessions_still_bounded() {
-    let base = std::time::Instant::now();
-    let extended = extend_ticket_deadline(Some(base), 30.0).unwrap();
-    assert_eq!(extended - base, std::time::Duration::from_secs(30));
-    assert_eq!(
-        extend_ticket_deadline(Some(base), 0.0).unwrap() - base,
-        std::time::Duration::ZERO
-    );
-}
-
-/// R100 B6: a repair's wait is added to grading_wait_s.
-#[test]
-fn r100_b6_successful_repair_wait_counted() {
-    let mut total = 0.0f64;
-    add_grading_wait(&mut total, 2.25);
-    assert!((total - 2.25).abs() < 1e-9, "{total}");
-}
-
 /// R100 B3: the feature diff runs from the nearest **harness-author**
 /// ancestor, so a model's own commit between them is part of it.
 #[test]

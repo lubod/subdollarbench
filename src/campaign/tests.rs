@@ -1029,6 +1029,7 @@ fn outcome(passed: bool, result_ids: &[(u32, bool)]) -> StageOutcome {
         git_commit: Some("abc1234".into()),
         git_stat: Some("1 file changed".into()),
         grading_wait_s: 0.0,
+        grading_total_s: 0.0,
     }
 }
 
