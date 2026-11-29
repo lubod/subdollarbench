@@ -27,8 +27,15 @@ mod graded_hash;
 ///   ticket 2 passed; every deliberate error probe breaks exactly one
 ///   rule (the good row of the atomicity probe is constraint-free and
 ///   the duplicate-key probe repeats a non-NULL fresh key; probe 3's
-///   table has two columns). Round 100 adds the fault and score fixes
-///   under the same version.
+///   table has two columns). Round 100: a session that ends on a dead
+///   provider connection is resumed twice, then the phase is a provider
+///   fault; a container that never started, a billing proxy that died and
+///   an undecided ticket 15 are faults, not zeros (ticket 15 diffs from the
+///   harness's previous commit, then reverts `src/` to the tree before the
+///   feature); the disk fill is verified; ticket 12's reader may answer
+///   `ERR txn` after `ERR busy`; ticket 18's clean close is a refusal and a
+///   hang is not; ticket 19's freeze is measured; repairs pay their cache
+///   writes; grading time never uses up a ticket's deadline.
 ///   Why: the whole-project review's `.53` evidence (false negatives in
 ///   the generator and the harness's own queries) — operator, 2026-11-29:
 ///   "adopt and open 99-103".
