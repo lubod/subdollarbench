@@ -568,3 +568,11 @@ not planned.
   $13.5, pin `alibaba/us-east-1`) queued behind mimo's third career, in
   one unit with it (`~/sdb-cmp/queue53.sh`, replaces `post53b2`). It
   starts only when glm's and mimo's phases are all `ok`.
+
+- **2026-11-29, "doit"**: keep the `.53` grid running, no fix-and-rerun.
+  **Before publishing, note:** mimo career 1's ticket 15 (5 points, 68.6
+  of 76) is *unproven*: no revert compiled, recorded as the model's own
+  failure against round 92 F2's wording. Round 99 (draft) takes it after
+  the line-up, with the false holds, the perf label and the proxy fault.
+  Stop and fix sooner if another career fails ticket 15 this way or a
+  grader bug changes a model's median.
