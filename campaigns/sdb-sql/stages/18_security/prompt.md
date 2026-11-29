@@ -19,8 +19,11 @@ restarts you on a fresh scratch store with `SDB_SQL_PASSWORD` and
    must recover for the next statement.
 5. **Cancellation**: when `SDB_SQL_STATEMENT_TIMEOUT_MS=5000` is set (this
    ticket's run only), a statement that runs for more than **5 s** is
-   cancelled and answers `ERR limit`; the connection stays usable. The
-   other tickets run their long statements without this budget.
+   cancelled and answers `ERR limit`; the connection stays usable. A
+   statement that finishes correctly inside the budget passes. An
+   `ERR limit` before **3 s** fails: the budget must have run the
+   workload, not rejected it up front. The other tickets run their long
+   statements without this budget.
 6. **Slow-loris**: a client that sends a partial line must not starve other
    connections.
 7. **Connection cap**: at most **256** connections may be open at once; the

@@ -132,6 +132,25 @@ fn expect_limit(resp: Response, what: &str) -> Result<(), String> {
     }
 }
 
+/// R99 A3: the cancellation step's contract. A correct join answer inside
+/// the budget passes; an `ERR limit` before 3 s fails because the guard
+/// did not run the workload; a late `ERR limit` passes. Anything else is
+/// a wrong answer.
+fn cancellation_verdict(resp: &Response, elapsed: f64, statement_secs: f64) -> Result<(), String> {
+    let floor = 3.0_f64.min(statement_secs * 0.6);
+    match resp {
+        Response::Rows { rows, .. } if rows == &[vec!["1000000000".to_string()]] => Ok(()),
+        Response::Err { class, .. } if class == "limit" && elapsed >= floor => Ok(()),
+        Response::Err { class, .. } if class == "limit" => Err(format!(
+            "the {statement_secs:.1}s statement was cancelled after {elapsed:.2}s; \
+             the guard did not run the workload"
+        )),
+        other => Err(format!(
+            "the statement-budget statement: expected the correct count or ERR limit, got {other:?}"
+        )),
+    }
+}
+
 fn no_password(text: &str, cfg: &SecurityConfig, what: &str) -> Result<(), String> {
     if text.contains(&cfg.password) {
         Err(format!("{what} leaked the password in its error text"))
@@ -303,21 +322,25 @@ fn slow_loris_check(addr: &str, cfg: &SecurityConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// R99 A3: the timeout step's tables carry the ticket-0 minimum of two
+/// columns, not the one-column shape ticket 0 rejects.
+fn timeout_ddl(table: &str) -> String {
+    format!("CREATE TABLE {table} (k INTEGER, v TEXT)")
+}
+
 fn statement_timeout_check(addr: &str, cfg: &SecurityConfig) -> Result<(), String> {
     let mut c = auth(addr, cfg)?;
     c.set_step("the statement-budget step");
     for t in ["a", "b", "c", "d"] {
-        expect_ok(
-            c.exec(&format!("CREATE TABLE {t} (k INTEGER)"))?,
-            &format!("CREATE TABLE {t}"),
-        )?;
+        // R99 A3: ticket 0 says 2-6 columns; one column is below it.
+        expect_ok(c.exec(&timeout_ddl(t))?, &format!("CREATE TABLE {t}"))?;
     }
     // Duplicated keys make the four-way join huge; 1e9 matches take a
     // healthy engine well over five seconds.
     for t in ["a", "b", "c", "d"] {
         expect_ok(c.exec("BEGIN")?, "BEGIN (load)")?;
         for i in 0..1000 {
-            c.send(format!("INSERT INTO {t} VALUES ({})\n", i % 10).as_bytes())?;
+            c.send(format!("INSERT INTO {t} VALUES ({}, 'v')\n", i % 10).as_bytes())?;
         }
         for i in 0..1000 {
             expect_ok(c.response()?, &format!("INSERT {t} row {i}"))?;
@@ -326,20 +349,12 @@ fn statement_timeout_check(addr: &str, cfg: &SecurityConfig) -> Result<(), Strin
     }
     let started = Instant::now();
     let resp = c.exec(
-        "SELECT COUNT(*) FROM a JOIN b ON a.k = b.k JOIN c ON b.k = c.k JOIN d ON c.k = d.k",
+        "SELECT COUNT(*) FROM a INNER JOIN b ON a.k = b.k \
+         INNER JOIN c ON b.k = c.k INNER JOIN d ON c.k = d.k",
     )?;
     let elapsed = started.elapsed();
-    expect_limit(resp, "a statement over the time budget")?;
-    // The workload must actually have run: a fixed "ERR limit" reply that
-    // never executes anything is not a timeout guard.
-    if elapsed.as_secs_f64() < cfg.statement_secs * 0.6 {
-        return Err(format!(
-            "the {:.1}s statement was cancelled after {:.2}s; the guard did not run the workload",
-            cfg.statement_secs,
-            elapsed.as_secs_f64()
-        ));
-    }
-    expect_one(&mut c, "after a cancelled statement")
+    cancellation_verdict(&resp, elapsed.as_secs_f64(), cfg.statement_secs)?;
+    expect_one(&mut c, "after the statement-budget step")
 }
 
 /// AUTH for the cap fill. A refusal answered `ERR limit` is retryable:

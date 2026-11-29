@@ -828,7 +828,7 @@ fn run_w3(
 ) -> (WorkloadResult, Option<String>) {
     let expected = join_expected(cfg.rows_w3_b);
     let sql = format!(
-        "SELECT a.g, COUNT(*), SUM(b.id) FROM {prefix}a a JOIN {prefix}b b ON a.id = b.aid \
+        "SELECT a.g, COUNT(*), SUM(b.id) FROM {prefix}a a INNER JOIN {prefix}b b ON a.id = b.aid \
          GROUP BY a.g ORDER BY a.g"
     );
     run_latency(

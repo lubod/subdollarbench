@@ -15,6 +15,25 @@ use std::path::{Path, PathBuf};
 mod graded_hash;
 
 /// Bump this whenever grading changes. History:
+/// - `2026-11-29.54`: rounds 99 and 100 share this version; 99 merges
+///   first. Round 99 makes the suite ask only what the ticket text says:
+///   a comma join declares every table (the link predicate stays in
+///   `WHERE`); a `HAVING` comparison uses the aggregate's type and
+///   `length` takes TEXT only; ticket 18's cancellation step uses
+///   two-column tables and accepts a correct fast answer (an `ERR limit`
+///   under 3 s still fails, now stated in the prompt); the harness's own
+///   joins use `INNER JOIN` (never a bare `JOIN`), ticket 8's text names
+///   the unknown-qualifier class, and a join emits `DISTINCT` only when
+///   ticket 2 passed; every deliberate error probe breaks exactly one
+///   rule (the good row of the atomicity probe is constraint-free and
+///   the duplicate-key probe repeats a non-NULL fresh key; probe 3's
+///   table has two columns). Round 100 adds the fault and score fixes
+///   under the same version.
+///   Why: the whole-project review's `.53` evidence (false negatives in
+///   the generator and the harness's own queries) — operator, 2026-11-29:
+///   "adopt and open 99-103".
+///   Score impact: careers restart at phase 1 under `.54`; the score
+///   rules, tiers and cap are unchanged.
 /// - `2026-11-22.53`: round 96. A ticket whose graceful stop damages the
 ///   store now fails that ticket: after the SIGTERM that follows the
 ///   sentinel write the candidate is restarted on the real store and the
@@ -960,7 +979,7 @@ mod graded_hash;
 /// - `2026-09-22.2`: DNS candidate joins run network (ref-dns reachable);
 ///   fail-fast forwarding guidance in the DNS prompt; stage-5 latency logging.
 ///
-pub const RULES_VERSION: &str = "2026-11-22.53";
+pub const RULES_VERSION: &str = "2026-11-29.54";
 
 /// R27 F3: the rules-page statement of the cap's price basis. Kept as a
 /// constant so the page, the proposal and the test cannot drift.

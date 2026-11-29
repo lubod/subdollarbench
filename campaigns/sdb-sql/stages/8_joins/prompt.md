@@ -14,8 +14,9 @@ tables** in one query.
    (the same operator rules as `WHERE`).
 4. **Qualified and bare names.** `a.x` (alias or table name) always
    resolves; a bare `x` resolves when exactly one source table has it,
-   and is `ERR ambiguous` when two do. An alias (`a`) may be used to join
-   a table to itself: `FROM t a, t b`.
+   and is `ERR ambiguous` when two do. An unknown qualifier (`zz.x`, where
+   `zz` is not a source) is `ERR no_column`. An alias (`a`) may be used to
+   join a table to itself: `FROM t a, t b`.
 5. **`SELECT *`** over a join lists every column of every table, in FROM
    order (duplicate names included).
 6. `WHERE`, `ORDER BY` (over output columns or source columns),
