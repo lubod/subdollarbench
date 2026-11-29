@@ -426,6 +426,9 @@ fn subquery_profile_emits_subqueries_and_probes() {
     assert!(in_list >= 8, "IN (list) rare: {in_list}");
     assert!(exists >= 8, "EXISTS rare: {exists}");
     assert!(not_forms >= 5, "negated forms rare: {not_forms}");
+    for l in probes.lines().filter(|l| l.contains("select")).take(8) {
+        eprintln!("PROBE {l}");
+    }
     for needle in [" in (select ", "exists (select ", "zz_gone", "zz_nocol"] {
         assert!(
             probes.contains(needle),

@@ -2522,6 +2522,66 @@ impl Generator {
                     self.kw("VALUES")
                 )
             }
+            23 => format!(
+                "{} ({} (*) {} zz_gone) {} {tname}",
+                self.kw("SELECT"),
+                self.kw("COUNT"),
+                self.kw("FROM"),
+                self.kw("FROM")
+            ),
+            24 => {
+                let col = cols[self.rng.below(cols.len() as u64) as usize]
+                    .name
+                    .clone();
+                format!(
+                    "{} * {} {tname} {} {col} {} ({} zz_nocol {} {tname})",
+                    self.kw("SELECT"),
+                    self.kw("FROM"),
+                    self.kw("WHERE"),
+                    self.kw("IN"),
+                    self.kw("SELECT"),
+                    self.kw("FROM")
+                )
+            }
+            25 => format!(
+                "{} * {} {tname} {} {} ({} * {} zz_gone)",
+                self.kw("SELECT"),
+                self.kw("FROM"),
+                self.kw("WHERE"),
+                self.kw("EXISTS"),
+                self.kw("SELECT"),
+                self.kw("FROM")
+            ),
+            26 => {
+                // A two-column scalar subquery: `ERR arity`.
+                let two = cols.len().min(2);
+                let names: Vec<String> = cols[..two].iter().map(|c| c.name.clone()).collect();
+                format!(
+                    "{} ({} {} {} {tname}) {} {tname}",
+                    self.kw("SELECT"),
+                    self.kw("SELECT"),
+                    names.join(", "),
+                    self.kw("FROM"),
+                    self.kw("FROM")
+                )
+            }
+            27 => format!(
+                "{} {} zz_ix {} zz_gone ({})",
+                self.kw("CREATE"),
+                self.kw("INDEX"),
+                self.kw("ON"),
+                cols[0].name
+            ),
+            28 => format!(
+                "{} {} zz_ix {} {tname} (zz_nocol)",
+                self.kw("CREATE"),
+                self.kw("INDEX"),
+                self.kw("ON")
+            ),
+            29 => {
+                let (drop, index) = (self.kw("DROP"), self.kw("INDEX"));
+                format!("{drop} {index} zz_gone")
+            }
             _ => {
                 // A foreign key with no parent row.
                 let fk = cols.iter().find(|c| c.references.is_some()).cloned();
