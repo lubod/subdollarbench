@@ -1765,7 +1765,8 @@ r100_b1_transport_fault_retries() {
     ( run_grid >"$R90_DIR/out" 2>&1 ) &
     pid=$!
     for _ in $(seq 1 100); do
-        [[ -f "$STOP" || -f "$HOLD" ]] && break
+        [[ -f "$STOP" ]] && break
+        grep -q 'provider_fault' "$LEDGER" && break
         sleep 0.1
     done
     [[ -f "$STOP" ]] || {

@@ -31,6 +31,11 @@ enum Mode {
     BusyStreak,
     /// R58 F1: every UPDATE answers busy forever.
     AlwaysBusy,
+    /// R100 B4: every other SELECT inside a transaction is refused with
+    /// `ERR busy` and rolled back, so its COMMIT answers `ERR txn`.
+    BusyReader,
+    /// R100 B4: a read-only COMMIT answers `ERR txn` with no refusal.
+    TxnReader,
 }
 
 /// R59 F1: more than the old 400-try limit, so the old loop still
@@ -134,6 +139,10 @@ fn exec(mock: &Mock, conn: &mut Conn, line: &str) -> Response {
         }
         return Response::Ok(0);
     }
+    if low == "commit" && mock.mode == Mode::BusyReader && !conn.tx {
+        return err("txn", "no transaction");
+    }
+    let spurious_txn = low == "commit" && mock.mode == Mode::TxnReader && conn.pending.is_empty();
     if low == "commit" || low == "rollback" {
         if low == "commit" {
             mock.apply(&conn.pending);
@@ -144,6 +153,9 @@ fn exec(mock: &Mock, conn: &mut Conn, line: &str) -> Response {
             conn.lock_held = false;
         }
         conn.tx = false;
+        if spurious_txn {
+            return err("txn", "nothing to commit");
+        }
         return Response::Ok(0);
     }
     if low.starts_with("create table ") {
@@ -203,6 +215,17 @@ fn exec(mock: &Mock, conn: &mut Conn, line: &str) -> Response {
         return Response::Ok(1);
     }
     if low.starts_with("select ") {
+        if mock.mode == Mode::BusyReader && conn.tx && conn.pending.is_empty() {
+            conn.busy_fired = !conn.busy_fired;
+            if conn.busy_fired && low.contains("select id, bal from ") {
+                conn.tx = false;
+                if conn.lock_held {
+                    mock.release();
+                    conn.lock_held = false;
+                }
+                return err("busy", "conflict");
+            }
+        }
         // A transaction that already holds the global lock reads under
         // it; a bare reader (no transaction) takes it and blocks while
         // another transaction is open — the lite variant's behavior.
@@ -402,12 +425,13 @@ fn the_scenario_repeats_cleanly() {
     }
 }
 
-/// R100 B4: a reader's COMMIT is discarded after `ERR busy` or `ERR txn`.
+/// R100 B4: after `ERR busy` the reader's COMMIT may answer `ERR txn`;
+/// without a refusal it may not.
 #[test]
 fn r100_b4_reader_after_busy() {
-    assert!(commit_discarded(&Ok(()), false));
-    assert!(commit_discarded(&Err(TxErr::Busy), false));
-    assert!(commit_discarded(&Err(TxErr::Txn), true));
-    assert!(!commit_discarded(&Err(TxErr::Txn), false));
-    assert!(!commit_discarded(&Err(TxErr::Fail("boom".into())), true));
+    let addr = serve(Mode::BusyReader);
+    transfers(&addr, timeout(), "t_busy_reader").unwrap();
+    let addr = serve(Mode::TxnReader);
+    let err = transfers(&addr, timeout(), "t_txn_reader").unwrap_err();
+    assert!(err.contains("reader COMMIT: ERR txn"), "{err}");
 }

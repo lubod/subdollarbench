@@ -300,10 +300,7 @@ fn an_async_commit_ack_is_caught() {
     let (ports, state) = spawn_cluster(3, Mode::AsyncAck);
     let mut ctl = control(state, Mode::AsyncAck, 3, ports.clone());
     let err = scenario(&ports, &cfg(), &mut ctl).unwrap_err();
-    assert!(
-        err.contains("COMMIT answered within the 1.5 s freeze window"),
-        "{err}"
-    );
+    assert!(err.contains("COMMIT answered within one second"), "{err}");
 }
 
 #[test]
@@ -311,10 +308,7 @@ fn an_async_lite_commit_ack_is_caught() {
     let (ports, state) = spawn_cluster(2, Mode::AsyncAck);
     let mut ctl = control(state, Mode::AsyncAck, 2, ports.clone());
     let err = lite_scenario(&ports, &cfg(), &mut ctl).unwrap_err();
-    assert!(
-        err.contains("COMMIT answered within the 1.5 s freeze window"),
-        "{err}"
-    );
+    assert!(err.contains("COMMIT answered within one second"), "{err}");
 }
 
 #[test]
@@ -394,11 +388,21 @@ fn the_lite_scenario_passes_and_keeps_the_acked_rows() {
     assert!(report.contains("promoted at lsn"), "{report}");
 }
 
-/// R100 B4: the 1.5 s freeze is measured; a much longer one is infra.
+/// R100 B4: a freeze the harness stretches (a slow resume) is infra with
+/// its length; the same time spent by the candidate's COMMIT is not.
 #[test]
 fn r100_b4_freeze_measured() {
-    assert!(freeze_verdict(Duration::from_millis(1500)).is_ok());
-    let e = freeze_verdict(Duration::from_millis(3000)).unwrap_err();
-    assert!(e.starts_with("[INFRA]"), "{e}");
-    assert!(e.contains("3.00s"), "{e}");
+    let (ports, state) = spawn_cluster(3, Mode::Good);
+    let mut inner = control(state, Mode::Good, 3, ports.clone());
+    let mut slow = |action: HaAction| {
+        if matches!(action, HaAction::Resume(1)) {
+            std::thread::sleep(Duration::from_millis(2500));
+        }
+        inner(action)
+    };
+    let err = scenario(&ports, &cfg(), &mut slow).unwrap_err();
+    assert!(err.starts_with("[INFRA] the harness froze"), "{err}");
+
+    assert!(freeze_verdict(Duration::from_millis(2900)).is_ok());
+    assert!(freeze_verdict(Duration::from_millis(3100)).is_err());
 }

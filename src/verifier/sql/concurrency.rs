@@ -136,12 +136,6 @@ fn expect_ok(c: &mut TcpCandidate, sql: &str, n: u64) -> Result<(), String> {
     }
 }
 
-/// R100 B4: a COMMIT after a busy/refused transaction leaves the same
-/// discarded state, whether the line is `ERR busy` or `ERR txn`.
-fn commit_discarded(r: &Result<(), TxErr>, saw_busy: bool) -> bool {
-    matches!(r, Ok(()) | Err(TxErr::Busy)) || (saw_busy && matches!(r, Err(TxErr::Txn)))
-}
-
 fn busy_text(e: TxErr) -> String {
     match e {
         TxErr::Busy => "ERR busy".to_string(),
@@ -321,11 +315,12 @@ pub fn transfers_with_budget(
                     Err(TxErr::Fail(e)) => return Err(format!("reader SELECT: {e}")),
                 }
                 // A read-only transaction: commit it (or discard on busy).
-                let committed = commit(&mut c);
-                if commit_discarded(&committed, saw_busy) {
-                    // discarded: committed or rolled back
-                } else if let Err(TxErr::Fail(e)) = committed {
-                    return Err(format!("reader COMMIT: {e}"));
+                match commit(&mut c) {
+                    Ok(()) | Err(TxErr::Busy) => {}
+                    // R100 B4: a refused transaction was rolled back, so
+                    // there is nothing to commit (tickets 6 and 12).
+                    Err(TxErr::Txn) if saw_busy => {}
+                    Err(e) => return Err(format!("reader COMMIT: {}", busy_text(e))),
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
