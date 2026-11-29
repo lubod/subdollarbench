@@ -1723,8 +1723,11 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                 st.prompt_tokens + st.completion_tokens + st.cached_tokens,
                 attempt_tools.load(Ordering::SeqCst),
             );
-            let transport_dead =
-                transport_failed.load(Ordering::SeqCst) && !ready_fired && !limited;
+            // A throttled session keeps its own, longer resume ladder.
+            let transport_dead = transport_failed.load(Ordering::SeqCst)
+                && !rate_limited.load(Ordering::SeqCst)
+                && !ready_fired
+                && !limited;
             match waited {
                 // Deadline/cancel first: when the wall clock ran out, that is
                 // the operative fact — a simultaneously-set throttle flag
