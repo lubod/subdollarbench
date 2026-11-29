@@ -387,3 +387,12 @@ fn the_lite_scenario_passes_and_keeps_the_acked_rows() {
     assert_eq!(winner, 1);
     assert!(report.contains("promoted at lsn"), "{report}");
 }
+
+/// R100 B4: the 1.5 s freeze is measured; a much longer one is infra.
+#[test]
+fn r100_b4_freeze_measured() {
+    assert!(freeze_verdict(Duration::from_millis(1500)).is_ok());
+    let e = freeze_verdict(Duration::from_millis(3000)).unwrap_err();
+    assert!(e.starts_with("[INFRA]"), "{e}");
+    assert!(e.contains("3.00s"), "{e}");
+}

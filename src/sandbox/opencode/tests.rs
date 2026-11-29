@@ -3105,7 +3105,7 @@ fn r100_b1_dead_session_is_fault() {
         partial_stats: Default::default(),
         started: true,
     });
-    let (billing, provider_fault) = crate::pipeline::agent_error_end_for_test(&err);
+    let (billing, provider_fault, _) = crate::pipeline::agent_error_end_for_test(&err);
     assert_eq!(
         provider_fault.as_deref(),
         Some("provider transport failed after 2 resumes")

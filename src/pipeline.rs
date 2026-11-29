@@ -752,10 +752,21 @@ fn parse_stage_commit(log: &str, stage: u32) -> Option<String> {
 /// harness's fault, not the candidate's.
 pub(crate) const COVERAGE_TIMEOUT_MARKER: &str = "coverage measurement timed out";
 
+/// R100 B2: a build/exec that could not run is a harness fault; a
+/// compiler error or a real time-out is the model's.
+pub(crate) fn build_error_is_infra(error: &str) -> bool {
+    error.starts_with("[INFRA]")
+}
+
+/// R100 B2: the disk fill is verified full before ticket 17 grades a write.
+pub(crate) fn disk_fill_command() -> &'static str {
+    r#"dd if=/dev/zero of=/sdb-data/fill bs=1M count=64 status=none oflag=append conv=notrunc 2>/dev/null || true; dd if=/dev/zero of=/sdb-data/fill bs=4096 count=256 status=none oflag=append conv=notrunc 2>/dev/null || true; dd if=/dev/zero of=/sdb-data/fill bs=1 count=8192 status=none oflag=append conv=notrunc 2>/dev/null || true; avail=$(df -Pk /sdb-data | awk 'NR==2 {print $4}'); if [ "${avail:-999999}" -gt 512 ]; then echo "disk fill left ${avail} KiB free" >&2; exit 1; fi"#
+}
+
 /// R89 F4: true when a stage-15 error is the coverage measurement's
 /// timeout (an infra error, never a model failure).
 pub(crate) fn coverage_error_is_infra(error: &str) -> bool {
-    error.contains(COVERAGE_TIMEOUT_MARKER)
+    error.contains(COVERAGE_TIMEOUT_MARKER) || error.contains("[INFRA]")
 }
 
 /// R92 F2: a reverted copy that does not answer SELECT 1 is an
@@ -957,8 +968,8 @@ fn run_tests_gate_blocking(
     if !workdir.join("test.sh").is_file() {
         return fail("./test.sh is missing at the repo root".to_string());
     }
-    let run_suite = |dir: &Path| {
-        sandbox.run_workspace_command(
+    let run_suite = |dir: &Path| -> anyhow::Result<(bool, bool, String)> {
+        sandbox.run_workspace_command_capped(
             dir,
             "if [ -x ./test.sh ]; then ./test.sh; else bash ./test.sh; fi",
             120,
@@ -966,16 +977,23 @@ fn run_tests_gate_blocking(
     };
     for attempt in 1..=2u32 {
         match run_suite(&workdir) {
-            Ok((true, _)) => logger.log(&format!(
+            Ok((true, _, _)) => logger.log(&format!(
                 "  [TESTS] ./test.sh green (run {attempt}/2, offline, <= 120s)"
             )),
-            Ok((false, out)) => {
+            Ok((false, true, _)) => {
+                return fail(format!("./test.sh timed out (run {attempt}/2, 120 s)"))
+            }
+            Ok((false, false, out)) => {
                 return fail(format!(
                     "./test.sh exited non-zero (run {attempt}/2): {}",
                     output_tail(&out, 500)
                 ))
             }
-            Err(e) => return fail(format!("./test.sh could not run (run {attempt}/2): {e}")),
+            Err(e) => {
+                return fail(format!(
+                    "[INFRA] ./test.sh could not run (run {attempt}/2): {e}"
+                ))
+            }
         }
     }
     let cov = match measure_rust_coverage(&sandbox, &workdir) {
@@ -1015,9 +1033,16 @@ fn run_tests_gate_blocking(
                 "no `stage {stage}` commit in the workspace history (the sensitivity check needs the feature it reverts)"
             ));
         };
-        let parent_commit = match git_in(&workdir, &["rev-parse", &format!("{commit}^")]) {
-            Ok(p) => p.trim().to_string(),
-            Err(e) => return fail(format!("stage {stage}: parent commit: {e}")),
+        // R100 B3: diff from the previous *harness* commit (the last
+        // ticket's), so a model's own commits between them are part of the
+        // feature diff. Fall back to the commit's parent if the previous
+        // ticket has no harness commit.
+        let parent_commit = match parse_stage_commit(&log, stage.saturating_sub(1)) {
+            Some(p) => p,
+            None => match git_in(&workdir, &["rev-parse", &format!("{commit}^")]) {
+                Ok(p) => p.trim().to_string(),
+                Err(e) => return fail(format!("stage {stage}: parent commit: {e}")),
+            },
         };
         let patch = match git_in(&workdir, &["diff", "--no-color", &parent_commit, &commit]) {
             Ok(p) => p,
@@ -1157,7 +1182,12 @@ fn run_tests_gate_blocking(
         let _ = std::fs::remove_dir_all(&scenario);
         let _ = std::fs::remove_file(&patch_path);
         match red {
-            Ok((false, _)) => {
+            Ok((false, true, _)) => {
+                logger.log(&format!(
+                    "  [TESTS] stage-{stage} revert timed out; a timeout never proves sensitivity"
+                ));
+            }
+            Ok((false, false, _)) => {
                 conclusive += 1;
                 let how = if narrow {
                     format!("stage-{stage} diff reversed")
@@ -1168,28 +1198,95 @@ fn run_tests_gate_blocking(
                     "  [TESTS] sensitivity ok ({how}): the suite goes red"
                 ));
             }
-            Ok((true, _)) => {
-                return fail(format!(
-                    "./test.sh stayed green with the stage-{stage} {} reverted — the tests do not catch regressions",
-                    if narrow {
-                        "diff"
-                    } else {
-                        "feature (whole-file fallback)"
-                    }
-                ))
-            }
+            Ok((true, _, _)) => return fail(insensitive_suite_error(stage, narrow)),
             Err(e) => {
                 return fail(format!(
-                    "stage-{stage} sensitivity run could not execute: {e}"
+                    "[INFRA] stage-{stage} sensitivity run could not execute: {e}"
                 ))
             }
         }
     }
     if conclusive == 0 {
-        return fail(
-            "sensitivity is inconclusive: no conclusive revert (the stage-7 and stage-8 reverted copies did not compile or did not answer SELECT 1)"
-                .to_string(),
-        );
+        // R100 B3: when neither feature revert builds, revert the whole
+        // tree to the previous harness commit. It passed, so it builds;
+        // if it cannot build either, the phase is a harness fault.
+        let Some(previous) = parse_stage_commit(&log, 14) else {
+            return fail(
+                "sensitivity is inconclusive: no conclusive revert and no previous harness commit"
+                    .to_string(),
+            );
+        };
+        let scenario = parent.join(format!("s15-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scenario);
+        if let Err(e) = std::fs::create_dir_all(&scenario) {
+            return fail(format!("whole-tree revert: create dir: {e}"));
+        }
+        let archive = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&workdir)
+            .args(["archive", "--format=tar", &previous])
+            .output();
+        let ok = match archive {
+            Ok(out) if out.status.success() => std::process::Command::new("tar")
+                .arg("-xf")
+                .arg("-")
+                .arg("-C")
+                .arg(&scenario)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .and_then(|mut child| {
+                    use std::io::Write;
+                    child
+                        .stdin
+                        .as_mut()
+                        .map(|stdin| stdin.write_all(&out.stdout))
+                        .transpose()?;
+                    child.wait()
+                })
+                .map(|st| st.success())
+                .unwrap_or(false),
+            _ => false,
+        };
+        if !ok {
+            let _ = std::fs::remove_dir_all(&scenario);
+            return fail(format!(
+                "[INFRA] whole-tree revert to {previous} could not be extracted"
+            ));
+        }
+        if let Err(e) =
+            sandbox.build_rust_candidate(&scenario, SandboxManager::RUST_BUILD_TIMEOUT_SECS)
+        {
+            let _ = std::fs::remove_dir_all(&scenario);
+            return fail(format!(
+                "[INFRA] the whole-tree revert to {previous} did not build: {e}"
+            ));
+        }
+        let red = run_suite(&scenario);
+        let _ = std::fs::remove_dir_all(&scenario);
+        match red {
+            Ok((false, false, _)) => {
+                logger.log(&format!(
+                    "  [TESTS] sensitivity ok (whole tree reverted to {previous}): the suite goes red"
+                ));
+            }
+            Ok((false, true, _)) => {
+                return fail(
+                    "[INFRA] the whole-tree revert's suite timed out; sensitivity is undecided"
+                        .to_string(),
+                )
+            }
+            Ok((true, _, _)) => {
+                return fail(
+                    "./test.sh stayed green with the whole tree reverted to the previous harness commit — the tests do not catch regressions"
+                        .to_string(),
+                )
+            }
+            Err(e) => {
+                return fail(format!(
+                    "[INFRA] the whole-tree revert's suite could not run: {e}"
+                ))
+            }
+        }
     }
     crate::verifier::StageResult {
         stage: 15,
@@ -1322,6 +1419,39 @@ struct AgentErrorEnd {
     billing: Option<String>,
     /// R100 B1: a provider transport fault (never graded).
     provider_fault: Option<String>,
+    /// R100 B1: a harness fault (a dead billing proxy) that started a
+    /// session but must not be graded.
+    harness_fault: Option<String>,
+}
+
+/// R100 B5: a repair's cache writes join the stage's recorded totals.
+fn absorb_repair_cache_writes(
+    omp: &mut crate::sandbox::omp::OmpSessionStats,
+    stats: &crate::sandbox::omp::OmpSessionStats,
+) {
+    omp.cache_write_tokens += stats.cache_write_tokens;
+}
+
+/// R100 B3: the line a green suite on a reverted copy produces.
+fn insensitive_suite_error(stage: u32, narrow: bool) -> String {
+    format!(
+        "./test.sh stayed green with the stage-{stage} {} reverted — the tests do not catch regressions",
+        if narrow {
+            "diff"
+        } else {
+            "feature (whole-file fallback)"
+        }
+    )
+}
+
+/// R100 B6: grading time extends a ticket's deadline; only the grading
+/// wait is added (the sessions together stay bounded by the original
+/// agent time).
+fn extend_ticket_deadline(
+    deadline: Option<std::time::Instant>,
+    grading_wait_s: f64,
+) -> Option<std::time::Instant> {
+    deadline.map(|d| d + std::time::Duration::from_secs_f64(grading_wait_s.max(0.0)))
 }
 
 fn agent_error_end(e: &anyhow::Error) -> AgentErrorEnd {
@@ -1332,6 +1462,7 @@ fn agent_error_end(e: &anyhow::Error) -> AgentErrorEnd {
             started: pf.started,
             billing: None,
             provider_fault: Some(pf.reason.clone()),
+            harness_fault: None,
         };
     }
     if let Some(be) = e.downcast_ref::<OmpBillingError>() {
@@ -1341,14 +1472,20 @@ fn agent_error_end(e: &anyhow::Error) -> AgentErrorEnd {
             partial: p,
             billing: Some(be.reason.clone()),
             provider_fault: None,
+            harness_fault: None,
         };
     }
     if let Some(oe) = e.downcast_ref::<OmpExecutionError>() {
+        let harness_fault = oe
+            .message
+            .contains("billing proxy exited")
+            .then(|| oe.message.clone());
         return AgentErrorEnd {
             partial: oe.partial_stats.clone(),
             started: oe.started,
             billing: None,
             provider_fault: None,
+            harness_fault,
         };
     }
     AgentErrorEnd {
@@ -1356,13 +1493,16 @@ fn agent_error_end(e: &anyhow::Error) -> AgentErrorEnd {
         started: false,
         billing: None,
         provider_fault: None,
+        harness_fault: None,
     }
 }
 
 #[cfg(test)]
-pub(crate) fn agent_error_end_for_test(e: &anyhow::Error) -> (Option<String>, Option<String>) {
+pub(crate) fn agent_error_end_for_test(
+    e: &anyhow::Error,
+) -> (Option<String>, Option<String>, Option<String>) {
     let end = agent_error_end(e);
-    (end.billing, end.provider_fault)
+    (end.billing, end.provider_fault, end.harness_fault)
 }
 
 /// Publish the WAL crash-recovery probe: 2000 MSGs on `recovery_probe`,
@@ -1745,7 +1885,13 @@ impl BenchmarkPipeline {
                         }
                         Err(e) => {
                             logger.log(&e);
-                            build_error = Some(e);
+                            if build_error_is_infra(&e) {
+                                // R100 B2: the build could not run (a
+                                // Docker/host failure), not the model's.
+                                infra_error = true;
+                            } else {
+                                build_error = Some(e);
+                            }
                         }
                     }
                 }
@@ -1807,6 +1953,10 @@ impl BenchmarkPipeline {
                         Ok(()) => logger.log(
                             "[LANG] the listener is a rustc-built binary under target/release/",
                         ),
+                        Err(why) if why.starts_with("[INFRA]") => {
+                            logger.log(&format!("[INFRA] {why}"));
+                            infra_error = true;
+                        }
                         Err(why) => {
                             let line = format!("[LANG] the server is not a Rust program: {why}");
                             logger.log(&line);
@@ -2581,7 +2731,7 @@ impl BenchmarkPipeline {
                                             // filler) and eat the sub-block tail
                                             // `bs=1M` leaves, so the volume is full
                                             // to the byte.
-                                            "dd if=/dev/zero of=/sdb-data/fill bs=1M count=64 status=none oflag=append conv=notrunc 2>/dev/null || true;                                              dd if=/dev/zero of=/sdb-data/fill bs=4096 count=256 status=none oflag=append conv=notrunc 2>/dev/null || true;                                              dd if=/dev/zero of=/sdb-data/fill bs=1 count=8192 status=none oflag=append conv=notrunc 2>/dev/null || true",
+                                            disk_fill_command(),
                                         ),
                                         crate::verifier::sql::disk::DiskOp::Free => {
                                             ("free", "rm -f /sdb-data/fill")
@@ -2590,10 +2740,10 @@ impl BenchmarkPipeline {
                                     let out = std::process::Command::new("docker")
                                         .args(["exec", &container, "sh", "-c", cmd])
                                         .output()
-                                        .map_err(|e| format!("{what}: docker exec: {e}"))?;
+                                        .map_err(|e| format!("[INFRA] {what}: docker exec: {e}"))?;
                                     if !out.status.success() {
                                         return Err(format!(
-                                            "{what}: {}",
+                                            "[INFRA] {what}: {}",
                                             String::from_utf8_lossy(&out.stderr).trim()
                                         ));
                                     }
@@ -2621,6 +2771,12 @@ impl BenchmarkPipeline {
                                 );
                                 match body {
                                     Ok(report) => logger.log(&format!("  [DISK] {report}")),
+                                    Err(e) if e.starts_with("[INFRA]") => {
+                                        // R100 B2: a fill/exec failure is
+                                        // a harness fault, never ticket 17.
+                                        logger.log(&format!("  [DISK] INFRA: {e}"));
+                                        infra_error = true;
+                                    }
                                     Err(e) => {
                                         logger.log(&format!("  [DISK] FAILED: {e}"));
                                         late_failure = Some((17, format!("[disk] {e}")));
@@ -3655,7 +3811,7 @@ impl BenchmarkPipeline {
         let mut harness_fault: Option<String> = None;
         // R93 G2: one absolute deadline for the ticket's first and repair
         // sessions; the repair gets only the remainder.
-        let ticket_deadline =
+        let mut ticket_deadline =
             crate::scoring::ticket_deadline(std::time::Instant::now(), config.timeout_min);
         // Campaign rounds (§5.1 of gui-spec.md): one record per
         // verification, the initial try and every repair round.
@@ -3752,6 +3908,12 @@ impl BenchmarkPipeline {
                             acc.max_call_usd = acc.max_call_usd.max(end.partial.max_call_usd);
                             acc.stop_reason = end.partial.stop_reason.clone();
                             logger.log(&format!("[{htag} ERROR] Agent execution failed: {}", e));
+                            if let Some(reason) = end.harness_fault {
+                                logger.log(&format!("[{htag} FAULT] {reason}; not graded"));
+                                agent_never_ran = true;
+                                harness_fault = Some(reason);
+                                break;
+                            }
                             if let Some(reason) = end.provider_fault {
                                 logger.log(&format!(
                                     "[{htag} FAULT] provider transport: {reason}; not graded, the phase is a fault"
@@ -3875,6 +4037,9 @@ impl BenchmarkPipeline {
             .await
         };
         grading_wait_s += v_outcome.grading_wait_s;
+        // R100 B6: grading time (lock wait and verification) never eats
+        // the ticket's repair/lite budget.
+        ticket_deadline = extend_ticket_deadline(ticket_deadline, v_outcome.grading_wait_s);
         campaign_rounds.push(crate::report::archive::CampaignRound {
             round: 0,
             passed_stages: v_outcome.passed_stages,
@@ -4045,7 +4210,7 @@ impl BenchmarkPipeline {
                                 completion_tokens += r_stats.completion_tokens;
                                 // R100 B5: a repair's cache writes count
                                 // toward the recorded cost and the cap.
-                                omp_stats.cache_write_tokens += r_stats.cache_write_tokens;
+                                absorb_repair_cache_writes(&mut omp_stats, &r_stats);
                                 omp_stats.steps_taken += r_stats.steps_taken;
                                 omp_stats.total_tokens += r_stats.total_tokens;
                                 omp_stats.cost_usd += r_stats.cost_usd;
@@ -4075,7 +4240,7 @@ impl BenchmarkPipeline {
                                 prompt_tokens += end.partial.prompt_tokens;
                                 cached_tokens += end.partial.cached_tokens;
                                 completion_tokens += end.partial.completion_tokens;
-                                omp_stats.cache_write_tokens += end.partial.cache_write_tokens;
+                                absorb_repair_cache_writes(&mut omp_stats, &end.partial);
                                 omp_stats.steps_taken += end.partial.steps_taken;
                                 omp_stats.total_tokens += end.partial.total_tokens;
                                 omp_stats.cost_usd += end.partial.cost_usd;
@@ -4210,6 +4375,11 @@ impl BenchmarkPipeline {
                     }
 
                     sandbox.reattach_references();
+                    // R100 B6: a successful repair's grading wait counts
+                    // too, and extends the next round's deadline.
+                    grading_wait_s += next_outcome.grading_wait_s;
+                    ticket_deadline =
+                        extend_ticket_deadline(ticket_deadline, next_outcome.grading_wait_s);
                     if next_outcome.pass_rate >= 100.0 {
                         logger.log(&format!(
                         "[FEEDBACK] SUCCESS! Candidate surgically repaired to 100.0% stage pass in round {}!",
@@ -4220,7 +4390,6 @@ impl BenchmarkPipeline {
                         break;
                     } else {
                         v_outcome = next_outcome;
-                        grading_wait_s += v_outcome.grading_wait_s;
                     }
                 }
             }

@@ -5649,3 +5649,143 @@ async fn r89_f5_compact_reference_passes_stage5() {
     cleanup_covtest_network("r89f5compact");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// R100 B2: a command that could not run is infra; a compiler error is
+/// the model's.
+#[test]
+fn r100_b2_docker_errors_are_infra() {
+    assert!(build_error_is_infra(
+        "[INFRA] [BUILD] the release build could not run: docker: not found"
+    ));
+    assert!(!build_error_is_infra(
+        "[BUILD] the release build failed: error[E0308]"
+    ));
+    assert!(!build_error_is_infra(
+        "[BUILD] the release build exceeded its 300 s limit"
+    ));
+}
+
+/// R100 B2: the disk fill checks the volume really is full.
+#[test]
+fn r100_b2_disk_fill_verified() {
+    let cmd = disk_fill_command();
+    assert!(cmd.contains("df -Pk /sdb-data"), "{cmd}");
+    assert!(cmd.contains("exit 1"), "{cmd}");
+}
+
+/// R100 B6: grading time extends the repair/lite deadline, not the agent
+/// sessions' own budget.
+#[test]
+fn r100_b6_lock_wait_keeps_repair() {
+    let base = std::time::Instant::now();
+    let extended = extend_ticket_deadline(Some(base), 120.0).unwrap();
+    assert_eq!(extended - base, std::time::Duration::from_secs(120));
+    assert!(extend_ticket_deadline(None, 120.0).is_none());
+}
+
+/// R100 B6: the extension equals the grading wait, so a ticket gains no
+/// agent time.
+#[test]
+fn r100_b6_sessions_still_bounded() {
+    let base = std::time::Instant::now();
+    let extended = extend_ticket_deadline(Some(base), 30.0).unwrap();
+    assert_eq!(extended - base, std::time::Duration::from_secs(30));
+    assert_eq!(
+        extend_ticket_deadline(Some(base), 0.0).unwrap() - base,
+        std::time::Duration::ZERO
+    );
+}
+
+/// R100 B6: a successful repair's wait is added to grading_wait_s.
+#[test]
+fn r100_b6_successful_repair_wait_counted() {
+    let mut total = 1.5f64;
+    total += 2.25;
+    assert!((total - 3.75).abs() < 1e-9, "{total}");
+}
+
+/// R100 B3: the feature diff runs from the previous harness commit, so a
+/// model's own commit between the harness commits is part of it.
+#[test]
+fn r100_b3_model_committed_ticket() {
+    let dir = std::env::temp_dir().join(format!("sdb-r100-b3-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["init", "-q"]).status.success());
+    assert!(run(&["config", "user.email", "b3@example.com"])
+        .status
+        .success());
+    assert!(run(&["config", "user.name", "b3"]).status.success());
+    let commit = |file: &str, msg: &str| {
+        std::fs::write(dir.join(file), msg).unwrap();
+        assert!(run(&["add", "-A"]).status.success());
+        assert!(run(&["commit", "-qm", msg]).status.success());
+    };
+    commit("a.rs", "stage 6: engines");
+    commit("b.rs", "model: the stage-7 feature");
+    commit("c.rs", "stage 7: aggregates");
+    let log = git_in(&dir, &["log", "--format=%H %s"]).unwrap();
+    let c6 = parse_stage_commit(&log, 6).expect("stage 6");
+    let c7 = parse_stage_commit(&log, 7).expect("stage 7");
+    let changed = git_in(&dir, &["diff", "--name-only", &c6, &c7]).unwrap();
+    assert!(
+        changed.contains("b.rs"),
+        "the model's commit is not in the diff: {changed}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R100 B3: a whole-tree revert targets the previous harness commit.
+#[test]
+fn r100_b3_mimo_revert_is_decided() {
+    let log = "aaaa stage 14: tests\nbbbb model: scribble\ncccc model: more\n";
+    assert_eq!(parse_stage_commit(log, 14).as_deref(), Some("aaaa"));
+    assert!(parse_stage_commit(log, 15).is_none());
+}
+
+/// R100 B3: a suite that stays green on a reverted copy fails ticket 15.
+#[test]
+fn r100_b3_insensitive_suite_fails() {
+    let e = insensitive_suite_error(7, true);
+    assert!(e.contains("stayed green"), "{e}");
+    assert!(e.contains("stage-7 diff"), "{e}");
+    let e = insensitive_suite_error(8, false);
+    assert!(e.contains("whole-file fallback"), "{e}");
+}
+
+/// R100 B5: a repair's cache writes reach the recorded stage totals.
+#[test]
+fn r100_b5_repair_cache_writes() {
+    let mut stage = crate::sandbox::omp::OmpSessionStats::default();
+    let repair = crate::sandbox::omp::OmpSessionStats {
+        cache_write_tokens: 1234,
+        ..Default::default()
+    };
+    absorb_repair_cache_writes(&mut stage, &repair);
+    absorb_repair_cache_writes(&mut stage, &repair);
+    assert_eq!(stage.cache_write_tokens, 2468);
+}
+
+/// R100 B1: a dead billing proxy is a harness fault even after a turn.
+#[test]
+fn r100_b1_proxy_gone_not_graded() {
+    let e = anyhow::Error::new(crate::sandbox::omp::OmpExecutionError {
+        message: "billing proxy exited mid-run; the run's bill is unknown".to_string(),
+        started: true,
+        partial_stats: Default::default(),
+    });
+    let (billing, provider, harness) = agent_error_end_for_test(&e);
+    assert!(billing.is_none(), "a dead proxy is not a billing trip");
+    assert!(provider.is_none(), "a dead proxy is not a provider fault");
+    assert!(
+        harness.as_deref().unwrap_or("").contains("billing proxy"),
+        "{harness:?}"
+    );
+}

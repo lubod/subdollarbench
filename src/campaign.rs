@@ -3656,11 +3656,14 @@ where
                 remaining_wall_min(wall_start.elapsed(), opts.wall_min, rollup.grading_wait_s);
             let wall_late =
                 wall_too_late(wall_start.elapsed(), opts.wall_min, rollup.grading_wait_s);
-            let ticket_left = ticket_deadline.and_then(|d| {
+            // R100 B6: the full attempt's grading time is not the lite's.
+            let lite_deadline = ticket_deadline
+                .map(|d| d + std::time::Duration::from_secs_f64(out.grading_wait_s.max(0.0)));
+            let ticket_left = lite_deadline.and_then(|d| {
                 crate::scoring::remaining_session_seconds(d, std::time::Instant::now())
             });
             if !cap_allows(opts.budget_usd, total_cost, largest_call_usd)
-                || !lite_allowed(wall_late, ticket_deadline.is_some(), ticket_left)
+                || !lite_allowed(wall_late, lite_deadline.is_some(), ticket_left)
             {
                 // D3: the full attempt already spent; no lite when the
                 // remaining headroom is below the floor. R93 G2: nor when

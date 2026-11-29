@@ -1188,7 +1188,7 @@ impl SandboxManager {
                 "cargo build --release --offline --locked 2>&1",
                 timeout_secs,
             )
-            .map_err(|e| format!("[BUILD] the release build could not run: {e}"))?;
+            .map_err(|e| format!("[INFRA] [BUILD] the release build could not run: {e}"))?;
         if timed_out {
             return Err(format!(
                 "[BUILD] the release build exceeded its {timeout_secs} s limit"
@@ -1233,11 +1233,14 @@ impl SandboxManager {
         let out = Command::new("docker")
             .args(&args)
             .output()
-            .map_err(|e| format!("docker exec: {e}"))?;
+            .map_err(|e| format!("[INFRA] docker exec: {e}"))?;
         let mut text = String::from_utf8_lossy(&out.stdout).to_string();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
         if !out.status.success() {
-            return Err(format!("the language check could not run: {}", text.trim()));
+            return Err(format!(
+                "[INFRA] the language check could not run: {}",
+                text.trim()
+            ));
         }
         if let Some(line) = text.lines().find(|l| l.starts_with("SDB-LANG-FAIL ")) {
             return Err(line.trim_start_matches("SDB-LANG-FAIL ").to_string());

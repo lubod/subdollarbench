@@ -307,3 +307,12 @@ fn r99_a3_cancellation_verdicts() {
         "a late ERR limit must pass"
     );
 }
+
+/// R100 B4: a clean close is retryable like ERR limit; a timeout is not.
+#[test]
+fn r100_b4_connection_cap() {
+    assert!(clean_close("connection reset by peer"));
+    assert!(clean_close("unexpected EOF"));
+    assert!(!clean_close("timed out waiting for response"));
+    assert!(!clean_close("connection timed out"));
+}

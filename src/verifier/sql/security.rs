@@ -373,6 +373,19 @@ fn statement_timeout_check(addr: &str, cfg: &SecurityConfig) -> Result<(), Strin
 /// a correct server may still count a closed socket when the fill starts
 /// (CI 42655763250: "connection 3 of the first 4 was refused"). Any other
 /// failure is final. The bool says whether the error may be retried.
+/// R100 B4: the peer closed the socket without an error line. A timeout is
+/// not a clean close.
+fn clean_close(error: &str) -> bool {
+    let l = error.to_ascii_lowercase();
+    (l.contains("connection reset")
+        || l.contains("connection closed")
+        || l.contains("broken pipe")
+        || l.contains("unexpected eof")
+        || l.contains("eof"))
+        && !l.contains("timed out")
+        && !l.contains("timeout")
+}
+
 fn auth_for_cap(addr: &str, cfg: &SecurityConfig) -> Result<Raw, (bool, String)> {
     let mut c = match Raw::connect(addr, cfg.timeout, "AUTH") {
         Ok(c) => c,
@@ -387,6 +400,9 @@ fn auth_for_cap(addr: &str, cfg: &SecurityConfig) -> Result<Raw, (bool, String)>
             Err((true, format!("AUTH answered ERR limit: {text}")))
         }
         Ok(other) => Err((false, format!("AUTH answered {other:?}, expected OK"))),
+        // R100 B4: a clean close is a refusal too; it is retried like
+        // ERR limit. A timeout/hang is a real failure.
+        Err(e) if clean_close(&e) => Err((true, e)),
         Err(e) => Err((false, e)),
     }
 }
@@ -426,8 +442,16 @@ fn connection_cap_check(addr: &str, cfg: &SecurityConfig) -> Result<(), String> 
                 cfg.max_conns
             ))
         }
-        // A clean error line or a clean close are both refusals.
-        Ok(Response::Err { .. }) | Err(_) => {}
+        // A clean error line or a clean close are both refusals; a hang
+        // (a timeout) is not.
+        Ok(Response::Err { .. }) => {}
+        Err(e) if clean_close(&e) => {}
+        Err(e) => {
+            return Err(format!(
+                "connection {} did not refuse cleanly: {e}",
+                cfg.max_conns + 1
+            ))
+        }
         Ok(other) => {
             return Err(format!(
                 "connection {} answered {other:?}, expected a clean refusal",

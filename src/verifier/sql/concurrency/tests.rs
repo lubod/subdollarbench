@@ -401,3 +401,12 @@ fn the_scenario_repeats_cleanly() {
         scenario(&addr, timeout(), 100 + i, false).unwrap_or_else(|e| panic!("repeat {i}: {e}"));
     }
 }
+
+/// R100 B4: a reader's COMMIT is discarded after `ERR busy` or `ERR txn`.
+#[test]
+fn r100_b4_reader_after_busy() {
+    assert!(commit_discarded(&Ok(())));
+    assert!(commit_discarded(&Err(TxErr::Busy)));
+    assert!(commit_discarded(&Err(TxErr::Txn)));
+    assert!(!commit_discarded(&Err(TxErr::Fail("boom".into()))));
+}

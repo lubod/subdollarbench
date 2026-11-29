@@ -180,6 +180,18 @@ fn seed_base(ports: &[u16], cfg: &ReplicationConfig, table: &str) -> Result<i64,
 /// before the transaction is sent, so an asynchronous ack answers within a
 /// second while a synchronous one waits. The pending `COMMIT` must answer
 /// `OK` within five seconds of resuming `resume`.
+/// R100 B4: the contract freezes for about 1.5 s; a freeze that runs much
+/// longer is a harness fault with its measured length.
+fn freeze_verdict(measured: Duration) -> Result<(), String> {
+    if measured > Duration::from_millis(2500) {
+        return Err(format!(
+            "[INFRA] the freeze lasted {:.2}s, beyond the 1.5 s contract and the harness's 2.5 s bound",
+            measured.as_secs_f64()
+        ));
+    }
+    Ok(())
+}
+
 fn seed_commit(
     primary: &str,
     cfg: &ReplicationConfig,
@@ -196,21 +208,24 @@ fn seed_commit(
         )?;
     }
     c.send("COMMIT")?;
-    c.set_read_timeout(Duration::from_secs(1))?;
+    // R100 B4: the contract freezes both replicas for up to about 1.5 s;
+    // measure that bound, not an arbitrary one-second read timeout.
+    c.set_read_timeout(Duration::from_millis(1500))?;
     let started = Instant::now();
     match c.recv() {
         Ok(resp) => {
             return Err(format!(
-                "COMMIT answered within one second while every replica was frozen: {resp:?}"
+                "COMMIT answered within the 1.5 s freeze window while every replica was frozen: {resp:?}"
             ))
         }
-        Err(e) if started.elapsed() < Duration::from_millis(900) => {
+        Err(e) if started.elapsed() < Duration::from_millis(1350) => {
             return Err(format!(
-                "COMMIT failed before the one-second freeze deadline: {e}"
+                "COMMIT failed before the 1.5 s freeze deadline: {e}"
             ))
         }
         Err(_) => {}
     }
+    freeze_verdict(started.elapsed())?;
     control(HaAction::Resume(resume))?;
     c.set_read_timeout(Duration::from_secs(5))?;
     let resp = c
