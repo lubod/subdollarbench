@@ -563,3 +563,8 @@ not planned.
   lane, ledger `runs/.grid-v53b-mimo-ledger.tsv`, cap $9). Queued before
   glm's report on that word. An unfinished visible career keeps its model
   out of `ranked_models` (`src/report/grid.rs:3169`).
+
+- **2026-11-29, "go qwen"**: qwen3.8-flash (3 careers, 3 lanes, cap
+  $13.5, pin `alibaba/us-east-1`) queued behind mimo's third career, in
+  one unit with it (`~/sdb-cmp/queue53.sh`, replaces `post53b2`). It
+  starts only when glm's and mimo's phases are all `ok`.
