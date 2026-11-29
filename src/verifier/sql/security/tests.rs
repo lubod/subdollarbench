@@ -128,8 +128,10 @@ fn spawn(mode: Mode, cfg: SecurityConfig) -> String {
                         drop(stream);
                     }
                     Mode::Hang => {
-                        std::thread::sleep(Duration::from_secs(5));
-                        drop(stream);
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_secs(5));
+                            drop(stream);
+                        });
                     }
                     _ => {
                         let mut s = stream;
@@ -349,8 +351,6 @@ fn r100_b4_connection_cap_clean_close_and_hang() {
         "a clean close must be a refusal"
     );
     let addr = spawn(Mode::Hang, cfg.clone());
-    assert!(
-        connection_cap_check(&addr, &cfg).is_err(),
-        "a hang must fail the cap check"
-    );
+    let err = connection_cap_check(&addr, &cfg).unwrap_err();
+    assert!(err.contains("did not refuse cleanly"), "{err}");
 }

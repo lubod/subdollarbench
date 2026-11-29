@@ -433,8 +433,11 @@ fn connection_cap_check(addr: &str, cfg: &SecurityConfig) -> Result<(), String> 
         }
     }
     let mut extra = Raw::connect(addr, cfg.timeout, "the connection-cap probe")?;
-    extra.send(format!("AUTH {}\n", cfg.password).as_bytes())?;
-    match extra.response() {
+    // A server that closes at once can also fail the send.
+    let answer = extra
+        .send(format!("AUTH {}\n", cfg.password).as_bytes())
+        .and_then(|()| extra.response());
+    match answer {
         Ok(Response::Ok(_)) => {
             return Err(format!(
                 "connection {} was accepted beyond the {}-connection cap",
