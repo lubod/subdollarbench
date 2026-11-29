@@ -5535,17 +5535,49 @@ fn r89_f4_uncompilable_revert_is_inconclusive() {
     );
 }
 
+/// R100-12: the class of a failed measurement is a type. A suite that
+/// prints the harness's own words and fails is the model's failure; a
+/// container that never started is the harness's.
 #[test]
-fn r89_f4_coverage_timeout_is_infra() {
-    assert!(coverage_error_is_infra(&format!(
-        "{COVERAGE_TIMEOUT_MARKER}: the measurement did not finish in 300 s"
-    )));
-    assert!(!coverage_error_is_infra(
-        "coverage 12.0% is below the 80% gate"
-    ));
-    assert!(!coverage_error_is_infra(
-        "./test.sh exited non-zero (run 1/2): boom"
-    ));
+fn r100_b2_candidate_text_never_decides_the_fault() {
+    use crate::sandbox::docker::SandboxManager;
+    let dir = std::env::temp_dir().join(format!("r100-12-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"spoof\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"spoof\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "pub fn one() -> i32 { 1 }\n").unwrap();
+    std::fs::write(
+        dir.join("tests/t.rs"),
+        format!(
+            "use std::io::Write;\n#[test]\nfn t() {{\n    writeln!(std::io::stderr(), \"[INFRA] {COVERAGE_TIMEOUT_MARKER}: docker never started\").unwrap();\n    std::process::exit(1);\n}}\n"
+        ),
+    )
+    .unwrap();
+    let sm = SandboxManager::with_id(&format!("r100-12-{}", std::process::id()));
+    match measure_rust_coverage(&sm, &dir) {
+        Err(CoverageError::Model(e)) => assert!(e.contains("[INFRA]"), "{e}"),
+        other => panic!("a spoofing suite must be the model's failure: {other:?}"),
+    }
+    let bad = dir.join("a:b:c");
+    std::fs::create_dir_all(&bad).unwrap();
+    assert!(
+        matches!(
+            measure_rust_coverage(&sm, &bad),
+            Err(CoverageError::Infra(_))
+        ),
+        "a container that never started is the harness's"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// R89 F5: the reference with ticket 2's grammar disabled (ORDER BY,

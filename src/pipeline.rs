@@ -770,22 +770,19 @@ fn parse_stage_commit(log: &str, stage: u32) -> Option<String> {
 /// harness's fault, not the candidate's.
 pub(crate) const COVERAGE_TIMEOUT_MARKER: &str = "coverage measurement timed out";
 
-/// R100 B2: a build/exec that could not run is a harness fault; a
-/// compiler error or a real time-out is the model's.
-#[allow(dead_code)] // exercised by the B2 unit test
-pub(crate) fn build_error_is_infra(error: &str) -> bool {
-    error.starts_with("[INFRA]")
-}
-
 /// R100 B2: the disk fill is verified full before ticket 17 grades a write.
 pub(crate) fn disk_fill_command() -> &'static str {
     r#"dd if=/dev/zero of=/sdb-data/fill bs=1M count=64 status=none oflag=append conv=notrunc 2>/dev/null || true; dd if=/dev/zero of=/sdb-data/fill bs=4096 count=256 status=none oflag=append conv=notrunc 2>/dev/null || true; dd if=/dev/zero of=/sdb-data/fill bs=1 count=8192 status=none oflag=append conv=notrunc 2>/dev/null || true; avail=$(df -Pk /sdb-data | awk 'NR==2 {print $4}'); if [ "${avail:-999999}" -gt 512 ]; then echo "disk fill left ${avail} KiB free" >&2; exit 1; fi"#
 }
 
-/// R89 F4: true when a stage-15 error is the coverage measurement's
-/// timeout (an infra error, never a model failure).
-pub(crate) fn coverage_error_is_infra(error: &str) -> bool {
-    error.contains(COVERAGE_TIMEOUT_MARKER) || error.contains("[INFRA]")
+/// R100-12: why the coverage measurement gave no number. The class is a
+/// type: the model's variant carries the candidate's own output, which
+/// must never decide whose fault it is.
+#[derive(Debug)]
+enum CoverageError {
+    /// The harness's time-out (R89 F4) or a container that never started.
+    Infra(String),
+    Model(String),
 }
 
 /// R92 F2: a reverted copy that does not answer SELECT 1 is an
@@ -808,7 +805,7 @@ pub(crate) fn revert_build_inconclusive(reason: &str) -> String {
 fn measure_rust_coverage(
     sandbox: &crate::sandbox::docker::SandboxManager,
     workdir: &Path,
-) -> Result<f64, String> {
+) -> Result<f64, CoverageError> {
     let script = r#"set -e
 export RUSTFLAGS="-C instrument-coverage"
 export LLVM_PROFILE_FILE="/tmp/sdb-cov-%p-%m.profraw"
@@ -888,25 +885,25 @@ PY
     // that ran and failed; a timeout is an infra error, not a score.
     let (ok, timed_out, text) = sandbox
         .run_workspace_command_capped(workdir, script, 300)
-        .map_err(|e| format!("coverage measurement failed: {e}"))?;
+        .map_err(|e| CoverageError::Infra(format!("coverage measurement failed: {e}")))?;
     if timed_out {
-        return Err(format!(
+        return Err(CoverageError::Infra(format!(
             "{COVERAGE_TIMEOUT_MARKER}: the measurement did not finish in 300 s"
-        ));
+        )));
     }
     if !ok {
         let lines: Vec<&str> = text.lines().collect();
         let tail = &lines[lines.len().saturating_sub(12)..];
-        return Err(format!(
+        return Err(CoverageError::Model(format!(
             "coverage measurement failed (cargo test or llvm-cov): {}",
             tail.join("\n")
-        ));
+        )));
     }
     parse_self_coverage(&text).ok_or_else(|| {
-        format!(
+        CoverageError::Model(format!(
             "no coverage line in the measurement output: {}",
             text.trim()
-        )
+        ))
     })
 }
 
@@ -1033,12 +1030,8 @@ fn run_tests_gate_blocking(
     }
     let cov = match measure_rust_coverage(&sandbox, &workdir) {
         Ok(c) => c,
-        Err(e) => {
-            if coverage_error_is_infra(&e) {
-                return infra_fail(e);
-            }
-            return fail(e);
-        }
+        Err(CoverageError::Infra(e)) => return infra_fail(e),
+        Err(CoverageError::Model(e)) => return fail(e),
     };
     let gate = if lite { 60.0 } else { 80.0 };
     logger.log(&format!(
