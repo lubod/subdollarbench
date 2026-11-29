@@ -5699,12 +5699,30 @@ async fn r89_f5_compact_reference_passes_stage5() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// R100 B2: the disk fill checks the volume really is full.
+/// R100 B2: the fill really fills ticket 17's 16 MiB volume, and a fill
+/// that leaves room (a bigger volume) fails instead of grading a write.
 #[test]
 fn r100_b2_disk_fill_verified() {
-    let cmd = disk_fill_command();
-    assert!(cmd.contains("df -Pk /sdb-data"), "{cmd}");
-    assert!(cmd.contains("exit 1"), "{cmd}");
+    let run = |size: &str| {
+        std::process::Command::new("docker")
+            .args(["run", "--rm", "--network", "none", "--tmpfs"])
+            .arg(format!("/sdb-data:size={size}"))
+            .args(["subdollar-sandbox", "sh", "-c"])
+            .arg(format!(
+                "{}\necho filled; head -c 65536 /dev/zero > /sdb-data/write && echo wrote",
+                disk_fill_command().replace("exit 1", "exit 9")
+            ))
+            .output()
+            .expect("docker run")
+    };
+    let full = run("16m");
+    let text = String::from_utf8_lossy(&full.stdout).to_string();
+    assert!(
+        text.contains("filled") && !text.contains("wrote"),
+        "{text} {full:?}"
+    );
+    let room = run("200m");
+    assert_eq!(room.status.code(), Some(9), "{room:?}");
 }
 
 /// R100 B6: grading time extends the repair/lite deadline, not the agent

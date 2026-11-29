@@ -869,7 +869,7 @@ pub(crate) const COVERAGE_TIMEOUT_MARKER: &str = "coverage measurement timed out
 
 /// R100 B2: the disk fill is verified full before ticket 17 grades a write.
 pub(crate) fn disk_fill_command() -> &'static str {
-    r#"dd if=/dev/zero of=/sdb-data/fill bs=1M count=64 status=none oflag=append conv=notrunc 2>/dev/null || true; dd if=/dev/zero of=/sdb-data/fill bs=4096 count=256 status=none oflag=append conv=notrunc 2>/dev/null || true; dd if=/dev/zero of=/sdb-data/fill bs=1 count=8192 status=none oflag=append conv=notrunc 2>/dev/null || true; avail=$(df -Pk /sdb-data | awk 'NR==2 {print $4}'); if [ "${avail:-999999}" -gt 512 ]; then echo "disk fill left ${avail} KiB free" >&2; exit 1; fi"#
+    r#"dd if=/dev/zero of=/sdb-data/fill bs=1M count=64 status=none oflag=append conv=notrunc 2>/dev/null || true; dd if=/dev/zero of=/sdb-data/fill bs=4096 count=256 status=none oflag=append conv=notrunc 2>/dev/null || true; dd if=/dev/zero of=/sdb-data/fill bs=1 count=8192 status=none oflag=append conv=notrunc 2>/dev/null || true; avail=$(df -Pk /sdb-data | awk 'NR==2 {print $4}'); if [ "${avail:-999999}" -gt 8 ]; then echo "disk fill left ${avail} KiB free" >&2; exit 1; fi"#
 }
 
 /// R100-12: why the coverage measurement gave no number. The class is a
