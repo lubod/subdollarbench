@@ -97,4 +97,7 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [96](96.md) | A messy rehearsal: catch real-candidate bugs before paid runs | merged |
 | [97](97.md) | The replay fixtures' history and the grid self-test | merged |
 | [98](98.md) | Free models get their own board | withdrawn |
-| [99](99.md) | Honest failure labels: ticket 15, guard holds, perf, proxy | draft |
+| [99](99.md) | Rules `.54`: the suite asks only what the contract says | draft |
+| [100](100.md) | Rules `.54`: a fault is not a score | draft |
+| [101](101.md) | The Board shows every finished career | draft |
+| [102](102.md) | The host and the grid: hooks, holds, restarts, canary | draft |

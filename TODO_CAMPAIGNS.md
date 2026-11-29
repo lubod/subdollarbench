@@ -576,3 +576,13 @@ not planned.
   the line-up, with the false holds, the perf label and the proxy fault.
   Stop and fix sooner if another career fails ticket 15 this way or a
   grader bug changes a model's median.
+
+- **2026-11-29, "gap and fix"** (operator; replaces "doit"'s "keep the
+  grid running"): the whole-project review found grader bugs that changed
+  `.53` scores (comma joins without their second table, `HAVING` text
+  against a number, a provider disconnect graded as the model's, ticket
+  15 undecided). Hold set 09:28 CET: glm career 1's running phase
+  finishes; mimo's third career and qwen are unqueued. Rounds 99-102
+  (drafts): 99 and 100 bump to `.54` (one bar, one canary), then 101
+  (Board), 102 (hooks, holds). **Recommended: rerun every `.53` model
+  under `.54`; don't publish `.53`.** The operator decides.
