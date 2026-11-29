@@ -300,7 +300,10 @@ fn an_async_commit_ack_is_caught() {
     let (ports, state) = spawn_cluster(3, Mode::AsyncAck);
     let mut ctl = control(state, Mode::AsyncAck, 3, ports.clone());
     let err = scenario(&ports, &cfg(), &mut ctl).unwrap_err();
-    assert!(err.contains("COMMIT answered within one second"), "{err}");
+    assert!(
+        err.contains("COMMIT answered within the 1.5 s freeze window"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -308,7 +311,10 @@ fn an_async_lite_commit_ack_is_caught() {
     let (ports, state) = spawn_cluster(2, Mode::AsyncAck);
     let mut ctl = control(state, Mode::AsyncAck, 2, ports.clone());
     let err = lite_scenario(&ports, &cfg(), &mut ctl).unwrap_err();
-    assert!(err.contains("COMMIT answered within one second"), "{err}");
+    assert!(
+        err.contains("COMMIT answered within the 1.5 s freeze window"),
+        "{err}"
+    );
 }
 
 #[test]
