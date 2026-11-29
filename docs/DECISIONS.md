@@ -1023,3 +1023,21 @@ The benchmark answers "what does a dollar buy" (round 23):
   is unhidden, and the career continues from that phase.
 - **Mimo:** the re-run career (`runs/.grid-v53c-mimo-ledger.tsv`, 70.0)
   is hidden; the original third career continues from its phase 1.
+
+## 43. Free tests and an audit before every paid grid (2026-11-29)
+
+- **Why** (operator, 2026-11-29: "this is happening very often that I
+  start the grid and we find more problems", "adopt and open 99–103"):
+  `.46`-`.53` cost about $53 of paid phases, and the whole-project review
+  found grader bugs in `.53` that a free check would have caught.
+- **Change:** `docs/TEST-STRATEGY.md`: contract check, regrade of
+  finished careers, fault injection, a four-phase free pilot with seeded
+  starts, a verdict audit, one paid pilot career on muse, then the
+  line-up. Two clean rounds of the free steps before the pilot. A paid
+  grid stops on the first harness finding that can change a score.
+- **Parallel careers** (replaces the 2026-11-26 "3 careers in parallel"):
+  a model's career 1 runs alone and is audited; then 2-3 in parallel.
+- **Rules `.54`** (rounds 99 and 100; one bar after 99-103): ticket 18
+  accepts a fast correct join; an undecided ticket 15 reverts to the
+  previous accepted tree, and is a fault if that can't build. **Every
+  `.53` model is rerun under `.54`, and `.53` is not published.**

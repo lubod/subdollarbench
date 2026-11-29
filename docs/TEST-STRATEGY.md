@@ -1,4 +1,4 @@
-# Test strategy before paid runs (proposed 2026-11-29, not yet a rule)
+# Test strategy before paid runs (adopted 2026-11-29, DECISIONS #43)
 
 Operator, 2026-11-29: "this is happening very often that I start the grid
 and we find more problems; we have to test with free models better".
