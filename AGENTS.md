@@ -162,6 +162,11 @@ A round's "done" record lives in its round file, not in
   second model in advance. Only the reviewer
   restarts the services (`subdollarbench-engine`, `subdollarbench-gui`),
   on request.
+- **Before a paid grid on a new rules version** (DECISIONS #43): the
+  steps of `docs/TEST-STRATEGY.md` pass in order, ending with a paid
+  pilot career on muse. A model's career 1 runs alone and every failed
+  round is audited before careers 2-3 start in parallel. A harness
+  finding that can change a score stops the grid and every later model.
 - **While a cell runs:**
   - Don't touch `target/release` or the services, and change nothing in
     the main checkout but docs. Code work happens in a worktree.
