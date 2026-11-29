@@ -45,7 +45,7 @@ harness finding that can change a score, and every later model waits.
 ## Limits of this plan
 
 - Free quota: 1,000 requests a day for all free models, 20 a minute; a
-  free phase took 653 requests in the `.53` canary, so one to two phases
+  free phase took 653 turns in the `.53` canary (a turn is at least one request), so about one phase
   a day. Free endpoints vary and can disappear (`ling-3.2-flash:free` was
   absent on 2026-11-29).
 - Seeded phases are for testing only; never on the Board.
