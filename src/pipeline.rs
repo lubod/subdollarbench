@@ -1562,6 +1562,12 @@ struct AgentErrorEnd {
     harness_fault: Option<String>,
 }
 
+/// R100-14: the `harness_fault` text of a dead provider connection. The
+/// grid retries a phase whose fault starts like this (`scripts/grid.sh`).
+pub(crate) fn provider_fault_line(reason: &str) -> String {
+    format!("provider transport: {reason}")
+}
+
 /// R100-8: a repair's wait is recorded whether it succeeded or failed.
 fn add_grading_wait(total: &mut f64, wait_s: f64) {
     *total += wait_s.max(0.0);
@@ -4064,7 +4070,7 @@ impl BenchmarkPipeline {
                                     "[{htag} FAULT] provider transport: {reason}; not graded, the phase is a fault"
                                 ));
                                 agent_never_ran = true;
-                                harness_fault = Some(format!("provider transport: {reason}"));
+                                harness_fault = Some(provider_fault_line(&reason));
                                 break;
                             }
                             if let Some(reason) = end.billing {
@@ -4298,7 +4304,7 @@ impl BenchmarkPipeline {
                     let round_tokens_before = (prompt_tokens, cached_tokens, completion_tokens);
                     let mut round_steps: Option<u32> = None;
                     // R26 R23-7: this repair session's own stop reason.
-                    let mut round_stop_reason: Option<String> = None;
+                    let mut round_stop_reason: Option<String>;
 
                     // 1. Stop candidate container to release ports and candidate name
                     let _ = sandbox.stop_candidate();
@@ -4382,20 +4388,6 @@ impl BenchmarkPipeline {
                                 // failure, mirroring the main agent path: a
                                 // failed round still burned turns and tokens.
                                 let end = agent_error_end(&e);
-                                if let Some(reason) = end.harness_fault {
-                                    logger.log(&format!("[FEEDBACK FAULT] {reason}; not graded"));
-                                    harness_fault = Some(reason);
-                                    round_dead = true;
-                                    break;
-                                }
-                                if let Some(reason) = end.provider_fault {
-                                    logger.log(&format!(
-                                        "[FEEDBACK FAULT] provider transport: {reason}; not graded"
-                                    ));
-                                    harness_fault = Some(format!("provider transport: {reason}"));
-                                    round_dead = true;
-                                    break;
-                                }
                                 prompt_tokens += end.partial.prompt_tokens;
                                 cached_tokens += end.partial.cached_tokens;
                                 completion_tokens += end.partial.completion_tokens;
@@ -4410,6 +4402,21 @@ impl BenchmarkPipeline {
                                     omp_stats.max_call_usd.max(end.partial.max_call_usd);
                                 omp_stats.stop_reason = end.partial.stop_reason.clone();
                                 round_stop_reason = end.partial.stop_reason.clone();
+                                // R100-14: a fault still spent what it spent.
+                                if let Some(reason) = end.harness_fault {
+                                    logger.log(&format!("[FEEDBACK FAULT] {reason}; not graded"));
+                                    harness_fault = Some(reason);
+                                    round_dead = true;
+                                    break;
+                                }
+                                if let Some(reason) = end.provider_fault {
+                                    logger.log(&format!(
+                                        "[FEEDBACK FAULT] provider transport: {reason}; not graded"
+                                    ));
+                                    harness_fault = Some(provider_fault_line(&reason));
+                                    round_dead = true;
+                                    break;
+                                }
                                 if let Some(ref cf) = cancel_flag {
                                     if cf.load(Ordering::SeqCst) {
                                         break;

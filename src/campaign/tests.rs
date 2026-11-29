@@ -5212,6 +5212,12 @@ fn r90_m3_recovered_canary_opens_lanes() {
     r90_grid_case("r90_m3_recovered_canary_opens_lanes");
 }
 
+/// R100 B1: a dead provider connection is retried by the grid.
+#[test]
+fn r100_b1_grid_retries_a_transport_fault() {
+    r90_grid_case("r100_b1_transport_fault_retries");
+}
+
 #[test]
 fn r90_m3_post_phase_fault_reads_health() {
     r90_grid_case("r90_m3_post_phase_fault_reads_health");

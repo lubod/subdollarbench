@@ -2051,6 +2051,28 @@ case "$1" in
       timeout|cancel)
         wait_for_kill
         ;;
+      transport_*)
+        n=0
+        if [ -f "${state}.count" ]; then n=$(cat "${state}.count"); fi
+        n=$((n + 1))
+        printf '%s' "$n" > "${state}.count"
+        dead='{"type":"error","error":{"type":"unknown","message":"Transport: The socket connection was closed unexpectedly"}}'
+        dns='{"type":"error","error":{"type":"provider.transport","message":"getaddrinfo ETIMEOUT egress-proxy"}}'
+        step='{"type":"step_start"}'
+        tool='{"type":"tool_use","part":{"tool":"write"}}'
+        case "$scenario:$n" in
+          transport_once:1) printf '%s\n' "$step" "$tool" "$step" "$dead"; exit 130 ;;
+          transport_once:*) printf '%s\n' "$step" "$tool"; exit 0 ;;
+          transport_dead:*) printf '%s\n' "$step" "$tool" "$step" "$dns"; exit 130 ;;
+          transport_exit0:*) printf '%s\n' "$step" "$tool" "$step" "$dead"; exit 0 ;;
+          transport_recovered:*) printf '%s\n' "$step" "$dead" "$tool"; exit 3 ;;
+          transport_ready:*)
+            printf '%s\n' "$step" "$tool" "$step" "$dead"
+            : > "$SDB_COVTEST_WORKDIR/READY"
+            wait_for_kill
+            ;;
+        esac
+        ;;
       reconcile)
         data=""
         prev=""
@@ -3078,44 +3100,107 @@ fn r93_g4_audit_lines_after_ready() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// R100 B1: a transport event is recognized as a provider transport
-/// failure, not an ordinary stream error.
+/// R100 B1 child: fake sessions that end on a dead connection.
 #[test]
-fn r100_b1_transport_error_resumes() {
-    let event = r#"{"type":"error","error":{"type":"provider.stream","message":"Transport: The socket connection was closed"}}"#;
-    let v: serde_json::Value = serde_json::from_str(event).unwrap();
-    let raw = v.to_string();
-    let (_, effects) =
-        OpenCodeRunner::opencode_event_lines(&v, &raw, 1, 200, 0.0, 0, "openai/gpt-6-luna", 0.99);
-    assert!(
-        effects.transport_failed,
-        "the transport event was not recognized"
-    );
-    assert!(
-        !effects.rate_limited,
-        "a transport failure is not a rate limit"
-    );
-    assert!(
-        effects.billing.is_none(),
-        "a transport failure is not billing"
-    );
+fn r100_b1_transport_driver() {
+    if std::env::var(DRIVER_ENV).ok().as_deref() != Some("r100") {
+        return;
+    }
+    let work = PathBuf::from(std::env::var(WORK_ENV).unwrap());
+    let old = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{old}", std::env::var(BIN_ENV).unwrap()));
+    let home = work.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::env::set_var("HOME", &home);
+    let root = work.join("scenarios");
+    std::fs::create_dir_all(&root).unwrap();
+    let run = |name: &str| {
+        let (res, logs) = run_oc_scenario(name, &root, covtest_limits(50, 1.0, 10), None);
+        let retries = logs
+            .iter()
+            .filter(|l| l.contains("[RETRY] provider transport error"))
+            .count();
+        let runs = std::fs::read_to_string(root.join(format!("state-{name}.count"))).unwrap();
+        (res, retries, runs)
+    };
+
+    let (res, retries, runs) = run("transport_once");
+    let st = res.expect("a resumed session concludes");
+    assert_eq!((retries, runs.as_str()), (1, "2"));
+    assert_eq!(st.steps_taken, 3, "the stats cover both attempts");
+
+    for name in ["transport_dead", "transport_exit0"] {
+        let (res, retries, runs) = run(name);
+        let err = res.expect_err("a dead transport is a fault");
+        let fault = err
+            .downcast_ref::<OmpProviderFaultError>()
+            .unwrap_or_else(|| panic!("{name}: not a provider fault: {err}"));
+        assert!(fault.started, "{name}");
+        assert_eq!((retries, runs.as_str()), (2, "3"), "{name}");
+    }
+
+    let (res, retries, runs) = run("transport_recovered");
+    let err = res.expect_err("exit 3 after progress is an ordinary crash");
+    assert!(err.downcast_ref::<OmpExecutionError>().is_some(), "{err}");
+    assert_eq!((retries, runs.as_str()), (0, "1"));
+
+    let (res, retries, runs) = run("transport_ready");
+    res.expect("READY concludes the session");
+    assert_eq!((retries, runs.as_str()), (0, "1"));
+    println!("r100 transport scenarios passed");
 }
 
-/// R100 B1: a provider transport fault is carried as a fault, never a
-/// graded model result.
+/// R100 B1: a session that ends on a dead connection is resumed, twice at
+/// most, then a provider fault; a recovered or finished one is neither.
+#[test]
+fn r100_b1_transport_error_resumes() {
+    let _env = r85_env_lock();
+    let root = std::env::temp_dir().join(format!("covtest-r100-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let docker = root.join("bin/docker");
+    std::fs::write(&docker, FAKE_DOCKER).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "sandbox::opencode::tests::r100_b1_transport_driver",
+            "--nocapture",
+        ])
+        .env(DRIVER_ENV, "r100")
+        .env(BIN_ENV, root.join("bin"))
+        .env(WORK_ENV, &root)
+        .output()
+        .expect("spawn the driver child");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("r100 transport scenarios passed"), "{text}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// R100 B1: the pipeline reads a dead session as a provider fault, with
+/// the marker the grid retries on.
 #[test]
 fn r100_b1_dead_session_is_fault() {
-    let err = anyhow::Error::new(crate::sandbox::omp::OmpProviderFaultError {
+    let err = anyhow::Error::new(OmpProviderFaultError {
         reason: "provider transport failed after 2 resumes".to_string(),
         partial_stats: Default::default(),
         started: true,
     });
     let (billing, provider_fault, _) = crate::pipeline::agent_error_end_for_test(&err);
-    assert_eq!(
-        provider_fault.as_deref(),
-        Some("provider transport failed after 2 resumes")
-    );
     assert!(billing.is_none());
+    assert!(
+        crate::pipeline::provider_fault_line(&provider_fault.unwrap())
+            .starts_with("provider transport: ")
+    );
 }
 
 /// R100-8: a poisoned env lock is recovered by the next test.
