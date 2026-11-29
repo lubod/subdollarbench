@@ -1320,16 +1320,27 @@ struct AgentErrorEnd {
     partial: crate::sandbox::omp::OmpSessionStats,
     started: bool,
     billing: Option<String>,
+    /// R100 B1: a provider transport fault (never graded).
+    provider_fault: Option<String>,
 }
 
 fn agent_error_end(e: &anyhow::Error) -> AgentErrorEnd {
-    use crate::sandbox::omp::{OmpBillingError, OmpExecutionError};
+    use crate::sandbox::omp::{OmpBillingError, OmpExecutionError, OmpProviderFaultError};
+    if let Some(pf) = e.downcast_ref::<OmpProviderFaultError>() {
+        return AgentErrorEnd {
+            partial: pf.partial_stats.clone(),
+            started: pf.started,
+            billing: None,
+            provider_fault: Some(pf.reason.clone()),
+        };
+    }
     if let Some(be) = e.downcast_ref::<OmpBillingError>() {
         let p = be.partial_stats.clone();
         return AgentErrorEnd {
             started: p.steps_taken > 0 || p.total_tokens > 0,
             partial: p,
             billing: Some(be.reason.clone()),
+            provider_fault: None,
         };
     }
     if let Some(oe) = e.downcast_ref::<OmpExecutionError>() {
@@ -1337,13 +1348,21 @@ fn agent_error_end(e: &anyhow::Error) -> AgentErrorEnd {
             partial: oe.partial_stats.clone(),
             started: oe.started,
             billing: None,
+            provider_fault: None,
         };
     }
     AgentErrorEnd {
         partial: Default::default(),
         started: false,
         billing: None,
+        provider_fault: None,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn agent_error_end_for_test(e: &anyhow::Error) -> (Option<String>, Option<String>) {
+    let end = agent_error_end(e);
+    (end.billing, end.provider_fault)
 }
 
 /// Publish the WAL crash-recovery probe: 2000 MSGs on `recovery_probe`,
@@ -3733,6 +3752,14 @@ impl BenchmarkPipeline {
                             acc.max_call_usd = acc.max_call_usd.max(end.partial.max_call_usd);
                             acc.stop_reason = end.partial.stop_reason.clone();
                             logger.log(&format!("[{htag} ERROR] Agent execution failed: {}", e));
+                            if let Some(reason) = end.provider_fault {
+                                logger.log(&format!(
+                                    "[{htag} FAULT] provider transport: {reason}; not graded, the phase is a fault"
+                                ));
+                                agent_never_ran = true;
+                                harness_fault = Some(format!("provider transport: {reason}"));
+                                break;
+                            }
                             if let Some(reason) = end.billing {
                                 // Round-14 N3: a dead key or exhausted
                                 // credit fails every retry the same way;
@@ -4016,6 +4043,9 @@ impl BenchmarkPipeline {
                                 prompt_tokens += r_stats.prompt_tokens;
                                 cached_tokens += r_stats.cached_tokens;
                                 completion_tokens += r_stats.completion_tokens;
+                                // R100 B5: a repair's cache writes count
+                                // toward the recorded cost and the cap.
+                                omp_stats.cache_write_tokens += r_stats.cache_write_tokens;
                                 omp_stats.steps_taken += r_stats.steps_taken;
                                 omp_stats.total_tokens += r_stats.total_tokens;
                                 omp_stats.cost_usd += r_stats.cost_usd;
@@ -4045,6 +4075,7 @@ impl BenchmarkPipeline {
                                 prompt_tokens += end.partial.prompt_tokens;
                                 cached_tokens += end.partial.cached_tokens;
                                 completion_tokens += end.partial.completion_tokens;
+                                omp_stats.cache_write_tokens += end.partial.cache_write_tokens;
                                 omp_stats.steps_taken += end.partial.steps_taken;
                                 omp_stats.total_tokens += end.partial.total_tokens;
                                 omp_stats.cost_usd += end.partial.cost_usd;

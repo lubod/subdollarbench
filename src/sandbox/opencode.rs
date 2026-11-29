@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::sandbox::omp::{
-    AgentRunSpec, OmpBillingError, OmpExecutionError, OmpRunner, OmpSessionStats,
+    AgentRunSpec, OmpBillingError, OmpExecutionError, OmpProviderFaultError, OmpRunner,
+    OmpSessionStats,
 };
 
 /// Pinned OpenCode version. Must match `ARG OPENCODE_VERSION` in
@@ -60,6 +61,9 @@ pub(crate) struct OpenCodeEventEffects {
     pub usage: Option<OpenCodeStepUsage>,
     pub variant_failed: bool,
     pub rate_limited: bool,
+    /// R100 B1: the provider connection died mid-session (a transport
+    /// error), not the model's answer.
+    pub transport_failed: bool,
     pub billing: Option<String>,
     pub limit: Option<String>,
 }
@@ -294,6 +298,9 @@ impl OpenCodeRunner {
                 if rate_event {
                     effects.rate_limited = true;
                 }
+                if provider_error && !rate_event && Self::is_transport_error(raw) {
+                    effects.transport_failed = true;
+                }
                 if let Some(reason) = Self::provider_auth_billing_reason(v) {
                     lines.push(format!("[BILLING] {reason}"));
                     effects.billing = Some(reason);
@@ -417,6 +424,18 @@ impl OpenCodeRunner {
             || l.contains("rate-limit")
             || l.contains("rate_limit")
             || l.contains("too many requests")
+    }
+
+    /// R100 B1: the provider's stream/connection died mid-session. This is
+    /// a transport failure, not a model answer; the runner resumes the
+    /// same session up to twice before the phase becomes a provider fault.
+    fn is_transport_error(raw: &str) -> bool {
+        let l = raw.to_ascii_lowercase();
+        l.contains("transport:")
+            || l.contains("socket connection was closed")
+            || l.contains("connection reset by peer")
+            || l.contains("unexpected eof")
+            || l.contains("connection closed")
     }
 
     /// Backoff before resume attempt `attempt` (0-based): 60s doubling,
@@ -1328,9 +1347,13 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
         // continues it; stats/turns/spend accumulate across attempts under
         // the global limits. Billing/auth trips and hard limits never resume.
         const MAX_RESUMES: u32 = 5;
+        const MAX_TRANSPORT_RESUMES: u32 = 2;
         let mut attempt: u32 = 0;
+        let mut transport_attempt: u32 = 0;
         let outcome: Result<OmpSessionStats> = loop {
             let rate_limited = Arc::new(AtomicBool::new(false));
+            let transport_failed = Arc::new(AtomicBool::new(false));
+            let transport_o = transport_failed.clone();
             let mut ready_fired = false;
             let attempt_tail = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
             // Tool calls THIS attempt (fresh per iteration: no reset races
@@ -1424,6 +1447,9 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                         }
                         if effects.rate_limited {
                             rate_o.store(true, Ordering::SeqCst);
+                        }
+                        if effects.transport_failed {
+                            transport_o.store(true, Ordering::SeqCst);
                         }
                         if effects.billing.is_some() {
                             billing_o.store(true, Ordering::SeqCst);
@@ -1772,6 +1798,16 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                     );
                     continue;
                 }
+                _ if transport_failed.load(Ordering::SeqCst)
+                    && transport_attempt < MAX_TRANSPORT_RESUMES =>
+                {
+                    transport_attempt += 1;
+                    let _ = retry_tx.send(format!(
+                        "[RETRY] provider transport error; resuming session {} ({}/{})",
+                        session_id, transport_attempt, MAX_TRANSPORT_RESUMES
+                    ));
+                    continue;
+                }
                 _ if rate_limited.load(Ordering::SeqCst) && attempt < MAX_RESUMES => {
                     let wait_s = (60u64.saturating_mul(1u64 << attempt.min(4))).min(900);
                     let _ = retry_tx.send(format!(
@@ -1790,6 +1826,26 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                     }
                     attempt += 1;
                     continue;
+                }
+                _ if transport_failed.load(Ordering::SeqCst) => {
+                    // R100 B1: after two resumes a still-dead transport is a
+                    // provider fault, never a graded failure.
+                    let st = Self::snapshot_stats(
+                        &stats,
+                        &turns,
+                        Some(Self::resolve_effort_effective(
+                            &variant_id,
+                            variant_disabled.load(Ordering::SeqCst),
+                        )),
+                    );
+                    break Err(anyhow::Error::new(OmpProviderFaultError {
+                        reason: format!(
+                            "provider transport failed after {} resumes",
+                            MAX_TRANSPORT_RESUMES
+                        ),
+                        started: st.steps_taken > 0 || st.total_tokens > 0,
+                        partial_stats: st,
+                    }));
                 }
                 _ if ready_fired => {
                     // Model-signaled completion scores exactly like a normal

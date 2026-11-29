@@ -299,6 +299,9 @@ pub fn health_from_live_log(text: &str) -> PhaseHealth {
         }
         if line.contains("provider stream ended with an error")
             || line.contains("Upstream error from")
+            // R100 B1: a transport failure is a provider tool error too.
+            || line.to_ascii_lowercase().contains("transport:")
+            || line.to_ascii_lowercase().contains("socket connection was closed")
             || (line.contains("\"type\":\"error\"")
                 && (line.contains("provider.stream")
                     || line.contains("stream broke")

@@ -569,6 +569,23 @@ pub struct OmpBillingError {
     pub partial_stats: OmpSessionStats,
 }
 
+/// R100 B1: the provider's transport died and the resumes did not help.
+/// A provider fault, never a graded model failure.
+#[derive(Debug, Clone)]
+pub struct OmpProviderFaultError {
+    pub reason: String,
+    pub partial_stats: OmpSessionStats,
+    pub started: bool,
+}
+
+impl std::fmt::Display for OmpProviderFaultError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "provider fault: {}", self.reason)
+    }
+}
+
+impl std::error::Error for OmpProviderFaultError {}
+
 impl std::fmt::Display for OmpBillingError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "billing: {}", self.reason)

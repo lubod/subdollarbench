@@ -3072,3 +3072,43 @@ fn r93_g4_audit_lines_after_ready() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// R100 B1: a transport event is recognized as a provider transport
+/// failure, not an ordinary stream error.
+#[test]
+fn r100_b1_transport_error_resumes() {
+    let event = r#"{"type":"error","error":{"type":"provider.stream","message":"Transport: The socket connection was closed"}}"#;
+    let v: serde_json::Value = serde_json::from_str(event).unwrap();
+    let raw = v.to_string();
+    let (_, effects) =
+        OpenCodeRunner::opencode_event_lines(&v, &raw, 1, 200, 0.0, 0, "openai/gpt-6-luna", 0.99);
+    assert!(
+        effects.transport_failed,
+        "the transport event was not recognized"
+    );
+    assert!(
+        !effects.rate_limited,
+        "a transport failure is not a rate limit"
+    );
+    assert!(
+        effects.billing.is_none(),
+        "a transport failure is not billing"
+    );
+}
+
+/// R100 B1: a provider transport fault is carried as a fault, never a
+/// graded model result.
+#[test]
+fn r100_b1_dead_session_is_fault() {
+    let err = anyhow::Error::new(crate::sandbox::omp::OmpProviderFaultError {
+        reason: "provider transport failed after 2 resumes".to_string(),
+        partial_stats: Default::default(),
+        started: true,
+    });
+    let (billing, provider_fault) = crate::pipeline::agent_error_end_for_test(&err);
+    assert_eq!(
+        provider_fault.as_deref(),
+        Some("provider transport failed after 2 resumes")
+    );
+    assert!(billing.is_none());
+}
