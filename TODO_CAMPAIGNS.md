@@ -586,3 +586,9 @@ not planned.
   (drafts): 99 and 100 bump to `.54` (one bar, one canary), then 101
   (Board), 102 (hooks, holds). **Recommended: rerun every `.53` model
   under `.54`; don't publish `.53`.** The operator decides.
+
+- **2026-11-29 09:39 CET, "stop grid"** (operator): grid53g2 and its
+  checker stopped; glm career 1's phase 3 cancelled at ticket 13
+  (`..._20261129_075510_w1`, $0.380 billed, no ledger row, not a result).
+  No container, network, process or lock left. `runs/.grid-hold` stays
+  set until `.54` is ready. Nothing is queued.
