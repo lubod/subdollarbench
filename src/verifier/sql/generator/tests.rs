@@ -1097,3 +1097,272 @@ fn fresh_table_names_carry_the_seed_namespace() {
     let name = g.fresh_table_name("none");
     assert!(name.starts_with(&format!("s{seed:x}_")), "{name}");
 }
+
+/// R99 A1: every alias a join statement uses is declared in its FROM.
+#[test]
+fn r99_a1_comma_join_declares_every_table() {
+    use regex::Regex;
+    let declared = Regex::new(r"(?i)\b(?:from|,|join)\s+\S+\s+([a-c])\b").unwrap();
+    let used = Regex::new(r"(?i)\b([a-c])\.").unwrap();
+    let comma = Regex::new(r"(?is)\bfrom\b[^;]*,").unwrap();
+    let mut checked = 0usize;
+    for seed in 0..80u64 {
+        let script = build_script(seed, &Profile::through(8), 200);
+        let oracle = Oracle::new().unwrap();
+        for st in &script.setup {
+            let _ = oracle.exec(&st.stmt.sql);
+        }
+        for step in script.steps.iter().filter(|s| s.stmt.kind == Kind::Select) {
+            let sql = &step.stmt.sql;
+            let declared_set: BTreeSet<String> = declared
+                .captures_iter(sql)
+                .map(|c| c[1].to_ascii_lowercase())
+                .collect();
+            for c in used.captures_iter(sql) {
+                let alias = c[1].to_ascii_lowercase();
+                assert!(
+                    declared_set.contains(&alias),
+                    "seed {seed}: alias {alias} is used but not declared: {sql}"
+                );
+            }
+            if comma.is_match(sql) {
+                let outcome = oracle.exec(sql);
+                assert!(
+                    !matches!(outcome, OracleOutcome::Error(_) | OracleOutcome::Unknown(_)),
+                    "seed {seed}: a comma join errored: {outcome:?}: {sql}"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0, "no comma joins were generated");
+}
+
+/// R99 A1: a mutant that ignores the comma join's WHERE link answers a
+/// different row count, so the differential suite would catch it.
+#[test]
+fn r99_a1_comma_link_mutant_caught() {
+    use regex::Regex;
+    let where_re =
+        Regex::new(r"(?is)\bwhere\b\s+(.+?)(?:\border\b|\bgroup\b|\blimit\b|;|$)").unwrap();
+    let split = Regex::new(r"(?i)\s+(?:and|or)\s+").unwrap();
+    let alias_dot = Regex::new(r"(?i)\b[a-c]\.").unwrap();
+    let comma = Regex::new(r"(?is)\bfrom\b[^;]*,").unwrap();
+    for seed in 0..200u64 {
+        let script = build_script(seed, &Profile::through(8), 200);
+        let oracle = Oracle::new().unwrap();
+        for st in &script.setup {
+            let _ = oracle.exec(&st.stmt.sql);
+        }
+        for step in script.steps.iter().filter(|s| s.stmt.kind == Kind::Select) {
+            let sql = &step.stmt.sql;
+            if !comma.is_match(sql) {
+                continue;
+            }
+            let Some(cap) = where_re.captures(sql) else {
+                continue;
+            };
+            let body = cap[1].trim().to_string();
+            let parts: Vec<&str> = split.split(&body).collect();
+            let links: Vec<&str> = parts
+                .iter()
+                .copied()
+                .filter(|p| alias_dot.find_iter(p).count() >= 2)
+                .collect();
+            if links.is_empty() {
+                continue;
+            }
+            let remaining: Vec<&str> = parts
+                .iter()
+                .copied()
+                .filter(|p| !links.contains(p))
+                .collect();
+            let mutant = if remaining.is_empty() {
+                sql.replacen(&cap[0], "", 1)
+            } else {
+                sql.replacen(&body, &remaining.join(" AND "), 1)
+            };
+            let original = oracle.exec(sql);
+            let unlinked = oracle.exec(&mutant);
+            if let (OracleOutcome::Rows { rows: a, .. }, OracleOutcome::Rows { rows: b, .. }) =
+                (&original, &unlinked)
+            {
+                if a.len() != b.len() {
+                    // The mutant is caught: the differential suite would
+                    // see a different answer.
+                    return;
+                }
+            }
+        }
+    }
+    panic!("no comma join with a WHERE link was generated");
+}
+
+/// R99 A2: 100k whole statements never mix TEXT and INTEGER, and LENGTH is
+/// only used on TEXT. Checks the generated scripts, not one helper.
+#[test]
+fn r99_a2_no_mixed_types() {
+    use regex::Regex;
+    let length = Regex::new(r"(?i)\blength\s*\(\s*([a-z0-9_]+)\s*\)").unwrap();
+    let having =
+        Regex::new(r"(?is)\bhaving\b\s+(.+?)(?:\border\b|\bgroup\b|\blimit\b|;|$)").unwrap();
+    let agg = Regex::new(
+        r"(?i)\b(min|max|upper|lower)\s*\(\s*([a-z0-9_]+)\s*\)\s*(<=|>=|<>|=|<|>)\s*('(?:[^']|'')*'|-?[0-9]+)",
+    )
+    .unwrap();
+    let schema = crate::verifier::sql::schema::generate(9, 3, 6);
+    let types: std::collections::BTreeMap<String, Ty> = schema
+        .tables
+        .iter()
+        .flat_map(|t| t.columns.iter().map(|c| (c.name.clone(), c.ty)))
+        .collect();
+    let mut gen = Generator::new(9, schema, Profile::through(9));
+    for _ in 0..100_000 {
+        let sql = gen.next_statement().sql;
+        for c in length.captures_iter(&sql) {
+            if let Some(ty) = types.get(&c[1]) {
+                assert_eq!(*ty, Ty::Text, "LENGTH on an INTEGER column: {sql}");
+            }
+        }
+        if let Some(c) = having.captures(&sql) {
+            for a in agg.captures_iter(&c[1]) {
+                let quoted = a[4].starts_with('\'');
+                if let Some(ty) = types.get(&a[2]) {
+                    assert_eq!(
+                        *ty,
+                        if quoted { Ty::Text } else { Ty::Integer },
+                        "mixed comparison in {sql}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// R99 A4: the harness's own scenarios use the syntax the tickets state:
+/// `INNER JOIN`, never a bare `JOIN`.
+#[test]
+fn r99_a4_inner_join_only() {
+    use regex::Regex;
+    let join = Regex::new(r"(?i)\bjoin\b").unwrap();
+    for file in ["security.rs", "memory.rs", "perfscore.rs"] {
+        let path = format!("{}/src/verifier/sql/{file}", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        for line in text.lines() {
+            let upper = line.to_ascii_uppercase();
+            if line.trim_start().starts_with("//")
+                || line.trim_start().starts_with('"')
+                || (!upper.contains("SELECT") && !upper.contains("FROM"))
+            {
+                continue;
+            }
+            for m in join.find_iter(line) {
+                let before = line[..m.start()].trim_end();
+                let word = before
+                    .split_whitespace()
+                    .last()
+                    .unwrap_or("")
+                    .to_ascii_uppercase();
+                assert!(
+                    matches!(
+                        word.as_str(),
+                        "INNER" | "LEFT" | "RIGHT" | "FULL" | "CROSS" | "OUTER"
+                    ),
+                    "{file}: a bare JOIN in {line:?}"
+                );
+            }
+        }
+    }
+}
+
+/// R99 A4: `DISTINCT` is ticket 2's grammar; a join on a ladder without
+/// it never emits DISTINCT.
+#[test]
+fn r99_a4_distinct_needs_ticket_2() {
+    use regex::Regex;
+    let distinct = Regex::new(r"(?i)\bdistinct\b").unwrap();
+    let no_ticket2 = Profile::for_passed(&[0, 1, 3, 4, 5, 6, 7, 8]);
+    assert!(!no_ticket2.distinct);
+    let schema = crate::verifier::sql::schema::generate(21, 3, 6);
+    let mut gen = Generator::new(21, schema, no_ticket2);
+    let mut joins = 0usize;
+    for _ in 0..2000 {
+        let sql = gen.join_select().sql;
+        joins += 1;
+        assert!(!distinct.is_match(&sql), "DISTINCT without ticket 2: {sql}");
+    }
+    assert!(joins > 0);
+    let with = Profile::through(8);
+    assert!(with.distinct);
+    let schema = crate::verifier::sql::schema::generate(22, 3, 6);
+    let mut gen = Generator::new(22, schema, with);
+    let mut seen = false;
+    for _ in 0..2000 {
+        if distinct.is_match(&gen.join_select().sql) {
+            seen = true;
+        }
+    }
+    assert!(seen, "DISTINCT never appears with ticket 2 passed");
+}
+
+/// R99 A5: every deliberate error probe fails exactly one rule; the good
+/// row of a two-row atomicity probe succeeds alone.
+#[test]
+fn r99_a5_one_error_per_probe() {
+    let mut probes = 0usize;
+    for seed in 0..80u64 {
+        let schema = crate::verifier::sql::schema::generate(seed, 3, 5);
+        let mut gen = Generator::new(seed, schema, Profile::through(9));
+        let oracle = Oracle::new().unwrap();
+        for stmt in gen.setup_statements() {
+            let _ = oracle.exec(&stmt);
+        }
+        for ti in 0..3 {
+            let st = gen.insert_into(ti);
+            let _ = oracle.exec(&st.sql);
+        }
+        for _ in 0..130 {
+            let st = gen.probe();
+            probes += 1;
+            let sql = &st.sql;
+            let out = oracle.exec(sql);
+            assert!(
+                !matches!(out, OracleOutcome::Unknown(_)),
+                "seed {seed}: an unmapped probe message: {out:?}: {sql}"
+            );
+            assert!(
+                matches!(out, OracleOutcome::Error(_)),
+                "seed {seed}: a probe did not error: {out:?}: {sql}"
+            );
+            let Some((head, good, bad)) = two_row_insert(sql) else {
+                continue;
+            };
+            if good == bad {
+                // The duplicate-key probe repeats one row; only the
+                // atomicity probe has a good row followed by a bad one.
+                continue;
+            }
+            let good_out = oracle.exec(&format!("{head} VALUES {good}"));
+            assert!(
+                matches!(good_out, OracleOutcome::Affected(_)),
+                "seed {seed}: the good row breaks a rule: {good_out:?}: {sql}"
+            );
+            let bad_out = oracle.exec(&format!("{head} VALUES {bad}"));
+            assert!(
+                matches!(bad_out, OracleOutcome::Error(_)),
+                "seed {seed}: the bad row did not error alone: {bad_out:?}: {sql}"
+            );
+        }
+    }
+    assert!(probes >= 10_000, "only {probes} probes were generated");
+}
+
+/// The two rows of a `(good), (bad)` INSERT probe, as SQL fragments.
+fn two_row_insert(sql: &str) -> Option<(String, String, String)> {
+    let re = regex::Regex::new(
+        r"(?is)^\s*(insert\s+into\s+.+?)\s+values\s+(\([^)]*\))\s*,\s*(\([^)]*\))\s*;?\s*$",
+    )
+    .unwrap();
+    let c = re.captures(sql)?;
+    Some((c[1].to_string(), c[2].to_string(), c[3].to_string()))
+}

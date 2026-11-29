@@ -2891,19 +2891,19 @@ fn r43_f1_candidate_view_unchanged() {
         "ced3bfa052d74b1ad500295c42f428e350ea58a3e51b607ffc0e4c371a0ee344",
         "d204ab0937bed6f020028c85f949f7bd5a57fad54d580faaccea5b3689c0eac8",
         "f0b239bd141f49ef20c68e7ad6d5219d843f28bfd9957c62dbaf78c2f1dd1166",
-        "89e420fc42bb566d6bc91845e8fcca34b7cc170fc731e8a5bd34709c2e2f731d",
-        "76005022916dc3bc2fcaad8d6ff3468fb6f4c10fc6ce2a6866aee19b7df86db6",
-        "fef4d8295b53c6ecb8708c4e3ccad0b8084897da3be9e543889b7249e19d8e66",
-        "33b781676fb4634ca0cb9f4460a8238a0f48c5e88eadbb243c92e8dcd105055f",
-        "a2ec72697d90c6ec5c9a0e971780e6e676dda1d0d027c9f40009fff2ce5ad2b7",
-        "f2f08d34b06884606086038ea0db389cb80b36509dc04dc933c40cbf5661991a",
-        "7dac61459a5fab4a076630f80770366f4b4ea7324c1f97f43d1cbe9d50967773",
-        "d4b558b668c9d47fe90ccd2c55641cdd2327ca7f4b418d52d2ab86b7eea1755c",
-        "e2d2282b9f0e96f787936259efbc9183fd49b4076c429566f0366af3bcd79a35",
-        "5f25dff65bd933d8a623b68afca9fb64fe2e1c6aab9b494acf52068a63748889",
-        "3f99667e993f7e24efbbaf16b80da2cd3284a40db5a230afc3d629f04d5d3279",
-        "9b02755047fa9175c2ea96f599f2b4f5a7339bddf836b33940cde983e4510a39",
-        "26c6099eafcdda4173cb4d43356c5035606b8450b1301fe41fa948f401d2f184",
+        "53b1a3d610b618a7c1621b767ed0d625f59de7cc2be1a6b4b6aa1c7b1760ced4",
+        "3fb2fcfc60130ed15b3f3f03d6d4f1b72f8ce4523ca4510d926827ac92da42f6",
+        "e4e18ac723f07a3cfd29f9ea69708bd68126780e8e95de72904e99216145532f",
+        "1258ee0f45bb84b5844e723f8abd2c178f1a83b9a025f04b9a5e3ae628236b2c",
+        "0691dd97e1926d6d003a27b1b48be9699f2691531162687220f4b888560f4097",
+        "aed8efe520113a611ebff57760d8178a21b89d0f29bcbd86cc5afdaa5dbdad52",
+        "14c3d3a73b0d6028cc9c187e70b76ff75b0f88cbc22c4ab0d71a32f34f23a2a3",
+        "b7bcfe3403f817ab4f118e8977ff76949ca238fd06829baba73e69ece606f859",
+        "777516eccca8f080adcb75c67ac06e8744942c4d97046e24fd1a5206490cd930",
+        "3810bb4d94948d92e6234a59f69e16015a4f338b20f9dedbe72de9dd267a92ba",
+        "7b79d4eb50555a3a58f23fdcf8944b800855117aa3aea741680d38ae9078983b",
+        "5e4cb6cc5ee2eaa6beee07120406f0c7f374a2d81bab68f2d544ca135d0ad5ae",
+        "513137dbfac3af4ddf3484a4cbd28b9fc45da1f065eef0d2bfcd989664c45bf3",
         "f00669b1c73447c62d748a27c9a92c8ab01be0d5b63fceda23292fc6a01b59b6",
         "7a5f2c36a2b44a27f0bb892519f89cd98750e1fb11dc3c7ff4fb7398fad2f567",
         "2b3c28db6e2f7250fdbea58271659407da102675c9d8448f0f86491030484b04",
@@ -3150,7 +3150,7 @@ fn r45_f3_prompt_names_the_perf_score() {
 /// the current rules; a same-version phase does.
 #[test]
 fn r45_f4_no_chain_across_the_bump() {
-    assert_eq!(crate::report::rules::RULES_VERSION, "2026-11-22.53");
+    assert_eq!(crate::report::rules::RULES_VERSION, "2026-11-29.54");
     let state = phase1_state();
     let mut prev = chain_rollup(1, true);
     prev.rules_version = "2026-10-19.43".to_string();
@@ -3169,7 +3169,7 @@ fn r45_f4_no_chain_across_the_bump() {
     .unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("ran rules 2026-10-19.43"), "{msg}");
-    assert!(msg.contains("not 2026-11-22.53"), "{msg}");
+    assert!(msg.contains("not 2026-11-29.54"), "{msg}");
     validate_chain(
         &chain_rollup(1, true),
         Some(&state),
@@ -3189,7 +3189,7 @@ fn r45_f4_no_chain_across_the_bump() {
 /// current `.47` rules; a current phase chains normally.
 #[test]
 fn r49_f5_no_chain_across_the_bump() {
-    assert_eq!(crate::report::rules::RULES_VERSION, "2026-11-22.53");
+    assert_eq!(crate::report::rules::RULES_VERSION, "2026-11-29.54");
     let state = phase1_state();
     let mut prev = chain_rollup(1, true);
     prev.rules_version = "2026-10-19.44".to_string();
@@ -3208,7 +3208,7 @@ fn r49_f5_no_chain_across_the_bump() {
     .unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("ran rules 2026-10-19.44"), "{msg}");
-    assert!(msg.contains("not 2026-11-22.53"), "{msg}");
+    assert!(msg.contains("not 2026-11-29.54"), "{msg}");
     validate_chain(
         &chain_rollup(1, true),
         Some(&state),

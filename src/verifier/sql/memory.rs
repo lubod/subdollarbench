@@ -278,7 +278,7 @@ pub fn scenario(addr: &str, cfg: &MemoryConfig) -> Result<String, String> {
     }
 
     let joined = expect_rows(
-        c.exec("SELECT COUNT(*), SUM(b.v * d.w) FROM big b JOIN dim d ON b.k = d.k")?,
+        c.exec("SELECT COUNT(*), SUM(b.v * d.w) FROM big b INNER JOIN dim d ON b.k = d.k")?,
         "join",
     )?;
     let row = joined

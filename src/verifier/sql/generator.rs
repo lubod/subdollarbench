@@ -1412,14 +1412,11 @@ impl Generator {
                     Ty::Integer,
                 )
             }
-            1 => {
-                // LENGTH yields the character count: bounded by the text
-                // length, or by 20 digits for an INTEGER.
-                let lb = if c.ty == Ty::Text {
-                    b.min(TEXT_BOUND)
-                } else {
-                    20
-                };
+            1 if c.ty == Ty::Text => {
+                // R99 A2: LENGTH is a text operation; its character count
+                // is bounded by the text length. INTEGER has no stated
+                // LENGTH semantics in the dialect.
+                let lb = b.min(TEXT_BOUND);
                 (
                     (format!("{}({})", self.kw("length"), c.name), 0, lb),
                     Ty::Integer,
@@ -1513,7 +1510,14 @@ impl Generator {
                 let k = 1 + self.rng.below(room as u64);
                 (format!("({} + {k})", c.name), 0, b + k as u128)
             }
-            _ => (format!("{}({})", self.kw("length"), c.name), 0, 20),
+            // R99-1: LENGTH is a text operation; an INTEGER key stays
+            // the column itself.
+            _ if c.ty == Ty::Text => (
+                format!("{}({})", self.kw("length"), c.name),
+                0,
+                b.min(TEXT_BOUND),
+            ),
+            _ => (c.name.clone(), 0, b),
         }
     }
 
@@ -1524,10 +1528,18 @@ impl Generator {
         let atom = |g: &mut Self| -> String {
             match g.rng.below(10) {
                 0..=3 => {
-                    let (sql, _) = g.agg_item(cols, rows_bound);
+                    // R99 A2: a TEXT aggregate compares with a TEXT
+                    // literal, an INTEGER one with an integer literal.
+                    let (sql, ty) = g.agg_item(cols, rows_bound);
                     let cmp = g.cmp_op();
-                    let k = g.rng.below(6);
-                    format!("{sql} {cmp} {k}")
+                    let lit = match ty {
+                        Ty::Integer => g.rng.below(6).to_string(),
+                        Ty::Text => {
+                            let raw = g.text_raw();
+                            Self::quote(&raw)
+                        }
+                    };
+                    format!("{sql} {cmp} {lit}")
                 }
                 4..=5 => {
                     let f = if g.rng.chance(50) { "max" } else { "min" };
@@ -1777,8 +1789,15 @@ impl Generator {
             let left: Vec<ColInfo> = cols[..start].to_vec();
             let pred = self.link_pred(&left, &right);
             match (&style, pred) {
-                (Style::Comma, Some(p)) => where_conds.push(p),
-                (Style::Comma, None) => {}
+                // R99 A1: a comma join names every table in FROM; the link
+                // predicate is a WHERE conjunct, never a missing table.
+                (Style::Comma, Some(p)) => {
+                    from.push_str(&format!(", {} {}", items[i].0, items[i].1));
+                    where_conds.push(p);
+                }
+                (Style::Comma, None) => {
+                    from.push_str(&format!(", {} {}", items[i].0, items[i].1));
+                }
                 (Style::Inner, Some(p)) => {
                     let join = self.kw("INNER");
                     from.push_str(&format!(
@@ -1816,7 +1835,11 @@ impl Generator {
 
         // Output items.
         let mut parts = vec![self.kw("SELECT")];
-        let distinct = self.rng.chance(20) && matches!(style, Style::Comma | Style::Inner);
+        // R99 A4: DISTINCT is ticket 2's grammar; a join on a ladder
+        // that never passed it must not use it.
+        let distinct = self.profile.distinct
+            && self.rng.chance(20)
+            && matches!(style, Style::Comma | Style::Inner);
         if distinct {
             parts.push(self.kw("DISTINCT"));
         }
@@ -2296,7 +2319,16 @@ impl Generator {
             menu.extend([17, 18, 19]);
         }
         if self.profile.constraints {
-            menu.extend([20, 21, 22]);
+            menu.push(22);
+            // R99 A5: the duplicate-key probe needs a fresh value repeated
+            // in one statement, so multi-row inserts must be allowed.
+            if self.profile.multi_row_insert && cols.iter().any(|c| c.unique || c.pk) {
+                menu.push(21);
+            }
+            // An explicit NULL needs a NOT NULL column.
+            if cols.iter().any(|c| c.not_null && !c.pk) {
+                menu.push(20);
+            }
         }
         if self.profile.subqueries {
             menu.extend([23, 24, 25, 26]);
@@ -2315,7 +2347,8 @@ impl Generator {
                 self.kw("VALUES")
             ),
             3 => format!(
-                "{} {} {tname} (zz INTEGER)",
+                // R99 A5: ticket 0's tables have 2-6 columns.
+                "{} {} {tname} (zz INTEGER, yy INTEGER)",
                 self.kw("CREATE"),
                 self.kw("TABLE")
             ),
@@ -2332,6 +2365,10 @@ impl Generator {
                             if bad_cell && i == bad {
                                 "'zz'".to_string()
                             } else if c.pk && c.ty == Ty::Integer {
+                                "NULL".to_string()
+                            } else if !bad_cell && c.references.is_some() {
+                                // R99 A5: the good row must break no rule;
+                                // a NULL foreign key is always valid.
                                 "NULL".to_string()
                             } else {
                                 g.cell(c)
@@ -2470,26 +2507,27 @@ impl Generator {
                 )
             }
             21 => {
-                // A duplicate UNIQUE value: the second insert fails (the
-                // FIRST may fail too when the value already exists — the
-                // oracle decides).
-                let mut candidate: Option<(String, String)> = None;
-                for c in &cols {
-                    if (c.unique || c.pk) && self.seen.get(&c.name).is_some_and(|v| !v.is_empty()) {
-                        let key = self.seen[&c.name][0].clone();
-                        candidate = Some((c.name.clone(), key));
-                        break;
-                    }
-                }
-                match candidate {
-                    Some((col, val)) => format!(
-                        "{} {} {tname} ({col}) {} ({val})",
-                        self.kw("INSERT"),
-                        self.kw("INTO"),
-                        self.kw("VALUES")
-                    ),
-                    None => format!("{} zz_nocol {} {tname}", self.kw("SELECT"), self.kw("FROM")),
-                }
+                // A duplicate key inside one multi-row INSERT: the second
+                // row repeats the first's fresh UNIQUE/PK value.
+                let c = cols
+                    .iter()
+                    .find(|c| c.unique || c.pk)
+                    .cloned()
+                    .unwrap_or_else(|| cols[0].clone());
+                // A non-NULL value, so a nullable UNIQUE cannot accept
+                // two copies.
+                self.uniq += 1;
+                let val = match c.ty {
+                    Ty::Integer => (1_000_000 + self.uniq).to_string(),
+                    Ty::Text => format!("'u{}'", self.uniq),
+                };
+                format!(
+                    "{} {} {tname} ({}) {} ({val}), ({val})",
+                    self.kw("INSERT"),
+                    self.kw("INTO"),
+                    c.name,
+                    self.kw("VALUES")
+                )
             }
             23 => format!(
                 "{} ({} (*) {} zz_gone) {} {tname}",
@@ -2563,10 +2601,12 @@ impl Generator {
                         self.kw("VALUES")
                     ),
                     None => format!(
-                        "{} {} {tname} ({}) {} (NULL)",
+                        // R99 A5: with no foreign key to violate, use a
+                        // missing column; inserting NULL can be valid and
+                        // would make this a no-error probe.
+                        "{} {} {tname} (zz_nocol) {} (1)",
                         self.kw("INSERT"),
                         self.kw("INTO"),
-                        cols[0].name,
                         self.kw("VALUES")
                     ),
                 }

@@ -259,3 +259,51 @@ fn an_uncapped_server_is_caught() {
     let err = scenario(&addr, &c).unwrap_err();
     assert!(err.contains("cap"), "{err}");
 }
+
+/// R99 A3: the timeout step's DDL meets ticket 0's two-column minimum.
+#[test]
+fn r99_a3_two_columns() {
+    let ddl = timeout_ddl("a");
+    let cols = ddl
+        .split_once('(')
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .map(|(inside, _)| inside.split(',').count())
+        .unwrap_or(0);
+    assert_eq!(cols, 2, "the timeout table DDL has {cols} columns: {ddl}");
+}
+
+/// R99 A3: a correct fast answer passes; a wrong answer and an immediate
+/// `ERR limit` fail; a late `ERR limit` passes.
+#[test]
+fn r99_a3_cancellation_verdicts() {
+    let rows = |n: &str| Response::Rows {
+        ncols: 1,
+        headers: vec!["COUNT(*)".to_string()],
+        rows: vec![vec![n.to_string()]],
+        end_count: 1,
+    };
+    let limit = Response::Err {
+        class: "limit".to_string(),
+        text: "statement cancelled".to_string(),
+    };
+    assert!(
+        cancellation_verdict(&rows("1000000000"), 0.4, 5.0).is_ok(),
+        "a correct fast answer must pass"
+    );
+    assert!(
+        cancellation_verdict(&rows("1000000000"), 7.0, 5.0).is_err(),
+        "a correct answer outside the budget must fail"
+    );
+    assert!(
+        cancellation_verdict(&rows("1"), 0.4, 5.0).is_err(),
+        "a wrong answer must fail"
+    );
+    assert!(
+        cancellation_verdict(&limit, 0.2, 5.0).is_err(),
+        "an early ERR limit must fail (the workload never ran)"
+    );
+    assert!(
+        cancellation_verdict(&limit, 4.0, 5.0).is_ok(),
+        "a late ERR limit must pass"
+    );
+}
