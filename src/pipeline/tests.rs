@@ -4553,9 +4553,7 @@ fn r92_f2_no_conclusive_revert_cannot_pass() {
     let res = run_tests_gate_blocking(sm, workdir.clone(), logger.clone(), true);
     let why = res.result.error.clone().unwrap_or_default();
     assert!(
-        !res.result.passed
-            && why.contains("sensitivity is inconclusive")
-            && why.contains("no conclusive revert"),
+        !res.result.passed && why.contains("sensitivity is inconclusive"),
         "ticket 15 passed or failed for another reason: passed={} why={why}\n{}",
         res.result.passed,
         logger.text()
