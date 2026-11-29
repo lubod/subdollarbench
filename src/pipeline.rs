@@ -735,6 +735,24 @@ fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// `stage N: ...` commit hash from `git log --format=%H %s` output.
+/// R100-2: the nearest ancestor commit by the harness's author. The
+/// previous stage's subject is not enough: a skipped ticket leaves no
+/// subject, and a catch-up reuses one (a reversed diff).
+fn nearest_harness_ancestor(dir: &Path, commit: &str) -> Result<Option<String>, String> {
+    let log = git_in(dir, &["log", "--format=%H%x09%an", commit])?;
+    for line in log.lines() {
+        let mut parts = line.split('\t');
+        let (hash, author) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        if hash == commit || hash.is_empty() {
+            continue;
+        }
+        if author == "subdollarbench" {
+            return Ok(Some(hash.to_string()));
+        }
+    }
+    Ok(None)
+}
+
 fn parse_stage_commit(log: &str, stage: u32) -> Option<String> {
     let needle = format!("stage {stage}:");
     log.lines()
@@ -754,6 +772,7 @@ pub(crate) const COVERAGE_TIMEOUT_MARKER: &str = "coverage measurement timed out
 
 /// R100 B2: a build/exec that could not run is a harness fault; a
 /// compiler error or a real time-out is the model's.
+#[allow(dead_code)] // exercised by the B2 unit test
 pub(crate) fn build_error_is_infra(error: &str) -> bool {
     error.starts_with("[INFRA]")
 }
@@ -952,29 +971,49 @@ fn repl_control_failure_is_infra(
 /// catch regressions: reverting the stage-7 (aggregates) and stage-8
 /// (joins) commits in a scratch copy must make the suite red. The lite
 /// variant lowers the coverage gate to 60% and keeps sensitivity.
+struct StageGateOutcome {
+    result: crate::verifier::StageResult,
+    /// R100-3: an infra outcome is a typed flag, never text the candidate's
+    /// test output could print.
+    infra: bool,
+}
+
 fn run_tests_gate_blocking(
     sandbox: SandboxManager,
     workdir: PathBuf,
     logger: Arc<dyn PipelineLogger>,
     lite: bool,
-) -> crate::verifier::StageResult {
+) -> StageGateOutcome {
     let name = "Stage 15: Tests and CI gate".to_string();
-    let fail = |e: String| crate::verifier::StageResult {
-        stage: 15,
-        name: name.clone(),
-        passed: false,
-        error: Some(e),
+    let fail = |e: String| StageGateOutcome {
+        result: crate::verifier::StageResult {
+            stage: 15,
+            name: name.clone(),
+            passed: false,
+            error: Some(e),
+        },
+        infra: false,
+    };
+    let infra_fail = |e: String| StageGateOutcome {
+        result: crate::verifier::StageResult {
+            stage: 15,
+            name: name.clone(),
+            passed: false,
+            error: Some(e),
+        },
+        infra: true,
     };
     if !workdir.join("test.sh").is_file() {
         return fail("./test.sh is missing at the repo root".to_string());
     }
-    let run_suite = |dir: &Path| -> anyhow::Result<(bool, bool, String)> {
-        sandbox.run_workspace_command_capped(
-            dir,
-            "if [ -x ./test.sh ]; then ./test.sh; else bash ./test.sh; fi",
-            120,
-        )
-    };
+    let run_suite =
+        |dir: &Path| -> Result<(bool, bool, String), crate::sandbox::docker::InfraError> {
+            sandbox.run_workspace_command_capped(
+                dir,
+                "if [ -x ./test.sh ]; then ./test.sh; else bash ./test.sh; fi",
+                120,
+            )
+        };
     for attempt in 1..=2u32 {
         match run_suite(&workdir) {
             Ok((true, _, _)) => logger.log(&format!(
@@ -989,16 +1028,17 @@ fn run_tests_gate_blocking(
                     output_tail(&out, 500)
                 ))
             }
-            Err(e) => {
-                return fail(format!(
-                    "[INFRA] ./test.sh could not run (run {attempt}/2): {e}"
-                ))
-            }
+            Err(e) => return infra_fail(format!("./test.sh could not run (run {attempt}/2): {e}")),
         }
     }
     let cov = match measure_rust_coverage(&sandbox, &workdir) {
         Ok(c) => c,
-        Err(e) => return fail(e),
+        Err(e) => {
+            if coverage_error_is_infra(&e) {
+                return infra_fail(e);
+            }
+            return fail(e);
+        }
     };
     let gate = if lite { 60.0 } else { 80.0 };
     logger.log(&format!(
@@ -1037,12 +1077,13 @@ fn run_tests_gate_blocking(
         // ticket's), so a model's own commits between them are part of the
         // feature diff. Fall back to the commit's parent if the previous
         // ticket has no harness commit.
-        let parent_commit = match parse_stage_commit(&log, stage.saturating_sub(1)) {
-            Some(p) => p,
-            None => match git_in(&workdir, &["rev-parse", &format!("{commit}^")]) {
+        let parent_commit = match nearest_harness_ancestor(&workdir, &commit) {
+            Ok(Some(p)) => p,
+            Ok(None) => match git_in(&workdir, &["rev-parse", &format!("{commit}^")]) {
                 Ok(p) => p.trim().to_string(),
                 Err(e) => return fail(format!("stage {stage}: parent commit: {e}")),
             },
+            Err(e) => return fail(format!("stage {stage}: harness ancestor: {e}")),
         };
         let patch = match git_in(&workdir, &["diff", "--no-color", &parent_commit, &commit]) {
             Ok(p) => p,
@@ -1120,13 +1161,24 @@ fn run_tests_gate_blocking(
         // `target/`, so a start.sh that builds only when the binary is
         // missing cannot run the stale, un-reverted one). A revert that
         // does not compile is inconclusive, not a ticket-15 failure.
-        if let Err(e) =
-            sandbox.build_rust_candidate(&scenario, SandboxManager::RUST_BUILD_TIMEOUT_SECS)
-        {
-            logger.log(&format!("  [TESTS] {}", revert_build_inconclusive(&e)));
-            let _ = std::fs::remove_dir_all(&scenario);
-            let _ = std::fs::remove_file(&patch_path);
-            continue;
+        match sandbox.build_rust_candidate(&scenario, SandboxManager::RUST_BUILD_TIMEOUT_SECS) {
+            Ok(()) => {}
+            Err(crate::sandbox::docker::BuildError::Infra(e)) => {
+                let _ = std::fs::remove_dir_all(&scenario);
+                let _ = std::fs::remove_file(&patch_path);
+                return infra_fail(format!(
+                    "stage {stage}: the reverted build could not run: {e}"
+                ));
+            }
+            Err(e @ crate::sandbox::docker::BuildError::Model(_)) => {
+                logger.log(&format!(
+                    "  [TESTS] {}",
+                    revert_build_inconclusive(e.message())
+                ));
+                let _ = std::fs::remove_dir_all(&scenario);
+                let _ = std::fs::remove_file(&patch_path);
+                continue;
+            }
         }
         // L-a: a red suite is only meaningful if the reverted copy still
         // boots and answers a basic query. Otherwise a whole-file fallback
@@ -1174,7 +1226,7 @@ fn run_tests_gate_blocking(
                 Err(e) => {
                     let _ = std::fs::remove_dir_all(&scenario);
                     let _ = std::fs::remove_file(&patch_path);
-                    return fail(format!("sensitivity probe could not run: {e}"));
+                    return infra_fail(format!("sensitivity probe could not run: {e}"));
                 }
             }
         }
@@ -1200,99 +1252,180 @@ fn run_tests_gate_blocking(
             }
             Ok((true, _, _)) => return fail(insensitive_suite_error(stage, narrow)),
             Err(e) => {
-                return fail(format!(
-                    "[INFRA] stage-{stage} sensitivity run could not execute: {e}"
+                return infra_fail(format!(
+                    "stage-{stage} sensitivity run could not execute: {e}"
                 ))
             }
         }
     }
     if conclusive == 0 {
-        // R100 B3: when neither feature revert builds, revert the whole
-        // tree to the previous harness commit. It passed, so it builds;
-        // if it cannot build either, the phase is a harness fault.
-        let Some(previous) = parse_stage_commit(&log, 14) else {
-            return fail(
-                "sensitivity is inconclusive: no conclusive revert and no previous harness commit"
-                    .to_string(),
-            );
-        };
-        let scenario = parent.join(format!("s15-whole-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scenario);
-        if let Err(e) = std::fs::create_dir_all(&scenario) {
-            return fail(format!("whole-tree revert: create dir: {e}"));
-        }
-        let archive = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&workdir)
-            .args(["archive", "--format=tar", &previous])
-            .output();
-        let ok = match archive {
-            Ok(out) if out.status.success() => std::process::Command::new("tar")
-                .arg("-xf")
-                .arg("-")
+        // R100-1/R100-2: the decided fallback reverts the source to the
+        // harness commit before the feature (stage 8, then 7), keeps the
+        // candidate's current test suite, builds, checks SELECT 1, and
+        // runs the suite. A missing suite or a tree that cannot start
+        // decides nothing.
+        for stage in [8u32, 7u32] {
+            let Some(commit) = parse_stage_commit(&log, stage) else {
+                continue;
+            };
+            let previous = match nearest_harness_ancestor(&workdir, &commit) {
+                Ok(Some(p)) => p,
+                Ok(None) => continue,
+                Err(e) => return fail(format!("whole-tree revert: harness ancestor: {e}")),
+            };
+            let scenario = parent.join(format!("s15-whole-{stage}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&scenario);
+            if let Err(e) = std::fs::create_dir_all(&scenario) {
+                return infra_fail(format!("whole-tree revert: create dir: {e}"));
+            }
+            let archive = std::process::Command::new("git")
                 .arg("-C")
-                .arg(&scenario)
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .and_then(|mut child| {
-                    use std::io::Write;
-                    child
-                        .stdin
-                        .as_mut()
-                        .map(|stdin| stdin.write_all(&out.stdout))
-                        .transpose()?;
-                    child.wait()
-                })
-                .map(|st| st.success())
-                .unwrap_or(false),
-            _ => false,
-        };
-        if !ok {
-            let _ = std::fs::remove_dir_all(&scenario);
-            return fail(format!(
-                "[INFRA] whole-tree revert to {previous} could not be extracted"
-            ));
-        }
-        if let Err(e) =
-            sandbox.build_rust_candidate(&scenario, SandboxManager::RUST_BUILD_TIMEOUT_SECS)
-        {
-            let _ = std::fs::remove_dir_all(&scenario);
-            return fail(format!(
-                "[INFRA] the whole-tree revert to {previous} did not build: {e}"
-            ));
-        }
-        let red = run_suite(&scenario);
-        let _ = std::fs::remove_dir_all(&scenario);
-        match red {
-            Ok((false, false, _)) => {
-                logger.log(&format!(
-                    "  [TESTS] sensitivity ok (whole tree reverted to {previous}): the suite goes red"
+                .arg(&workdir)
+                .args(["archive", "--format=tar", &previous])
+                .output();
+            let ok = match archive {
+                Ok(out) if out.status.success() => std::process::Command::new("tar")
+                    .arg("-xf")
+                    .arg("-")
+                    .arg("-C")
+                    .arg(&scenario)
+                    .stdin(std::process::Stdio::piped())
+                    .spawn()
+                    .and_then(|mut child| {
+                        use std::io::Write;
+                        child
+                            .stdin
+                            .as_mut()
+                            .map(|stdin| stdin.write_all(&out.stdout))
+                            .transpose()?;
+                        child.wait()
+                    })
+                    .map(|st| st.success())
+                    .unwrap_or(false),
+                _ => false,
+            };
+            if !ok {
+                let _ = std::fs::remove_dir_all(&scenario);
+                return infra_fail(format!(
+                    "whole-tree revert to {previous} could not be extracted"
                 ));
             }
-            Ok((false, true, _)) => {
-                return fail(
-                    "[INFRA] the whole-tree revert's suite timed out; sensitivity is undecided"
-                        .to_string(),
-                )
+            // Keep the candidate's current suite: test.sh and tests/.
+            let _ = std::fs::copy(workdir.join("test.sh"), scenario.join("test.sh"));
+            if workdir.join("tests").is_dir() {
+                let _ = crate::campaign::copy_dir_excluding_git(
+                    &workdir.join("tests"),
+                    &scenario.join("tests"),
+                );
             }
-            Ok((true, _, _)) => {
-                return fail(
-                    "./test.sh stayed green with the whole tree reverted to the previous harness commit — the tests do not catch regressions"
-                        .to_string(),
-                )
+            match sandbox.build_rust_candidate(&scenario, SandboxManager::RUST_BUILD_TIMEOUT_SECS) {
+                Ok(()) => {}
+                Err(e @ crate::sandbox::docker::BuildError::Model(_)) => {
+                    logger.log(&format!(
+                        "  [TESTS] {}",
+                        revert_build_inconclusive(e.message())
+                    ));
+                    let _ = std::fs::remove_dir_all(&scenario);
+                    continue;
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&scenario);
+                    return infra_fail(format!(
+                        "the whole-tree revert to {previous} did not build: {}",
+                        e.message()
+                    ));
+                }
             }
-            Err(e) => {
-                return fail(format!(
-                    "[INFRA] the whole-tree revert's suite could not run: {e}"
-                ))
+            if scenario.join("start.sh").is_file() {
+                let probe = sandbox.run_workspace_command(
+                    &scenario,
+                    concat!(
+                        "set -e\n",
+                        "mkdir -p /tmp/sens-data\n",
+                        "bash ./start.sh --port 7123 --data /tmp/sens-data >/tmp/sens.log 2>&1 &\n",
+                        "pid=$!\n",
+                        "trap 'kill $pid 2>/dev/null || true' EXIT\n",
+                        "python3 - <<'PY'\n",
+                        "import socket, sys, time\n",
+                        "for _ in range(500):\n",
+                        "    try:\n",
+                        "        s = socket.create_connection((\"127.0.0.1\", 7123), 0.2)\n",
+                        "        break\n",
+                        "    except OSError:\n",
+                        "        time.sleep(0.05)\n",
+                        "else:\n",
+                        "    sys.exit(\"server did not start within 25 s\")\n",
+                        "s.settimeout(10)\n",
+                        "s.sendall(b\"SELECT 1\\n\")\n",
+                        "line = s.makefile(\"rb\").readline()\n",
+                        "if not line.startswith(b\"ROWS\"):\n",
+                        "    sys.exit(\"unexpected answer: %r\" % line)\n",
+                        "PY\n",
+                    ),
+                    45,
+                );
+                match probe {
+                    Ok((true, _)) => {}
+                    Ok((false, out)) => {
+                        logger.log(&format!(
+                            "  [TESTS] {}",
+                            revert_probe_inconclusive(&output_tail(&out, 400))
+                        ));
+                        let _ = std::fs::remove_dir_all(&scenario);
+                        continue;
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_dir_all(&scenario);
+                        return infra_fail(format!(
+                            "whole-tree sensitivity probe could not run: {e}"
+                        ));
+                    }
+                }
+            }
+            let red = run_suite(&scenario);
+            let _ = std::fs::remove_dir_all(&scenario);
+            match red {
+                Ok((false, false, _)) => {
+                    logger.log(&format!(
+                        "  [TESTS] sensitivity ok (whole tree reverted to {previous}, current suite): the suite goes red"
+                    ));
+                    conclusive += 1;
+                    break;
+                }
+                Ok((false, true, _)) => {
+                    return infra_fail(
+                        "the whole-tree revert's suite timed out; sensitivity is undecided"
+                            .to_string(),
+                    )
+                }
+                Ok((true, _, _)) => {
+                    return fail(
+                        "./test.sh stayed green with the whole tree reverted to the previous harness commit — the tests do not catch regressions"
+                            .to_string(),
+                    )
+                }
+                Err(e) => {
+                    return infra_fail(format!(
+                        "the whole-tree revert's suite could not run: {e}"
+                    ))
+                }
             }
         }
     }
-    crate::verifier::StageResult {
-        stage: 15,
-        name,
-        passed: true,
-        error: None,
+    if conclusive == 0 {
+        return fail(
+            "sensitivity is inconclusive: no feature revert and no buildable whole-tree revert decided it"
+                .to_string(),
+        );
+    }
+    StageGateOutcome {
+        result: crate::verifier::StageResult {
+            stage: 15,
+            name,
+            passed: true,
+            error: None,
+        },
+        infra: false,
     }
 }
 
@@ -1422,6 +1555,11 @@ struct AgentErrorEnd {
     /// R100 B1: a harness fault (a dead billing proxy) that started a
     /// session but must not be graded.
     harness_fault: Option<String>,
+}
+
+/// R100-8: a repair's wait is recorded whether it succeeded or failed.
+fn add_grading_wait(total: &mut f64, wait_s: f64) {
+    *total += wait_s.max(0.0);
 }
 
 /// R100 B5: a repair's cache writes join the stage's recorded totals.
@@ -1743,7 +1881,9 @@ impl BenchmarkPipeline {
             let extra_throughput: Option<f64> = None;
             let extra_robustness: Vec<crate::verifier::StageResult> = Vec::new();
             let mut infra_error = false;
-            let mut grading_wait_s = 0.0f64;
+            // R100-7: the whole grading time (lock wait + verification)
+            // extends the ticket's deadline, not the lock wait alone.
+            let grading_start = std::time::Instant::now();
 
             // A campaign ticket is judged on its acceptance subset; the
             // early-return branches (disqualification, no runnable code)
@@ -1803,10 +1943,7 @@ impl BenchmarkPipeline {
                     let path = crate::grading::lock_path();
                     match tokio::task::spawn_blocking(move || crate::grading::acquire(&path)).await
                     {
-                        Ok(Ok(lock)) => {
-                            grading_wait_s = lock.wait.as_secs_f64();
-                            Some(lock)
-                        }
+                        Ok(Ok(lock)) => Some(lock),
                         // A lock we cannot take is a harness fault, never a
                         // quiet unlocked grading run.
                         Ok(Err(e)) => {
@@ -1883,15 +2020,15 @@ impl BenchmarkPipeline {
                         Ok(()) => {
                             logger.log("[BUILD] cargo build --release --offline --locked: ok")
                         }
-                        Err(e) => {
+                        Err(crate::sandbox::docker::BuildError::Infra(e)) => {
                             logger.log(&e);
-                            if build_error_is_infra(&e) {
-                                // R100 B2: the build could not run (a
-                                // Docker/host failure), not the model's.
-                                infra_error = true;
-                            } else {
-                                build_error = Some(e);
-                            }
+                            // R100 B2: the build could not run (a
+                            // Docker/host failure), not the model's.
+                            infra_error = true;
+                        }
+                        Err(e @ crate::sandbox::docker::BuildError::Model(_)) => {
+                            logger.log(e.message());
+                            build_error = Some(e.message().to_string());
                         }
                     }
                 }
@@ -2468,14 +2605,14 @@ impl BenchmarkPipeline {
                                 })
                                 .await
                                 {
-                                    Ok(st) if st.passed => logger.log(
+                                    Ok(out) if out.result.passed => logger.log(
                                         "  [TESTS] the candidate's suite is green, covered, and sensitive to stage 7/8 regressions",
                                     ),
-                                    Ok(st) => {
-                                        let why = st.error.unwrap_or_default();
-                                        if coverage_error_is_infra(&why) {
-                                            // R89 F4: the harness ran out of
-                                            // time, not the candidate.
+                                    Ok(out) => {
+                                        let why = out.result.error.unwrap_or_default();
+                                        if out.infra {
+                                            // R100-3: a typed infra outcome,
+                                            // never candidate text.
                                             logger.log(&format!(
                                                 "  [TESTS] INFRA: {why}; not a model failure"
                                             ));
@@ -3098,12 +3235,15 @@ impl BenchmarkPipeline {
                                     sandbox.stop_ha_nodes(node_count as u8);
                                     match body {
                                         Ok(()) => {}
-                                        Err(e) if control_fault.get() => {
+                                        Err(e)
+                                            if control_fault.get() || e.starts_with("[INFRA]") =>
+                                        {
                                             logger.log(&format!(
                                                 "  [INFRA] REPL cluster control failed: {e}"
                                             ));
                                             infra_error = true;
-                                            late_failure = Some((19, format!("[repl] {e}")));
+                                            // R100-6: an infra freeze/control
+                                            // fault is not ticket 19.
                                         }
                                         Err(e) => {
                                             logger.log(&format!("  [REPL] FAILED: {e}"));
@@ -3549,7 +3689,7 @@ impl BenchmarkPipeline {
                 disqualification_reason,
                 infra_error,
                 store_verified,
-                grading_wait_s,
+                grading_wait_s: grading_start.elapsed().as_secs_f64(),
             }
         })
     }
@@ -4153,7 +4293,7 @@ impl BenchmarkPipeline {
                     let round_tokens_before = (prompt_tokens, cached_tokens, completion_tokens);
                     let mut round_steps: Option<u32> = None;
                     // R26 R23-7: this repair session's own stop reason.
-                    let mut round_stop_reason: Option<String>;
+                    let mut round_stop_reason: Option<String> = None;
 
                     // 1. Stop candidate container to release ports and candidate name
                     let _ = sandbox.stop_candidate();
@@ -4237,6 +4377,20 @@ impl BenchmarkPipeline {
                                 // failure, mirroring the main agent path: a
                                 // failed round still burned turns and tokens.
                                 let end = agent_error_end(&e);
+                                if let Some(reason) = end.harness_fault {
+                                    logger.log(&format!("[FEEDBACK FAULT] {reason}; not graded"));
+                                    harness_fault = Some(reason);
+                                    round_dead = true;
+                                    break;
+                                }
+                                if let Some(reason) = end.provider_fault {
+                                    logger.log(&format!(
+                                        "[FEEDBACK FAULT] provider transport: {reason}; not graded"
+                                    ));
+                                    harness_fault = Some(format!("provider transport: {reason}"));
+                                    round_dead = true;
+                                    break;
+                                }
                                 prompt_tokens += end.partial.prompt_tokens;
                                 cached_tokens += end.partial.cached_tokens;
                                 completion_tokens += end.partial.completion_tokens;
@@ -4377,7 +4531,7 @@ impl BenchmarkPipeline {
                     sandbox.reattach_references();
                     // R100 B6: a successful repair's grading wait counts
                     // too, and extends the next round's deadline.
-                    grading_wait_s += next_outcome.grading_wait_s;
+                    add_grading_wait(&mut grading_wait_s, next_outcome.grading_wait_s);
                     ticket_deadline =
                         extend_ticket_deadline(ticket_deadline, next_outcome.grading_wait_s);
                     if next_outcome.pass_rate >= 100.0 {

@@ -151,6 +151,40 @@ impl Default for SandboxManager {
     }
 }
 
+/// R100 B2/R100-3: a command that could not run at all (Docker/host), a
+/// typed failure the candidate's output cannot spoof.
+#[derive(Debug, Clone)]
+pub struct InfraError(pub String);
+
+impl std::fmt::Display for InfraError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for InfraError {}
+
+/// R100 B2/R100-3: a Rust build's failure, split by who caused it.
+#[derive(Debug, Clone)]
+pub enum BuildError {
+    Infra(String),
+    Model(String),
+}
+
+impl BuildError {
+    pub fn message(&self) -> &str {
+        match self {
+            BuildError::Infra(m) | BuildError::Model(m) => m,
+        }
+    }
+}
+
+impl std::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message())
+    }
+}
+
 impl SandboxManager {
     pub fn new() -> Self {
         Self::with_id("default")
@@ -1181,24 +1215,26 @@ impl SandboxManager {
     /// release build under the sandbox's 2 CPU / 2 GiB.
     pub const RUST_BUILD_TIMEOUT_SECS: u64 = 300;
 
-    pub fn build_rust_candidate(&self, dir: &Path, timeout_secs: u64) -> Result<(), String> {
+    pub fn build_rust_candidate(&self, dir: &Path, timeout_secs: u64) -> Result<(), BuildError> {
         let (ok, timed_out, text) = self
             .run_workspace_command_capped(
                 dir,
                 "cargo build --release --offline --locked 2>&1",
                 timeout_secs,
             )
-            .map_err(|e| format!("[INFRA] [BUILD] the release build could not run: {e}"))?;
+            .map_err(|e| {
+                BuildError::Infra(format!("[BUILD] the release build could not run: {e}"))
+            })?;
         if timed_out {
-            return Err(format!(
+            return Err(BuildError::Model(format!(
                 "[BUILD] the release build exceeded its {timeout_secs} s limit"
-            ));
+            )));
         }
         if !ok {
-            return Err(format!(
+            return Err(BuildError::Model(format!(
                 "[BUILD] the release build failed: {}",
                 Self::first_build_error(&text)
-            ));
+            )));
         }
         Ok(())
     }
@@ -1460,7 +1496,9 @@ impl SandboxManager {
         cmd: &str,
         timeout_secs: u64,
     ) -> Result<(bool, String)> {
-        let (ok, _timed_out, text) = self.run_workspace_command_capped(dir, cmd, timeout_secs)?;
+        let (ok, _timed_out, text) = self
+            .run_workspace_command_capped(dir, cmd, timeout_secs)
+            .map_err(|e| anyhow::anyhow!(e.0))?;
         Ok((ok, text))
     }
 
@@ -1472,7 +1510,7 @@ impl SandboxManager {
         dir: &Path,
         cmd: &str,
         timeout_secs: u64,
-    ) -> Result<(bool, bool, String)> {
+    ) -> Result<(bool, bool, String), InfraError> {
         let canonical = if dir.is_absolute() {
             dir.to_path_buf()
         } else {
@@ -1511,11 +1549,23 @@ impl SandboxManager {
                 cmd,
             ])
             .output()
-            .map_err(|e| anyhow!("failed to run workspace command: {e}"))?;
+            .map_err(|e| InfraError(format!("failed to run workspace command: {e}")))?;
         // `timeout` returns 124 for a TERM-clean command, but the docker
         // CLI ignores TERM and is KILLed after `-k 5`: then it returns
         // 137. Both mean the cap fired.
-        let timed_out = matches!(output.status.code(), Some(124) | Some(137));
+        let code = output.status.code();
+        // R100-4: the docker CLI's own failures (125 daemon/run, 126
+        // cannot execute, 127 not found) are harness faults, not the
+        // command's result.
+        if matches!(code, Some(125) | Some(126) | Some(127)) {
+            let _ = Command::new("docker").args(["rm", "-f", &name]).output();
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(InfraError(format!(
+                "docker could not run the workspace command (exit {}): {err}",
+                code.unwrap_or(-1)
+            )));
+        }
+        let timed_out = matches!(code, Some(124) | Some(137));
         let _ = Command::new("docker").args(["rm", "-f", &name]).output();
         let mut text = String::from_utf8_lossy(&output.stdout).to_string();
         let err = String::from_utf8_lossy(&output.stderr);

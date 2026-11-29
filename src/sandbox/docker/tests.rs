@@ -1119,7 +1119,7 @@ fn r81_f3_build_step_unit() {
         .build_rust_candidate(&bad, 120)
         .expect_err("a compiler error must fail the build");
     assert!(
-        err.contains("[BUILD]") && err.contains("error"),
+        err.message().contains("[BUILD]") && err.message().contains("error"),
         "the line names the compiler error: {err}"
     );
 
@@ -1750,4 +1750,42 @@ fn r96_z2_chaos_classified_right() {
         h.empty_responses, 1,
         "the empty answer kept its kind: {h:?}"
     );
+}
+
+/// R100 B2: a docker daemon/CLI failure (exit 125) is a typed infra error,
+/// not a graded command failure.
+#[test]
+fn r100_b2_docker_errors_are_infra() {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("sdb-r100-b2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake = dir.join("docker");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nif [ \"$1\" = \"rm\" ]; then exit 0; fi\necho 'Cannot connect to the Docker daemon' >&2\nexit 125\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let old = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{}", dir.display(), old));
+    let sm = SandboxManager::with_id("r100-b2");
+    let err = sm
+        .run_workspace_command_capped(&dir, "true", 5)
+        .expect_err("exit 125 is a docker failure");
+    assert!(err.0.contains("docker could not run"), "{err}");
+    let build = sm
+        .build_rust_candidate(&dir, 5)
+        .expect_err("the build cannot run");
+    assert!(
+        matches!(build, crate::sandbox::docker::BuildError::Infra(_)),
+        "{build:?}"
+    );
+    std::env::set_var("PATH", old);
+    let _ = std::fs::remove_dir_all(&dir);
 }

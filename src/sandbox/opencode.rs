@@ -432,6 +432,10 @@ impl OpenCodeRunner {
     fn is_transport_error(raw: &str) -> bool {
         let l = raw.to_ascii_lowercase();
         l.contains("transport:")
+            || l.contains("provider.transport")
+            || l.contains("provider.internal")
+            || l.contains("getaddrinfo")
+            || l.contains("network connection lost")
             || l.contains("socket connection was closed")
             || l.contains("connection reset by peer")
             || l.contains("unexpected eof")
@@ -1451,6 +1455,15 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                         if effects.transport_failed {
                             transport_o.store(true, Ordering::SeqCst);
                         }
+                        // R100-5: only a session that *ended* on the error
+                        // counts; a later response/tool proves progress.
+                        if lines.iter().any(|l| {
+                            l.starts_with("[RESPONSE]")
+                                || l.starts_with("[ACTION]")
+                                || l.starts_with("[TELEMETRY]")
+                        }) {
+                            transport_o.store(false, Ordering::SeqCst);
+                        }
                         if effects.billing.is_some() {
                             billing_o.store(true, Ordering::SeqCst);
                         }
@@ -1827,6 +1840,14 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                     attempt += 1;
                     continue;
                 }
+                _ if ready_fired => {
+                    // Model-signaled completion scores exactly like a normal
+                    // exit (omp parity): verify as-is, so an empty workspace
+                    // records failed_tests, not a harness fault. Placed after
+                    // the rate-limit arm so a simultaneous throttle still
+                    // resumes instead of concluding on possibly-cut output.
+                    break Ok(st);
+                }
                 _ if transport_failed.load(Ordering::SeqCst) => {
                     // R100 B1: after two resumes a still-dead transport is a
                     // provider fault, never a graded failure.
@@ -1846,14 +1867,6 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                         started: st.steps_taken > 0 || st.total_tokens > 0,
                         partial_stats: st,
                     }));
-                }
-                _ if ready_fired => {
-                    // Model-signaled completion scores exactly like a normal
-                    // exit (omp parity): verify as-is, so an empty workspace
-                    // records failed_tests, not a harness fault. Placed after
-                    // the rate-limit arm so a simultaneous throttle still
-                    // resumes instead of concluding on possibly-cut output.
-                    break Ok(st);
                 }
                 _ => {
                     break Err(anyhow!(OmpExecutionError {

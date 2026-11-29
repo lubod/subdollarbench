@@ -859,6 +859,11 @@ fn r84_f2_probe_openrouter_once() {
 /// driver takes the same lock so its child never inherits a test's env.
 static R85_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// R100-8: one test's panic must not poison every later env test.
+fn r85_env_lock() -> std::sync::MutexGuard<'static, ()> {
+    R85_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// R85 F1: the host bridge address the sidecar reaches the stub on; the
 /// agent's `--internal` run network never can.
 fn r85_bridge_ip() -> String {
@@ -965,7 +970,7 @@ fn r85_run_with_stub_limits(
 /// the id, model and cost but never the key or the prompt.
 #[test]
 fn r85_f1_billed_from_the_calls() {
-    let _env = R85_ENV_LOCK.lock().unwrap();
+    let _env = r85_env_lock();
     let base = r79_temp_dir("r85-f1");
     let (res, logs, _stub_log, mgr) = r85_run_with_stub(
         &base,
@@ -1023,7 +1028,7 @@ fn r85_f1_billed_from_the_calls() {
 /// in-flight record before it reads the bill.
 #[test]
 fn r90_m4_in_flight_call_is_billed() {
-    let _env = R85_ENV_LOCK.lock().unwrap();
+    let _env = r85_env_lock();
     let base = r79_temp_dir("r90-m4-inflight");
     let limits = crate::sandbox::omp::AgentExecutionLimits {
         max_turns: Some(3),
@@ -1328,7 +1333,7 @@ fn r88_billed_lines(logger: &R88Logger) -> Vec<(u64, f64)> {
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn r88_f2_billed_counts_every_round() {
-    let _env = R85_ENV_LOCK.lock().unwrap();
+    let _env = r85_env_lock();
     let base = r79_temp_dir("r88-f2-rounds");
     write_r88_failing_sql(&base.join("workspace"));
     let stub_log = base.join("requests.jsonl");
@@ -1380,7 +1385,7 @@ async fn r88_f2_billed_counts_every_round() {
 async fn r88_f2_phase_bill_equals_the_proxy_log() {
     use crate::campaign::{run_campaign_phase, CampaignRunOptions, PhaseSpec, StageVariant};
 
-    let _env = R85_ENV_LOCK.lock().unwrap();
+    let _env = r85_env_lock();
     let base = r79_temp_dir("r88-f2-phase");
     write_r88_failing_sql(&base.join("workspace"));
     let stub_log = base.join("requests.jsonl");
@@ -1490,7 +1495,7 @@ async fn r88_f2_phase_bill_equals_the_proxy_log() {
 /// the sidecar container.
 #[test]
 fn r85_f1_proxy_gone_fault() {
-    let _env = R85_ENV_LOCK.lock().unwrap();
+    let _env = r85_env_lock();
     let base = r79_temp_dir("r85-f1-gone");
     let log = base.join("requests.jsonl");
     let id = format!(
@@ -1572,7 +1577,7 @@ fn r85_f1_proxy_gone_fault() {
 /// reach a host port or any other destination.
 #[test]
 fn r85_f1_cell_isolation() {
-    let _env = R85_ENV_LOCK.lock().unwrap();
+    let _env = r85_env_lock();
     let base = r79_temp_dir("r85-f1-iso");
     let id = format!(
         "r85-f1-iso-{}-{}",
@@ -1676,7 +1681,7 @@ fn r85_f1_cell_isolation() {
 #[test]
 #[ignore = "paid probe: real OpenRouter calls; set SDB_ENV_FILE or OPENROUTER_API_KEY"]
 fn r85_f1_real_billed_probe() {
-    let _env = R85_ENV_LOCK.lock().unwrap();
+    let _env = r85_env_lock();
     let Some(key) = r84_api_key() else {
         eprintln!("[r85-f1] no OPENROUTER_API_KEY / SDB_ENV_FILE; skipped");
         return;
@@ -2480,7 +2485,7 @@ fn oc_driver() {
 /// fake `docker` lives in a child so PATH stays out of the parallel suite.
 #[test]
 fn r90_m4_inspect_blip_is_not_a_death() {
-    let _env = R85_ENV_LOCK.lock().unwrap();
+    let _env = r85_env_lock();
     let root = std::env::temp_dir().join(format!("r90-inspect-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("bin")).unwrap();
@@ -2575,7 +2580,7 @@ fn fake_docker_driver() {
 /// parallel test suite.
 #[test]
 fn test_opencode_runner_fake_docker_scenarios() {
-    let _env = R85_ENV_LOCK.lock().unwrap();
+    let _env = r85_env_lock();
     let root = std::env::temp_dir().join(format!("covtest-oc-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("bin")).unwrap();
@@ -2617,7 +2622,7 @@ fn test_opencode_runner_fake_docker_scenarios() {
 fn r86_f3_the_session_states_the_scaled_limit() {
     // The child must not inherit another test's SDB_EGRESS_FILTER; the
     // R85 tests set it under this lock.
-    let _env = R85_ENV_LOCK.lock().unwrap();
+    let _env = r85_env_lock();
     if std::env::var(R86_DRIVER_ENV).ok().as_deref() == Some("1") {
         let bin = std::env::var(BIN_ENV).expect("SDB_COVTEST_OC_BIN");
         let work = PathBuf::from(std::env::var(WORK_ENV).expect("SDB_COVTEST_OC_WORK"));
@@ -2972,7 +2977,7 @@ fn r89_f3_real_provider_errors_still_trip() {
 /// 90 s; this session's own timed-out marker is moved aside at the deadline.
 #[test]
 fn r90_m4_stale_marker_does_not_delay_the_next_session() {
-    let _env = R85_ENV_LOCK.lock().unwrap();
+    let _env = r85_env_lock();
     let dir = std::env::temp_dir().join(format!("r90-m4-stale-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -3111,4 +3116,15 @@ fn r100_b1_dead_session_is_fault() {
         Some("provider transport failed after 2 resumes")
     );
     assert!(billing.is_none());
+}
+
+/// R100-8: a poisoned env lock is recovered by the next test.
+#[test]
+fn r100_b6_poisoned_lock_only_its_test() {
+    let _ = std::panic::catch_unwind(|| {
+        let _guard = r85_env_lock();
+        panic!("poison the lock");
+    });
+    let _guard = r85_env_lock();
+    assert!(R85_ENV_LOCK.is_poisoned());
 }

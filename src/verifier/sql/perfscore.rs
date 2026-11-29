@@ -1684,7 +1684,7 @@ pub fn run_workspace_at(
         if let Err(e) =
             cand_sb.build_rust_candidate(&workspace, SandboxManager::RUST_BUILD_TIMEOUT_SECS)
         {
-            return Ok(PerfScore::floored(phase, e));
+            return Ok(PerfScore::floored(phase, e.message().to_string()));
         }
     }
     // The guards exist before the containers do, so a failed start is

@@ -560,7 +560,11 @@ fn test_tests_gate_sensitivity_end_to_end() {
         Arc::new(DummyLogger),
         false,
     );
-    assert!(st.passed, "good fixture must pass: {:?}", st.error);
+    assert!(
+        st.result.passed,
+        "good fixture must pass: {:?}",
+        st.result.error
+    );
 
     // Toothless: always green, so neither revert can fail it.
     std::fs::write(good.join("test.sh"), "#!/bin/sh\nexit 0\n").unwrap();
@@ -570,12 +574,16 @@ fn test_tests_gate_sensitivity_end_to_end() {
         Arc::new(DummyLogger),
         false,
     );
-    assert_eq!(st.stage, 15);
-    assert!(!st.passed, "toothless suite must fail");
+    assert_eq!(st.result.stage, 15);
+    assert!(!st.result.passed, "toothless suite must fail");
     assert!(
-        st.error.as_deref().unwrap_or("").contains("stayed green"),
+        st.result
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("stayed green"),
         "expected 'stayed green': {:?}",
-        st.error
+        st.result.error
     );
 
     // Measured coverage: 75% fails the full 80% gate, passes the 60% one.
@@ -598,11 +606,15 @@ fn test_tests_gate_sensitivity_end_to_end() {
         Arc::new(DummyLogger),
         false,
     );
-    assert!(!st.passed, "75% must fail the 80% gate");
+    assert!(!st.result.passed, "75% must fail the 80% gate");
     assert!(
-        st.error.as_deref().unwrap_or("").contains("below the 80%"),
+        st.result
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("below the 80%"),
         "expected the 80% verdict: {:?}",
-        st.error
+        st.result.error
     );
     let st = run_tests_gate_blocking(
         SandboxManager::with_id(&format!("s15-lite-{}", std::process::id())),
@@ -610,7 +622,11 @@ fn test_tests_gate_sensitivity_end_to_end() {
         Arc::new(DummyLogger),
         true,
     );
-    assert!(st.passed, "75% must pass the lite 60% gate: {:?}", st.error);
+    assert!(
+        st.result.passed,
+        "75% must pass the lite 60% gate: {:?}",
+        st.result.error
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -4535,13 +4551,13 @@ fn r92_f2_no_conclusive_revert_cannot_pass() {
     sm.cleanup();
     let logger = Arc::new(RecordingLogger::default());
     let res = run_tests_gate_blocking(sm, workdir.clone(), logger.clone(), true);
-    let why = res.error.clone().unwrap_or_default();
+    let why = res.result.error.clone().unwrap_or_default();
     assert!(
-        !res.passed
+        !res.result.passed
             && why.contains("sensitivity is inconclusive")
             && why.contains("no conclusive revert"),
         "ticket 15 passed or failed for another reason: passed={} why={why}\n{}",
-        res.passed,
+        res.result.passed,
         logger.text()
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -5198,7 +5214,10 @@ fn main() {
     let err = sm
         .build_rust_candidate(&slow, 1)
         .expect_err("the build must time out");
-    assert!(err.contains("[BUILD]") && err.contains("exceeded"), "{err}");
+    assert!(
+        err.message().contains("[BUILD]") && err.message().contains("exceeded"),
+        "{err}"
+    );
 
     // 9. The pipeline grades a `[LANG]` failure: 0 stages passed, no
     //    infra_error, the stage carries the line.
@@ -5650,21 +5669,6 @@ async fn r89_f5_compact_reference_passes_stage5() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// R100 B2: a command that could not run is infra; a compiler error is
-/// the model's.
-#[test]
-fn r100_b2_docker_errors_are_infra() {
-    assert!(build_error_is_infra(
-        "[INFRA] [BUILD] the release build could not run: docker: not found"
-    ));
-    assert!(!build_error_is_infra(
-        "[BUILD] the release build failed: error[E0308]"
-    ));
-    assert!(!build_error_is_infra(
-        "[BUILD] the release build exceeded its 300 s limit"
-    ));
-}
-
 /// R100 B2: the disk fill checks the volume really is full.
 #[test]
 fn r100_b2_disk_fill_verified() {
@@ -5696,16 +5700,16 @@ fn r100_b6_sessions_still_bounded() {
     );
 }
 
-/// R100 B6: a successful repair's wait is added to grading_wait_s.
+/// R100 B6: a repair's wait is added to grading_wait_s.
 #[test]
 fn r100_b6_successful_repair_wait_counted() {
-    let mut total = 1.5f64;
-    total += 2.25;
-    assert!((total - 3.75).abs() < 1e-9, "{total}");
+    let mut total = 0.0f64;
+    add_grading_wait(&mut total, 2.25);
+    assert!((total - 2.25).abs() < 1e-9, "{total}");
 }
 
-/// R100 B3: the feature diff runs from the previous harness commit, so a
-/// model's own commit between the harness commits is part of it.
+/// R100 B3: the feature diff runs from the nearest **harness-author**
+/// ancestor, so a model's own commit between them is part of it.
 #[test]
 fn r100_b3_model_committed_ticket() {
     let dir = std::env::temp_dir().join(format!("sdb-r100-b3-{}", std::process::id()));
@@ -5722,18 +5726,23 @@ fn r100_b3_model_committed_ticket() {
     assert!(run(&["config", "user.email", "b3@example.com"])
         .status
         .success());
-    assert!(run(&["config", "user.name", "b3"]).status.success());
-    let commit = |file: &str, msg: &str| {
+    let commit = |file: &str, msg: &str, author: &str| {
         std::fs::write(dir.join(file), msg).unwrap();
         assert!(run(&["add", "-A"]).status.success());
-        assert!(run(&["commit", "-qm", msg]).status.success());
+        assert!(
+            run(&["-c", &format!("user.name={author}"), "commit", "-qm", msg])
+                .status
+                .success()
+        );
     };
-    commit("a.rs", "stage 6: engines");
-    commit("b.rs", "model: the stage-7 feature");
-    commit("c.rs", "stage 7: aggregates");
+    commit("a.rs", "stage 6: engines", "subdollarbench");
+    commit("b.rs", "model: the stage-7 feature", "sdb-agent");
+    commit("c.rs", "stage 7: aggregates", "subdollarbench");
     let log = git_in(&dir, &["log", "--format=%H %s"]).unwrap();
-    let c6 = parse_stage_commit(&log, 6).expect("stage 6");
     let c7 = parse_stage_commit(&log, 7).expect("stage 7");
+    let c6 = nearest_harness_ancestor(&dir, &c7)
+        .expect("git log")
+        .expect("the harness ancestor");
     let changed = git_in(&dir, &["diff", "--name-only", &c6, &c7]).unwrap();
     assert!(
         changed.contains("b.rs"),

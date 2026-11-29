@@ -225,7 +225,7 @@ fn seed_commit(
         }
         Err(_) => {}
     }
-    freeze_verdict(started.elapsed())?;
+
     control(HaAction::Resume(resume))?;
     c.set_read_timeout(Duration::from_secs(5))?;
     let resp = c
@@ -347,11 +347,13 @@ pub fn scenario(
 
     // Freeze both replicas, then commit. A synchronous engine cannot answer
     // within 1.5 s; an asynchronous one does, which fails here.
+    let freeze_start = Instant::now();
     for i in [1usize, 2usize] {
         control(HaAction::Pause(i))?;
     }
     let commit_lsn = seed_commit(&addr(ports, 0), cfg, &table, 1, control)?;
     control(HaAction::Resume(2))?;
+    freeze_verdict(freeze_start.elapsed())?;
 
     // Both replicas now apply the commit; with equal LSNs the lower port
     // must win, deterministically (round-17 J1).
@@ -472,8 +474,10 @@ pub fn lite_scenario(
         "the replica missed the seed rows",
     )?;
     replica_refuses(&addr(ports, 1), cfg, &table)?;
+    let freeze_start = Instant::now();
     control(HaAction::Pause(1))?;
     let commit_lsn = seed_commit(&addr(ports, 0), cfg, &table, 1, control)?;
+    freeze_verdict(freeze_start.elapsed())?;
     // `seed_commit` resumed the replica, and the ack means it holds the
     // commit durably. It may apply the commit a moment after acking, so
     // wait for its LSN instead of sampling it once (round-18 N1).
