@@ -346,7 +346,7 @@ pub fn scenario(
     }
 
     // Freeze both replicas, then commit. A synchronous engine cannot answer
-    // within one second; an asynchronous one does, which fails here.
+    // within 1.5 s; an asynchronous one does, which fails here.
     for i in [1usize, 2usize] {
         control(HaAction::Pause(i))?;
     }
