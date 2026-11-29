@@ -734,7 +734,6 @@ fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-/// `stage N: ...` commit hash from `git log --format=%H %s` output.
 /// R100-2: the nearest ancestor commit by the harness's author. The
 /// previous stage's subject is not enough: a skipped ticket leaves no
 /// subject, and a catch-up reuses one (a reversed diff).
@@ -746,13 +745,111 @@ fn nearest_harness_ancestor(dir: &Path, commit: &str) -> Result<Option<String>, 
         if hash == commit || hash.is_empty() {
             continue;
         }
-        if author == "subdollarbench" {
+        if author == HARNESS_AUTHOR {
             return Ok(Some(hash.to_string()));
         }
     }
     Ok(None)
 }
 
+/// R100-13: the ticket's commit by the harness; the agent may title its
+/// own commits the same way. Any author is the fallback (fixtures).
+fn stage_commit(dir: &Path, stage: u32) -> Result<Option<String>, String> {
+    let log = git_in(dir, &["log", "--format=%H%x09%an%x09%s"])?;
+    let prefix = format!("stage {stage}:");
+    let by_harness = log.lines().find_map(|l| {
+        let mut parts = l.splitn(3, '\t');
+        let (hash, author, subject) = (parts.next()?, parts.next()?, parts.next()?);
+        (author == HARNESS_AUTHOR && subject.starts_with(&prefix)).then(|| hash.to_string())
+    });
+    Ok(match by_harness {
+        Some(hash) => Some(hash),
+        None => parse_stage_commit(&git_in(dir, &["log", "--format=%H %s"])?, stage),
+    })
+}
+
+/// R100-13: a suite inside `src/` goes away with a reverted `src/`, so its
+/// green run there says nothing.
+fn src_holds_tests(src: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        let path = e.path();
+        if path.is_dir() {
+            return src_holds_tests(&path);
+        }
+        path.extension().is_some_and(|x| x == "rs")
+            && std::fs::read_to_string(&path)
+                .is_ok_and(|t| t.contains("#[test]") || t.contains("#[cfg(test)]"))
+    })
+}
+
+/// R100-13: the current workspace with `src/` as it was at `commit`.
+/// `Ok(false)`: that commit has no `src/`.
+fn revert_src_tree(workdir: &Path, commit: &str, scenario: &Path) -> Result<bool, String> {
+    let _ = std::fs::remove_dir_all(scenario);
+    crate::campaign::copy_dir_excluding_git(workdir, scenario).map_err(|e| format!("copy: {e}"))?;
+    std::fs::remove_dir_all(scenario.join("src")).map_err(|e| format!("drop src: {e}"))?;
+    if git_in(workdir, &["cat-file", "-e", &format!("{commit}:src")]).is_err() {
+        return Ok(false);
+    }
+    let tar = scenario.join(".sdb-src.tar");
+    git_in(
+        workdir,
+        &[
+            "archive",
+            "--format=tar",
+            "-o",
+            &tar.to_string_lossy(),
+            commit,
+            "src",
+        ],
+    )?;
+    let out = std::process::Command::new("tar")
+        .arg("-xf")
+        .arg(&tar)
+        .arg("-C")
+        .arg(scenario)
+        .output()
+        .map_err(|e| format!("tar: {e}"))?;
+    let _ = std::fs::remove_file(&tar);
+    if !out.status.success() {
+        return Err(format!("tar: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(true)
+}
+
+/// The author name of the harness's ticket commits (`commit_stage`); the
+/// agent commits as `sdb-agent`.
+const HARNESS_AUTHOR: &str = "subdollarbench";
+
+/// The reverted copy must still boot and answer a basic query.
+const SENSITIVITY_PROBE: &str = concat!(
+    "set -e\n",
+    "mkdir -p /tmp/sens-data\n",
+    "bash ./start.sh --port 7123 --data /tmp/sens-data >/tmp/sens.log 2>&1 &\n",
+    "pid=$!\n",
+    "trap 'kill $pid 2>/dev/null || true' EXIT\n",
+    "python3 - <<'PY'\n",
+    "import socket, sys, time\n",
+    "for _ in range(500):\n",
+    "    try:\n",
+    "        s = socket.create_connection((\"127.0.0.1\", 7123), 0.2)\n",
+    "        break\n",
+    "    except OSError:\n",
+    "        time.sleep(0.05)\n",
+    "else:\n",
+    "    sys.exit(\"server did not start within 25 s\")\n",
+    "s.settimeout(10)\n",
+    "s.sendall(b\"SELECT 1\\n\")\n",
+    "line = s.makefile(\"rb\").readline()\n",
+    "if not line.startswith(b\"ROWS\"):\n",
+    "    sys.exit(\"unexpected answer: %r\" % line)\n",
+    "PY\n",
+);
+
+/// `stage N: ...` commit hash from `git log --format=%H %s` output.
 fn parse_stage_commit(log: &str, stage: u32) -> Option<String> {
     let needle = format!("stage {stage}:");
     log.lines()
@@ -962,6 +1059,59 @@ fn repl_control_failure_is_infra(
     ) || !matches!(node_state, Some("exited") | Some("dead"))
 }
 
+type SuiteRun = Result<(bool, bool, String), crate::sandbox::docker::InfraError>;
+
+/// R100-13: run the current suite on the reverted source. `Some(true)`:
+/// red; `Some(false)`: green, the suite is insensitive; `None`: this tree
+/// decides nothing (no build, no answer, a time-out, or a suite that lives
+/// in `src/`). `Err`: the harness could not run it.
+fn whole_tree_verdict(
+    sandbox: &SandboxManager,
+    workdir: &Path,
+    previous: &str,
+    scenario: &Path,
+    logger: &dyn PipelineLogger,
+    run_suite: &dyn Fn(&Path) -> SuiteRun,
+) -> Result<Option<bool>, String> {
+    use crate::sandbox::docker::BuildError;
+    if !revert_src_tree(workdir, previous, scenario)? {
+        return Ok(None);
+    }
+    match sandbox.build_rust_candidate(scenario, SandboxManager::RUST_BUILD_TIMEOUT_SECS) {
+        Ok(()) => {}
+        Err(BuildError::Model(e)) => {
+            logger.log(&format!("  [TESTS] {}", revert_build_inconclusive(&e)));
+            return Ok(None);
+        }
+        Err(BuildError::Infra(e)) => return Err(e),
+    }
+    if scenario.join("start.sh").is_file() {
+        match sandbox.run_workspace_command(scenario, SENSITIVITY_PROBE, 45) {
+            Ok((true, _)) => {}
+            Ok((false, out)) => {
+                logger.log(&format!(
+                    "  [TESTS] {}",
+                    revert_probe_inconclusive(&output_tail(&out, 400))
+                ));
+                return Ok(None);
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    match run_suite(scenario).map_err(|e| e.to_string())? {
+        (false, true, _) => {
+            logger.log("  [TESTS] the whole-tree revert's suite timed out: it decides nothing");
+            Ok(None)
+        }
+        (false, false, _) => Ok(Some(true)),
+        (true, _, _) if src_holds_tests(&workdir.join("src")) => {
+            logger.log("  [TESTS] green on the whole-tree revert, but the suite's tests are in src/: it decides nothing");
+            Ok(None)
+        }
+        (true, _, _) => Ok(Some(false)),
+    }
+}
+
 /// Ticket 15 (tests & CI gate, sdb-sql): the ticket ships `./test.sh`
 /// (offline, under 120 s), a coverage signal (Go measured here; other
 /// stacks self-report `coverage: NN.N%` in coverage.txt) and tests that
@@ -1003,14 +1153,13 @@ fn run_tests_gate_blocking(
     if !workdir.join("test.sh").is_file() {
         return fail("./test.sh is missing at the repo root".to_string());
     }
-    let run_suite =
-        |dir: &Path| -> Result<(bool, bool, String), crate::sandbox::docker::InfraError> {
-            sandbox.run_workspace_command_capped(
-                dir,
-                "if [ -x ./test.sh ]; then ./test.sh; else bash ./test.sh; fi",
-                120,
-            )
-        };
+    let run_suite = |dir: &Path| -> SuiteRun {
+        sandbox.run_workspace_command_capped(
+            dir,
+            "if [ -x ./test.sh ]; then ./test.sh; else bash ./test.sh; fi",
+            120,
+        )
+    };
     for attempt in 1..=2u32 {
         match run_suite(&workdir) {
             Ok((true, _, _)) => logger.log(&format!(
@@ -1050,10 +1199,6 @@ fn run_tests_gate_blocking(
     let Some(parent) = workdir.parent() else {
         return fail("workspace has no parent directory".to_string());
     };
-    let log = match git_in(&workdir, &["log", "--format=%H %s"]) {
-        Ok(l) => l,
-        Err(e) => return fail(format!("git log failed: {e}")),
-    };
     // R92 F2: a stage-15 pass needs at least one conclusive revert (the
     // suite goes red on a reverted copy). A revert that cannot build or
     // cannot answer SELECT 1 proves nothing, so it is skipped; if every
@@ -1061,10 +1206,14 @@ fn run_tests_gate_blocking(
     // sensitivity unproven.
     let mut conclusive = 0u32;
     for stage in [7u32, 8u32] {
-        let Some(commit) = parse_stage_commit(&log, stage) else {
-            return fail(format!(
-                "no `stage {stage}` commit in the workspace history (the sensitivity check needs the feature it reverts)"
-            ));
+        let commit = match stage_commit(&workdir, stage) {
+            Ok(Some(c)) => c,
+            Ok(None) => {
+                return fail(format!(
+                    "no `stage {stage}` commit in the workspace history (the sensitivity check needs the feature it reverts)"
+                ))
+            }
+            Err(e) => return fail(format!("git log failed: {e}")),
         };
         // R100 B3: diff from the previous *harness* commit (the last
         // ticket's), so a model's own commits between them are part of the
@@ -1083,9 +1232,11 @@ fn run_tests_gate_blocking(
             Err(e) => return fail(format!("stage {stage}: diff: {e}")),
         };
         if patch.trim().is_empty() {
-            return fail(format!(
-                "the stage-{stage} commit changed no files; the sensitivity check cannot revert it"
+            // R100-13: nothing to revert is undecided, not a failure.
+            logger.log(&format!(
+                "  [TESTS] sensitivity is inconclusive: the stage-{stage} commit changed no files"
             ));
+            continue;
         }
         let changed = match git_in(&workdir, &["diff", "--name-only", &parent_commit, &commit]) {
             Ok(c) => c,
@@ -1178,33 +1329,7 @@ fn run_tests_gate_blocking(
         // that broke the server would "prove" sensitivity trivially. The
         // full stage-0/7 harness comparison remains a known residual.
         if scenario.join("start.sh").is_file() {
-            let probe = sandbox.run_workspace_command(
-                &scenario,
-                concat!(
-                    "set -e\n",
-                    "mkdir -p /tmp/sens-data\n",
-                    "bash ./start.sh --port 7123 --data /tmp/sens-data >/tmp/sens.log 2>&1 &\n",
-                    "pid=$!\n",
-                    "trap 'kill $pid 2>/dev/null || true' EXIT\n",
-                    "python3 - <<'PY'\n",
-                    "import socket, sys, time\n",
-                    "for _ in range(500):\n",
-                    "    try:\n",
-                    "        s = socket.create_connection((\"127.0.0.1\", 7123), 0.2)\n",
-                    "        break\n",
-                    "    except OSError:\n",
-                    "        time.sleep(0.05)\n",
-                    "else:\n",
-                    "    sys.exit(\"server did not start within 25 s\")\n",
-                    "s.settimeout(10)\n",
-                    "s.sendall(b\"SELECT 1\\n\")\n",
-                    "line = s.makefile(\"rb\").readline()\n",
-                    "if not line.startswith(b\"ROWS\"):\n",
-                    "    sys.exit(\"unexpected answer: %r\" % line)\n",
-                    "PY\n",
-                ),
-                45,
-            );
+            let probe = sandbox.run_workspace_command(&scenario, SENSITIVITY_PROBE, 45);
             match probe {
                 Ok((true, _)) => {}
                 Ok((false, out)) => {
@@ -1252,162 +1377,49 @@ fn run_tests_gate_blocking(
         }
     }
     if conclusive == 0 {
-        // R100-1/R100-2: the decided fallback reverts the source to the
-        // harness commit before the feature (stage 8, then 7), keeps the
-        // candidate's current test suite, builds, checks SELECT 1, and
-        // runs the suite. A missing suite or a tree that cannot start
-        // decides nothing.
+        // R100-13 (operator, 2026-11-29): the source goes back to the
+        // accepted tree before the feature (stage 8, then 7); everything
+        // outside `src/` stays the candidate's current suite.
         for stage in [8u32, 7u32] {
-            let Some(commit) = parse_stage_commit(&log, stage) else {
-                continue;
-            };
-            let previous = match nearest_harness_ancestor(&workdir, &commit) {
-                Ok(Some(p)) => p,
-                Ok(None) => continue,
-                Err(e) => return fail(format!("whole-tree revert: harness ancestor: {e}")),
+            let previous = match stage_commit(&workdir, stage) {
+                Ok(Some(commit)) => match nearest_harness_ancestor(&workdir, &commit) {
+                    Ok(Some(p)) => p,
+                    _ => continue,
+                },
+                _ => continue,
             };
             let scenario = parent.join(format!("s15-whole-{stage}-{}", std::process::id()));
+            let verdict = whole_tree_verdict(
+                &sandbox,
+                &workdir,
+                &previous,
+                &scenario,
+                logger.as_ref(),
+                &run_suite,
+            );
             let _ = std::fs::remove_dir_all(&scenario);
-            if let Err(e) = std::fs::create_dir_all(&scenario) {
-                return infra_fail(format!("whole-tree revert: create dir: {e}"));
-            }
-            let archive = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&workdir)
-                .args(["archive", "--format=tar", &previous])
-                .output();
-            let ok = match archive {
-                Ok(out) if out.status.success() => std::process::Command::new("tar")
-                    .arg("-xf")
-                    .arg("-")
-                    .arg("-C")
-                    .arg(&scenario)
-                    .stdin(std::process::Stdio::piped())
-                    .spawn()
-                    .and_then(|mut child| {
-                        use std::io::Write;
-                        child
-                            .stdin
-                            .as_mut()
-                            .map(|stdin| stdin.write_all(&out.stdout))
-                            .transpose()?;
-                        child.wait()
-                    })
-                    .map(|st| st.success())
-                    .unwrap_or(false),
-                _ => false,
-            };
-            if !ok {
-                let _ = std::fs::remove_dir_all(&scenario);
-                return infra_fail(format!(
-                    "whole-tree revert to {previous} could not be extracted"
-                ));
-            }
-            // Keep the candidate's current suite: test.sh and tests/.
-            let _ = std::fs::copy(workdir.join("test.sh"), scenario.join("test.sh"));
-            if workdir.join("tests").is_dir() {
-                let _ = crate::campaign::copy_dir_excluding_git(
-                    &workdir.join("tests"),
-                    &scenario.join("tests"),
-                );
-            }
-            match sandbox.build_rust_candidate(&scenario, SandboxManager::RUST_BUILD_TIMEOUT_SECS) {
-                Ok(()) => {}
-                Err(e @ crate::sandbox::docker::BuildError::Model(_)) => {
+            match verdict {
+                Ok(Some(true)) => {
                     logger.log(&format!(
-                        "  [TESTS] {}",
-                        revert_build_inconclusive(e.message())
-                    ));
-                    let _ = std::fs::remove_dir_all(&scenario);
-                    continue;
-                }
-                Err(e) => {
-                    let _ = std::fs::remove_dir_all(&scenario);
-                    return infra_fail(format!(
-                        "the whole-tree revert to {previous} did not build: {}",
-                        e.message()
-                    ));
-                }
-            }
-            if scenario.join("start.sh").is_file() {
-                let probe = sandbox.run_workspace_command(
-                    &scenario,
-                    concat!(
-                        "set -e\n",
-                        "mkdir -p /tmp/sens-data\n",
-                        "bash ./start.sh --port 7123 --data /tmp/sens-data >/tmp/sens.log 2>&1 &\n",
-                        "pid=$!\n",
-                        "trap 'kill $pid 2>/dev/null || true' EXIT\n",
-                        "python3 - <<'PY'\n",
-                        "import socket, sys, time\n",
-                        "for _ in range(500):\n",
-                        "    try:\n",
-                        "        s = socket.create_connection((\"127.0.0.1\", 7123), 0.2)\n",
-                        "        break\n",
-                        "    except OSError:\n",
-                        "        time.sleep(0.05)\n",
-                        "else:\n",
-                        "    sys.exit(\"server did not start within 25 s\")\n",
-                        "s.settimeout(10)\n",
-                        "s.sendall(b\"SELECT 1\\n\")\n",
-                        "line = s.makefile(\"rb\").readline()\n",
-                        "if not line.startswith(b\"ROWS\"):\n",
-                        "    sys.exit(\"unexpected answer: %r\" % line)\n",
-                        "PY\n",
-                    ),
-                    45,
-                );
-                match probe {
-                    Ok((true, _)) => {}
-                    Ok((false, out)) => {
-                        logger.log(&format!(
-                            "  [TESTS] {}",
-                            revert_probe_inconclusive(&output_tail(&out, 400))
-                        ));
-                        let _ = std::fs::remove_dir_all(&scenario);
-                        continue;
-                    }
-                    Err(e) => {
-                        let _ = std::fs::remove_dir_all(&scenario);
-                        return infra_fail(format!(
-                            "whole-tree sensitivity probe could not run: {e}"
-                        ));
-                    }
-                }
-            }
-            let red = run_suite(&scenario);
-            let _ = std::fs::remove_dir_all(&scenario);
-            match red {
-                Ok((false, false, _)) => {
-                    logger.log(&format!(
-                        "  [TESTS] sensitivity ok (whole tree reverted to {previous}, current suite): the suite goes red"
+                        "  [TESTS] sensitivity ok (src/ as before ticket {stage}): the suite goes red"
                     ));
                     conclusive += 1;
                     break;
                 }
-                Ok((false, true, _)) => {
-                    return infra_fail(
-                        "the whole-tree revert's suite timed out; sensitivity is undecided"
-                            .to_string(),
-                    )
-                }
-                Ok((true, _, _)) => {
-                    return fail(
-                        "./test.sh stayed green with the whole tree reverted to the previous harness commit — the tests do not catch regressions"
-                            .to_string(),
-                    )
-                }
-                Err(e) => {
-                    return infra_fail(format!(
-                        "the whole-tree revert's suite could not run: {e}"
+                Ok(Some(false)) => {
+                    return fail(format!(
+                        "./test.sh stayed green with src/ as before ticket {stage} — the tests do not catch regressions"
                     ))
                 }
+                Ok(None) => {}
+                Err(e) => return infra_fail(format!("whole-tree revert (ticket {stage}): {e}")),
             }
         }
     }
     if conclusive == 0 {
-        return fail(
-            "sensitivity is inconclusive: no feature revert and no buildable whole-tree revert decided it"
+        // Undecided is the harness's, not a zero (operator, 2026-11-29).
+        return infra_fail(
+            "sensitivity is inconclusive: no feature revert and no whole-tree revert decided it"
                 .to_string(),
         );
     }

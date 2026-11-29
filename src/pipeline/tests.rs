@@ -4553,7 +4553,7 @@ fn r92_f2_no_conclusive_revert_cannot_pass() {
     let res = run_tests_gate_blocking(sm, workdir.clone(), logger.clone(), true);
     let why = res.result.error.clone().unwrap_or_default();
     assert!(
-        !res.result.passed && why.contains("sensitivity is inconclusive"),
+        !res.result.passed && res.infra && why.contains("sensitivity is inconclusive"),
         "ticket 15 passed or failed for another reason: passed={} why={why}\n{}",
         res.result.passed,
         logger.text()
@@ -5769,7 +5769,8 @@ fn r100_b3_model_committed_ticket() {
     commit("b.rs", "model: the stage-7 feature", "sdb-agent");
     commit("c.rs", "stage 7: aggregates", "subdollarbench");
     let log = git_in(&dir, &["log", "--format=%H %s"]).unwrap();
-    let c7 = parse_stage_commit(&log, 7).expect("stage 7");
+    assert!(log.contains("stage 7: aggregates"));
+    let c7 = stage_commit(&dir, 7).expect("git log").expect("stage 7");
     let c6 = nearest_harness_ancestor(&dir, &c7)
         .expect("git log")
         .expect("the harness ancestor");
@@ -5781,22 +5782,140 @@ fn r100_b3_model_committed_ticket() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// R100 B3: a whole-tree revert targets the previous harness commit.
-#[test]
-fn r100_b3_mimo_revert_is_decided() {
-    let log = "aaaa stage 14: tests\nbbbb model: scribble\ncccc model: more\n";
-    assert_eq!(parse_stage_commit(log, 14).as_deref(), Some("aaaa"));
-    assert!(parse_stage_commit(log, 15).is_none());
+/// R100-13: mimo's shape (`.53` career 1, phase 3): later tickets use the
+/// ticket-7 and ticket-8 code, so neither the narrow reverse nor the
+/// whole-file fallback builds, and the agent committed its own work under
+/// the harness's subjects. `test_sh` and `lib` vary the suite.
+fn r100_b3_gate(tag: &str, test_sh: &str, lib: &str) -> (StageGateOutcome, String) {
+    use crate::sandbox::docker::{RunGuard, SandboxManager};
+    let id = format!("r100-b3-{tag}-{}", std::process::id());
+    let dir = std::env::temp_dir().join(&id);
+    let _ = std::fs::remove_dir_all(&dir);
+    let work = dir.join("workspace");
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    std::fs::create_dir_all(work.join("tests")).unwrap();
+    std::fs::create_dir_all(work.join("tools")).unwrap();
+    let put = |f: &str, text: &str| std::fs::write(work.join(f), text).unwrap();
+    put(
+        "Cargo.toml",
+        "[package]\nname = \"s15x\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    put(
+        "Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"s15x\"\nversion = \"0.1.0\"\n",
+    );
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&work)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    let commit = |author: &str, subject: &str| {
+        git(&["add", "-A"]);
+        let name = format!("user.name={author}");
+        git(&[
+            "-c",
+            &name,
+            "-c",
+            "user.email=x@local",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            subject,
+        ]);
+    };
+    git(&["init", "-q"]);
+    put("src/lib.rs", lib);
+    put(
+        "src/main.rs",
+        "fn main() {\n    println!(\"{}\", s15x::base());\n}\n",
+    );
+    commit("subdollarbench", "stage 6: Transactions [pass]");
+    for (n, name) in [(7, "seven"), (8, "eight")] {
+        put(
+            &format!("src/{name}.rs"),
+            &format!("pub fn {name}() -> i32 {{ {n} }}\n"),
+        );
+        let text = std::fs::read_to_string(work.join("src/lib.rs")).unwrap();
+        put("src/lib.rs", &format!("{text}pub mod {name};\n"));
+        commit("sdb-agent", &format!("stage {n}: the agent's own commit"));
+        commit("subdollarbench", &format!("stage {n}: ticket [pass]"));
+    }
+    put(
+        "src/main.rs",
+        "fn main() {\n    println!(\"{}\", s15x::seven::seven() + s15x::eight::eight());\n}\n",
+    );
+    commit("subdollarbench", "stage 9: Constraints [pass]");
+    put("tools/want.txt", "15\n");
+    put("test.sh", test_sh);
+    put(
+        "tests/cover.rs",
+        "#[test]\nfn cover() {\n    let out = std::process::Command::new(env!(\"CARGO_BIN_EXE_s15x\")).output().unwrap();\n    assert!(out.status.success());\n    assert_eq!(s15x::base(), 1);\n}\n",
+    );
+    commit(
+        "sdb-agent",
+        "stage 8: a later agent commit with a harness-like subject",
+    );
+    let sm = SandboxManager::with_id(&id);
+    let _guard = RunGuard::new(SandboxManager::with_id(&id));
+    sm.cleanup();
+    let logger = Arc::new(RecordingLogger::default());
+    let res = run_tests_gate_blocking(sm, work, logger.clone(), true);
+    let _ = std::fs::remove_dir_all(&dir);
+    (res, logger.text())
 }
 
-/// R100 B3: a suite that stays green on a reverted copy fails ticket 15.
+const R100_LIB: &str = "pub fn base() -> i32 { 1 }\n";
+/// A black-box suite with a helper file outside `tests/`.
+const R100_SENSITIVE: &str = "#!/bin/sh\nset -eu\ntest -f tools/want.txt\ncargo build -q --release --offline --locked\n[ \"$(./target/release/s15x)\" = \"$(cat tools/want.txt)\" ]\n";
+
+/// R100 B3: mimo's case gets a verdict from the tree before ticket 8, with
+/// the candidate's current suite.
+#[test]
+fn r100_b3_mimo_revert_is_decided() {
+    let (res, log) = r100_b3_gate("mimo", R100_SENSITIVE, R100_LIB);
+    assert!(res.result.passed, "{:?}\n{log}", res.result.error);
+    assert!(
+        log.contains("the reverted copy does not compile"),
+        "the fixture must defeat both feature reverts: {log}"
+    );
+    assert!(
+        log.contains("src/ as before ticket 8): the suite goes red"),
+        "{log}"
+    );
+}
+
+/// R100 B3: a suite that stays green on the reverted tree fails ticket 15.
 #[test]
 fn r100_b3_insensitive_suite_fails() {
-    let e = insensitive_suite_error(7, true);
-    assert!(e.contains("stayed green"), "{e}");
-    assert!(e.contains("stage-7 diff"), "{e}");
-    let e = insensitive_suite_error(8, false);
-    assert!(e.contains("whole-file fallback"), "{e}");
+    let sh = "#!/bin/sh\nset -eu\ntest -f tools/want.txt\ncargo build -q --release --offline --locked\n./target/release/s15x >/dev/null\n";
+    let (res, log) = r100_b3_gate("toothless", sh, R100_LIB);
+    assert!(!res.result.passed && !res.infra, "{log}");
+    let why = res.result.error.unwrap_or_default();
+    assert!(
+        why.contains("stayed green with src/ as before ticket 8"),
+        "{why}"
+    );
+}
+
+/// R100-13: nothing decides (the tests live in `src/`, or the suite never
+/// ends on the reverted tree): the harness's fault, not a zero.
+#[test]
+fn r100_b3_undecided_is_a_fault() {
+    let lib = format!(
+        "{R100_LIB}#[cfg(test)]\nmod tests {{\n    #[test]\n    fn t() {{ assert_eq!(super::base(), 1); }}\n}}\n"
+    );
+    let sh = "#!/bin/sh\nset -eu\ncargo test -q --release --offline --locked --lib\n";
+    let (res, log) = r100_b3_gate("undecided", sh, &lib);
+    assert!(
+        !res.result.passed && res.infra,
+        "{:?}\n{log}",
+        res.result.error
+    );
+    assert!(log.contains("it decides nothing"), "{log}");
 }
 
 /// R100 B5: a repair's cache writes reach the recorded stage totals.
