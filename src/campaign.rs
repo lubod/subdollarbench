@@ -3965,9 +3965,8 @@ pub fn git_commit_stage(
     verdict: &str,
 ) -> Result<(String, String)> {
     let git = |args: &[&str]| -> Result<String> {
-        let out = std::process::Command::new("git")
+        let out = crate::hostgit::command_in(workdir)
             .args(args)
-            .current_dir(workdir)
             .output()
             .with_context(|| format!("run git {:?} in {}", args, workdir.display()))?;
         if !out.status.success() {
@@ -4021,7 +4020,7 @@ pub fn git_commit_stage(
     ])?;
     git(&["add", "-A"])?;
     let msg = format!("stage {stage}: {title} [{verdict}]");
-    let commit = std::process::Command::new("git")
+    let commit = crate::hostgit::command_in(workdir)
         .args([
             "-c",
             "user.name=subdollarbench",
@@ -4033,7 +4032,6 @@ pub fn git_commit_stage(
             "-m",
             &msg,
         ])
-        .current_dir(workdir)
         .output()
         .context("run git commit")?;
     if !commit.status.success() {
@@ -4099,9 +4097,15 @@ fn copy_dir_inner(src: &Path, dst: &Path, include_git: bool) -> Result<()> {
 
 /// Full patch of the latest stage commit (evidence for review).
 pub fn git_head_patch(workdir: &Path) -> Result<String> {
-    let out = std::process::Command::new("git")
-        .args(["format-patch", "-1", "--stdout", "HEAD"])
-        .current_dir(workdir)
+    let out = crate::hostgit::command_in(workdir)
+        .args([
+            "format-patch",
+            "-1",
+            "--stdout",
+            "--no-ext-diff",
+            "--no-textconv",
+            "HEAD",
+        ])
         .output()
         .context("run git format-patch")?;
     if !out.status.success() {

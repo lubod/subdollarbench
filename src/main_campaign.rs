@@ -1096,9 +1096,8 @@ fn copy_store(src: &Path, dst: &Path) -> Result<()> {
 
 async fn rollback_workspace(workdir: &Path, commit: &str) -> Result<()> {
     for args in [vec!["reset", "--hard", commit], vec!["clean", "-fd"]] {
-        let out = std::process::Command::new("git")
+        let out = subdollarbench::hostgit::command_in(workdir)
             .args(&args)
-            .current_dir(workdir)
             .output()
             .with_context(|| format!("git {args:?} in {}", workdir.display()))?;
         if !out.status.success() {

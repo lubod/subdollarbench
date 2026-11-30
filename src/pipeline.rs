@@ -719,19 +719,7 @@ fn output_tail(s: &str, n: usize) -> String {
 }
 
 fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .map_err(|e| format!("git {:?}: {e}", args))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    crate::hostgit::run_in(dir, args)
 }
 
 /// R100-2: the nearest ancestor commit by the harness's author. The
@@ -1227,7 +1215,17 @@ fn run_tests_gate_blocking(
             },
             Err(e) => return fail(format!("stage {stage}: harness ancestor: {e}")),
         };
-        let patch = match git_in(&workdir, &["diff", "--no-color", &parent_commit, &commit]) {
+        let patch = match git_in(
+            &workdir,
+            &[
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                &parent_commit,
+                &commit,
+            ],
+        ) {
             Ok(p) => p,
             Err(e) => return fail(format!("stage {stage}: diff: {e}")),
         };
@@ -1256,14 +1254,10 @@ fn run_tests_gate_blocking(
         }
         // The copy's files have fresh mtimes; refresh the index's stat
         // cache first or `--3way` mistakes a clean file for a dirty one.
-        let _ = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&scenario)
+        let _ = crate::hostgit::command_in(&scenario)
             .args(["update-index", "--refresh"])
             .output();
-        let applied = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&scenario)
+        let applied = crate::hostgit::command_in(&scenario)
             .args(["apply", "-R", "--3way"])
             .arg(&patch_path)
             .output();

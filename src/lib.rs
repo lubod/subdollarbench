@@ -3,6 +3,7 @@ pub mod campaign;
 pub mod config;
 pub mod cost;
 pub mod grading;
+pub mod hostgit;
 pub mod pipeline;
 pub mod remote;
 pub mod report;
