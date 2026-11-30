@@ -5341,6 +5341,54 @@ fn r90_m3_hidden_fault_markers_do_not_use_the_chain() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// R102 D2: a phase hidden with an `infra:` marker (a killed phase, a dead
+/// egress proxy) is a non-result and frees its chain; a plain hidden
+/// comparison still claims it, so a genuine result is never re-run.
+#[test]
+fn r102_d2_infra_marker_frees_chain() {
+    let dir = std::env::temp_dir().join(format!("sdb-r102-infra-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let runs = dir.join("runs");
+    let make = |name: &str| {
+        let d = runs.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("status.json"),
+            serde_json::json!({
+                "state": "done",
+                "chain_from": "campaign_root",
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    make("campaign_infra");
+    make("campaign_comparison");
+    crate::report::portal::set_campaign_flag(
+        &runs,
+        "campaign_infra",
+        crate::report::portal::PORTAL_HIDDEN_FILE,
+        true,
+        Some("infra: killed before its result"),
+    )
+    .unwrap();
+    let marker = std::fs::read_to_string(runs.join("campaign_infra/.portal_hidden")).unwrap();
+    assert!(marker.contains("infra:"), "{marker}");
+    std::fs::write(runs.join("campaign_comparison/.portal_hidden"), "hidden\n").unwrap();
+    assert_eq!(
+        chain_already_used(&runs, "campaign_root").as_deref(),
+        Some("campaign_comparison"),
+        "the infra marker must not claim the chain"
+    );
+    std::fs::remove_dir_all(runs.join("campaign_comparison")).unwrap();
+    assert_eq!(
+        chain_already_used(&runs, "campaign_root"),
+        None,
+        "the infra-hidden phase must free its chain"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// R91 B2: the bar's targets follow the change since the last passing bar
 /// (the same proof-map selection `--ready` makes), all 20 after a global
 /// change or with no previous bar, and a resumed bar reads its pinned

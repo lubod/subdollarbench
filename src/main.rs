@@ -615,13 +615,41 @@ pub async fn run_cli(cli: Cli) -> Result<()> {
         Commands::Hide {
             run,
             show,
+            reason,
+            infra,
             runs_dir,
             server,
         } => {
             let server = resolve_server_flag(&server);
             let id = resolve_run_id(&runs_dir, &run)?;
-            let body = serde_json::json!({ "hidden": !show });
-            let v = remote::post_json(&server, &format!("/api/runs/{id}/portal"), &body).await?;
+            if infra && show {
+                anyhow::bail!("--infra only applies when hiding a run");
+            }
+            // R102 D2: a killed phase is hidden with an explicit infra
+            // marker, so chain_already_used can tell it from a genuine
+            // result (which keeps its chain).
+            let reason = if infra {
+                let detail = reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or("killed before its result");
+                Some(format!("infra: {detail}"))
+            } else {
+                reason
+            };
+            let mut body = serde_json::json!({ "hidden": !show });
+            if let Some(reason) = &reason {
+                body["reason"] = serde_json::json!(reason);
+            }
+            // A phase's directory has campaign.json/status.json, not the
+            // run manifest the per-run setter requires.
+            let path = if id.starts_with("campaign_") {
+                format!("/api/campaigns/{id}/portal")
+            } else {
+                format!("/api/runs/{id}/portal")
+            };
+            let v = remote::post_json(&server, &path, &body).await?;
             println!("{}", serde_json::to_string_pretty(&v)?);
         }
 

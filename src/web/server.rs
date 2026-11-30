@@ -1391,6 +1391,10 @@ pub(crate) async fn delete_run(
 #[derive(Debug, Deserialize)]
 pub struct PortalVisibilityRequest {
     pub hidden: bool,
+    /// R102 D2: why the run is hidden. An `infra: …` reason marks a
+    /// non-result and frees the phase's chain.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1423,7 +1427,12 @@ pub(crate) async fn set_run_portal_visibility(
         Some(c) => c,
         None => return (StatusCode::BAD_REQUEST, "invalid run id").into_response(),
     };
-    match set_hidden(&RunArchiver::resolve_runs_dir(), &clean, payload.hidden) {
+    match set_hidden(
+        &RunArchiver::resolve_runs_dir(),
+        &clean,
+        payload.hidden,
+        payload.reason.as_deref(),
+    ) {
         Ok(hidden) => {
             refresh_portal();
             Json(serde_json::json!({"run_id": clean, "portal_hidden": hidden})).into_response()

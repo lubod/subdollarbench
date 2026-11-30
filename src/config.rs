@@ -455,6 +455,15 @@ pub enum Commands {
         #[arg(long, default_value_t = false)]
         show: bool,
 
+        /// Why the run is hidden (written into the marker)
+        #[arg(long)]
+        reason: Option<String>,
+
+        /// Hide a killed phase as an infrastructure non-result: the marker
+        /// starts with `infra:` and frees the phase's chain (R102 D2)
+        #[arg(long, default_value_t = false)]
+        infra: bool,
+
         /// Path to runs directory (for prefix resolution)
         #[arg(long, default_value = "./runs")]
         runs_dir: String,
