@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::sandbox::omp::{
-    AgentRunSpec, OmpBillingError, OmpExecutionError, OmpRunner, OmpSessionStats,
+    AgentRunSpec, OmpBillingError, OmpExecutionError, OmpProviderFaultError, OmpRunner,
+    OmpSessionStats,
 };
 
 /// Pinned OpenCode version. Must match `ARG OPENCODE_VERSION` in
@@ -60,6 +61,9 @@ pub(crate) struct OpenCodeEventEffects {
     pub usage: Option<OpenCodeStepUsage>,
     pub variant_failed: bool,
     pub rate_limited: bool,
+    /// R100 B1: the provider connection died mid-session (a transport
+    /// error), not the model's answer.
+    pub transport_failed: bool,
     pub billing: Option<String>,
     pub limit: Option<String>,
 }
@@ -294,6 +298,9 @@ impl OpenCodeRunner {
                 if rate_event {
                     effects.rate_limited = true;
                 }
+                if provider_error && !rate_event && Self::is_transport_error(raw) {
+                    effects.transport_failed = true;
+                }
                 if let Some(reason) = Self::provider_auth_billing_reason(v) {
                     lines.push(format!("[BILLING] {reason}"));
                     effects.billing = Some(reason);
@@ -419,12 +426,35 @@ impl OpenCodeRunner {
             || l.contains("too many requests")
     }
 
+    /// R100 B1: the provider's stream/connection died mid-session. This is
+    /// a transport failure, not a model answer; the runner resumes the
+    /// same session up to twice before the phase becomes a provider fault.
+    fn is_transport_error(raw: &str) -> bool {
+        let l = raw.to_ascii_lowercase();
+        l.contains("transport:")
+            || l.contains("provider.transport")
+            || l.contains("provider.internal")
+            || l.contains("getaddrinfo")
+            || l.contains("network connection lost")
+            || l.contains("socket connection was closed")
+            || l.contains("connection reset by peer")
+            || l.contains("unexpected eof")
+            || l.contains("connection closed")
+    }
+
     /// Backoff before resume attempt `attempt` (0-based): 60s doubling,
     /// capped at 15min. Sleeps in small slices so cancel/deadline break it.
     fn backoff_sleep(attempt: u32, deadline: SystemTime, cancel: &Option<Arc<AtomicBool>>) -> bool {
-        let secs = (60u64.saturating_mul(1u64 << attempt.min(4))).min(900);
-        let slices = secs.saturating_mul(2);
-        for _ in 0..slices {
+        Self::pause(
+            (60u64.saturating_mul(1u64 << attempt.min(4))).min(900),
+            deadline,
+            cancel,
+        )
+    }
+
+    /// Sleep in small slices so cancel/deadline break it.
+    fn pause(secs: u64, deadline: SystemTime, cancel: &Option<Arc<AtomicBool>>) -> bool {
+        for _ in 0..secs.saturating_mul(2) {
             if SystemTime::now() > deadline {
                 return false;
             }
@@ -1328,9 +1358,15 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
         // continues it; stats/turns/spend accumulate across attempts under
         // the global limits. Billing/auth trips and hard limits never resume.
         const MAX_RESUMES: u32 = 5;
+        const MAX_TRANSPORT_RESUMES: u32 = 2;
+        // R100-14: a dead connection gets a moment before each resume.
+        const TRANSPORT_PAUSE_SECS: u64 = if cfg!(test) { 0 } else { 30 };
         let mut attempt: u32 = 0;
+        let mut transport_attempt: u32 = 0;
         let outcome: Result<OmpSessionStats> = loop {
             let rate_limited = Arc::new(AtomicBool::new(false));
+            let transport_failed = Arc::new(AtomicBool::new(false));
+            let transport_o = transport_failed.clone();
             let mut ready_fired = false;
             let attempt_tail = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
             // Tool calls THIS attempt (fresh per iteration: no reset races
@@ -1424,6 +1460,18 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                         }
                         if effects.rate_limited {
                             rate_o.store(true, Ordering::SeqCst);
+                        }
+                        if effects.transport_failed {
+                            transport_o.store(true, Ordering::SeqCst);
+                        }
+                        // R100-5: only a session that *ended* on the error
+                        // counts; a later response/tool proves progress.
+                        if lines.iter().any(|l| {
+                            l.starts_with("[RESPONSE]")
+                                || l.starts_with("[ACTION]")
+                                || l.starts_with("[TELEMETRY]")
+                        }) {
+                            transport_o.store(false, Ordering::SeqCst);
                         }
                         if effects.billing.is_some() {
                             billing_o.store(true, Ordering::SeqCst);
@@ -1675,6 +1723,11 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                 st.prompt_tokens + st.completion_tokens + st.cached_tokens,
                 attempt_tools.load(Ordering::SeqCst),
             );
+            // A throttled session keeps its own, longer resume ladder.
+            let transport_dead = transport_failed.load(Ordering::SeqCst)
+                && !rate_limited.load(Ordering::SeqCst)
+                && !ready_fired
+                && !limited;
             match waited {
                 // Deadline/cancel first: when the wall clock ran out, that is
                 // the operative fact — a simultaneously-set throttle flag
@@ -1725,6 +1778,32 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                         ),
                         partial_stats: st,
                     }))
+                }
+                // R100 B1/R100-14: the session ended on a dead connection
+                // (no progress after it, no READY, no limit), whatever the
+                // exit code. Resume it, then a provider fault; never graded.
+                _ if transport_dead && transport_attempt < MAX_TRANSPORT_RESUMES => {
+                    transport_attempt += 1;
+                    let _ = retry_tx.send(format!(
+                        "[RETRY] provider transport error; resuming session {session_id} in {TRANSPORT_PAUSE_SECS}s ({transport_attempt}/{MAX_TRANSPORT_RESUMES})"
+                    ));
+                    if !Self::pause(TRANSPORT_PAUSE_SECS, deadline, &cancel_flag) {
+                        break Err(anyhow!(OmpExecutionError {
+                            message: "opencode backoff interrupted (timeout/cancel)".to_string(),
+                            started: st.steps_taken > 0 || st.total_tokens > 0,
+                            partial_stats: st,
+                        }));
+                    }
+                    continue;
+                }
+                _ if transport_dead => {
+                    break Err(anyhow::Error::new(OmpProviderFaultError {
+                        reason: format!(
+                            "provider transport failed after {MAX_TRANSPORT_RESUMES} resumes"
+                        ),
+                        started: st.steps_taken > 0 || st.total_tokens > 0,
+                        partial_stats: st,
+                    }));
                 }
                 Some(status) if status.success() && !limited => {
                     // Cutoff recovery: a clean exit that never acted (0

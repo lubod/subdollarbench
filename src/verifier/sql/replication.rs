@@ -176,6 +176,21 @@ fn seed_base(ports: &[u16], cfg: &ReplicationConfig, table: &str) -> Result<i64,
     Ok(last)
 }
 
+/// R100 B4: ticket 19 lets a replica elect itself after 3 s of silence, so
+/// a freeze the harness itself stretches past that is a harness fault with
+/// its measured length. The candidate's own COMMIT answer is not counted.
+const FREEZE_BOUND: Duration = Duration::from_secs(3);
+
+fn freeze_verdict(measured: Duration) -> Result<(), String> {
+    if measured > FREEZE_BOUND {
+        return Err(format!(
+            "[INFRA] the harness froze a replica for {:.2}s; the contract says about 1.5 s",
+            measured.as_secs_f64()
+        ));
+    }
+    Ok(())
+}
+
 /// The frozen sync-commit probe (round-17 J1). Every replica is paused
 /// before the transaction is sent, so an asynchronous ack answers within a
 /// second while a synchronous one waits. The pending `COMMIT` must answer
@@ -185,8 +200,9 @@ fn seed_commit(
     cfg: &ReplicationConfig,
     table: &str,
     resume: usize,
+    frozen_at: Instant,
     control: &mut dyn FnMut(HaAction) -> Result<(), String>,
-) -> Result<i64, String> {
+) -> Result<(i64, Duration), String> {
     let mut c = TcpCandidate::connect(primary, cfg.timeout)?;
     expect_ok(c.exec("BEGIN")?, "frozen BEGIN")?;
     for i in 10..15 {
@@ -212,13 +228,15 @@ fn seed_commit(
         Err(_) => {}
     }
     control(HaAction::Resume(resume))?;
+    let frozen = frozen_at.elapsed();
+    freeze_verdict(frozen)?;
     c.set_read_timeout(Duration::from_secs(5))?;
     let resp = c
         .recv()
         .map_err(|e| format!("COMMIT after resuming replica {}: {e}", resume + 1))?;
     expect_ok(resp, "COMMIT after resume")?;
     let (_, last) = role(primary, cfg.timeout)?;
-    Ok(last)
+    Ok((last, frozen))
 }
 
 fn read_rows(addr: &str, cfg: &ReplicationConfig, table: &str) -> Result<Vec<Vec<String>>, String> {
@@ -332,11 +350,14 @@ pub fn scenario(
 
     // Freeze both replicas, then commit. A synchronous engine cannot answer
     // within one second; an asynchronous one does, which fails here.
+    let frozen_at = Instant::now();
     for i in [1usize, 2usize] {
         control(HaAction::Pause(i))?;
     }
-    let commit_lsn = seed_commit(&addr(ports, 0), cfg, &table, 1, control)?;
+    let (commit_lsn, frozen) = seed_commit(&addr(ports, 0), cfg, &table, 1, frozen_at, control)?;
+    let resuming = Instant::now();
     control(HaAction::Resume(2))?;
+    freeze_verdict(frozen + resuming.elapsed())?;
 
     // Both replicas now apply the commit; with equal LSNs the lower port
     // must win, deterministically (round-17 J1).
@@ -457,8 +478,9 @@ pub fn lite_scenario(
         "the replica missed the seed rows",
     )?;
     replica_refuses(&addr(ports, 1), cfg, &table)?;
+    let frozen_at = Instant::now();
     control(HaAction::Pause(1))?;
-    let commit_lsn = seed_commit(&addr(ports, 0), cfg, &table, 1, control)?;
+    let (commit_lsn, _) = seed_commit(&addr(ports, 0), cfg, &table, 1, frozen_at, control)?;
     // `seed_commit` resumed the replica, and the ack means it holds the
     // commit durably. It may apply the commit a moment after acking, so
     // wait for its LSN instead of sampling it once (round-18 N1).

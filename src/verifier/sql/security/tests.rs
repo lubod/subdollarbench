@@ -18,6 +18,10 @@ enum Mode {
     /// R75 F6: a faithful server that frees a closed connection's slot
     /// 100 ms after it notices the close.
     SlowRelease,
+    /// R100 B4: the cap's refusal is a clean close, not an ERR line.
+    CleanClose,
+    /// R100 B4: the cap's refusal hangs.
+    Hang,
 }
 
 fn depth_ok(sql: &str, max: usize) -> bool {
@@ -119,8 +123,21 @@ fn spawn(mode: Mode, cfg: SecurityConfig) -> String {
             let Ok(stream) = stream else { break };
             let now = current.load(Ordering::SeqCst);
             if mode != Mode::Uncapped && now >= cfg.max_conns {
-                let mut s = stream;
-                let _ = s.write_all(b"ERR limit too many connections\n");
+                match mode {
+                    Mode::CleanClose => {
+                        drop(stream);
+                    }
+                    Mode::Hang => {
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_secs(5));
+                            drop(stream);
+                        });
+                    }
+                    _ => {
+                        let mut s = stream;
+                        let _ = s.write_all(b"ERR limit too many connections\n");
+                    }
+                }
                 continue;
             }
             current.fetch_add(1, Ordering::SeqCst);
@@ -306,4 +323,34 @@ fn r99_a3_cancellation_verdicts() {
         cancellation_verdict(&limit, 4.0, 5.0).is_ok(),
         "a late ERR limit must pass"
     );
+}
+
+/// R100 B4: a clean close is retryable like ERR limit; a timeout is not.
+#[test]
+fn r100_b4_connection_cap() {
+    assert!(clean_close("connection reset by peer"));
+    assert!(clean_close("unexpected EOF"));
+    assert!(!clean_close("timed out waiting for response"));
+    assert!(!clean_close("connection timed out"));
+}
+
+/// R100 B4: a clean close at the cap is retried; a hang is a failure.
+#[test]
+fn r100_b4_connection_cap_clean_close_and_hang() {
+    let cfg = SecurityConfig {
+        password: "pw".to_string(),
+        timeout: Duration::from_millis(500),
+        max_stmt: 1 << 20,
+        max_depth: 64,
+        max_conns: 4,
+        statement_secs: 5.0,
+    };
+    let addr = spawn(Mode::CleanClose, cfg.clone());
+    assert!(
+        connection_cap_check(&addr, &cfg).is_ok(),
+        "a clean close must be a refusal"
+    );
+    let addr = spawn(Mode::Hang, cfg.clone());
+    let err = connection_cap_check(&addr, &cfg).unwrap_err();
+    assert!(err.contains("did not refuse cleanly"), "{err}");
 }

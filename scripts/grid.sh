@@ -664,6 +664,31 @@ print("1" if d.get(sys.argv[2]) else "0")
 PY
 }
 
+# R100 B1: the harness's own text (src/pipeline.rs provider_fault_line,
+# prefixed by the ticket), anchored; a provider's message never matches.
+result_transport_fault() {
+    python3 - "$1" <<'PY'
+import json, re, sys
+try:
+    fault = json.load(open(sys.argv[1])).get("harness_fault")
+except Exception:
+    fault = None
+hit = isinstance(fault, str) and re.match(r"ticket \d+: provider transport: ", fault)
+print("1" if hit else "0")
+PY
+}
+
+# A phase's turns for the hold line; at least 1.
+result_turns() {
+    python3 - "$1" <<'PY'
+import json, sys
+try:
+    print(max(1, int(json.load(open(sys.argv[1])).get("turns") or 0)))
+except Exception:
+    print(1)
+PY
+}
+
 # R90 M1: the run dir of a phase: the result's campaign id, or the newest
 # campaign dir for this model and worker created after the marker (a
 # killed cell writes no result).
@@ -1046,6 +1071,13 @@ run_lane() {
                 stop="phase ${got_phase:-null}"
             elif [[ "$got_chain" != "$chain" ]]; then
                 stop="chain ${got_chain:-null}"
+            elif [[ "$(result_transport_fault "$result")" == "1" ]]; then
+                # R100 B1: the provider's connection died and the resumes
+                # did not help: hide the phase and retry it, no STOP.
+                stop="provider_fault"
+                fault_kind="dead provider connection"
+                provider_errors=1
+                provider_turns="$(result_turns "$RUNS/$id/health.json")"
             elif [[ "$(result_true "$result" harness_fault)" == "1" ]]; then
                 stop="harness fault"
             elif [[ "$(result_true "$result" infra_error)" == "1" ]]; then
@@ -1411,10 +1443,15 @@ fi
 if [[ "${SDB_R90_KILL_PHASE:-0}" == "$phase" ]]; then
     kill -9 $$
 fi
+fault=""
+if [[ -n "${SDB_R100_FAULT:-}" && ! -f "$runs/.r100-faulted" ]]; then
+    : > "$runs/.r100-faulted"
+    fault="$SDB_R100_FAULT"
+fi
 python3 - "$SDB_CELL_RESULT" "$id" "$phase" "$worker" "$chain" \
-    "${SDB_R90_COST:-0.1}" "${SDB_R90_BILLED:-0}" <<'PY'
+    "${SDB_R90_COST:-0.1}" "${SDB_R90_BILLED:-0}" "$fault" <<'PY'
 import json, sys
-out, cid, phase, worker, chain, cost, billed = sys.argv[1:8]
+out, cid, phase, worker, chain, cost, billed, fault = sys.argv[1:9]
 json.dump({
     "campaign_id": cid,
     "phase": int(phase),
@@ -1426,7 +1463,7 @@ json.dump({
     "points": 10.0,
     "over_budget": False,
     "over_wall": False,
-    "harness_fault": None,
+    "harness_fault": fault or None,
     "infra_error": False,
     "wall_stop": False,
     "phase_complete": True,
@@ -1688,6 +1725,57 @@ r90_m3_recovered_canary_opens_lanes() {
         echo "canary: the recovery was not logged"; return 1; }
     unset SDB_R90_HEALTH SDB_R90_FAULT_ATTEMPTS SDB_R90_LIVE_SLEEP SDB_GRID_HEALTH_POLL SDB_GRID_CANARY
     r90_case_done r90_m3_recovered_canary_opens_lanes
+}
+
+# R100 B1: a dead provider connection holds, hides and retries the phase,
+# with no STOP; any other harness fault still stops the grid, also one
+# whose text only contains the words.
+r100_b1_transport_fault_retries() {
+    r90_case_setup r100_b1_transport_fault_retries
+    printf 'c1\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    MAX_PHASE=1
+    load_careers "$CAREERS_FILE"
+    export SDB_R100_FAULT='ticket 16: provider transport: provider transport failed after 2 resumes'
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    pid=$!
+    for _ in $(seq 1 100); do
+        [[ -f "$HOLD" || -f "$STOP" ]] && break
+        sleep 0.1
+    done
+    [[ -f "$HOLD" && ! -f "$STOP" ]] || {
+        : > "$STOP"; rm -f "$HOLD"; r90_stop_grid "$pid"
+        echo "transport: no hold, or a STOP: $(cat "$R90_DIR/out")"; return 1; }
+    id="$(awk -F'\t' 'NR == 2 { print $5 }' "$LEDGER")"
+    grep -q 'provider fault: 1 dead provider connection' "$RUNS/$id/.portal_hidden" || {
+        : > "$STOP"; rm -f "$HOLD"; r90_stop_grid "$pid"
+        echo "transport: the phase was not hidden as a provider fault"; return 1; }
+    rm -f "$HOLD"
+    rc=0
+    wait "$pid" || rc=$?
+    got="$(awk -F'\t' 'NR > 1 { printf "%s:%s ", $3, $8 }' "$LEDGER")"
+    [[ "$rc" -eq 0 && "$got" == "1:provider_fault 1:ok " ]] || {
+        echo "transport: rc=$rc rows=$got"; return 1; }
+
+    r90_case_setup r100_b1_other_fault_stops
+    printf 'c1\n' > "$CAREERS_FILE"
+    load_careers "$CAREERS_FILE"
+    export SDB_R100_FAULT='ticket 3: provider billing/auth: provider transport: key disabled'
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    pid=$!
+    for _ in $(seq 1 100); do
+        [[ -f "$STOP" ]] && break
+        grep -q 'provider_fault' "$LEDGER" && break
+        sleep 0.1
+    done
+    [[ -f "$STOP" ]] || {
+        : > "$STOP"; rm -f "$HOLD"; r90_stop_grid "$pid"
+        echo "transport: a billing fault did not stop the grid"; return 1; }
+    rm -f "$HOLD"
+    wait "$pid" 2>/dev/null || true
+    unset SDB_R100_FAULT
+    r90_case_done r100_b1_transport_fault_retries
 }
 
 # R90 M3: a finished phase's final health.json (not the opencode-less
@@ -2304,7 +2392,7 @@ EOF
     export SDB_GRID_BALANCE_CMD
     if [[ -n "${SELF_TEST_CASE:-}" ]]; then
         case "$SELF_TEST_CASE" in
-            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*) "$SELF_TEST_CASE" ;;
+            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*) "$SELF_TEST_CASE" ;;
             *) echo "unknown self-test case: $SELF_TEST_CASE" >&2; return 2 ;;
         esac
         return 0

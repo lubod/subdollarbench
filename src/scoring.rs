@@ -201,6 +201,43 @@ pub fn ticket_deadline(now: std::time::Instant, timeout_min: u64) -> Option<std:
     (timeout_min > 0).then(|| now + std::time::Duration::from_secs(timeout_min * 60))
 }
 
+/// R100 B6: a ticket's clock. The deadline bounds the agent's sessions
+/// together (R93 G2); each verification moves it by its whole length, the
+/// lock wait included, so grading never costs the model its repair or its
+/// lite. The lock wait alone is what the phase wall excludes (R48 D2 a).
+#[derive(Debug, Clone, Copy)]
+pub struct TicketClock {
+    pub deadline: Option<std::time::Instant>,
+    pub lock_wait_s: f64,
+    pub grading_s: f64,
+}
+
+impl TicketClock {
+    pub fn start(deadline: Option<std::time::Instant>) -> Self {
+        Self {
+            deadline,
+            lock_wait_s: 0.0,
+            grading_s: 0.0,
+        }
+    }
+
+    /// One verification ended: `grading_s` long, `lock_wait_s` of it waiting.
+    pub fn graded(&mut self, lock_wait_s: f64, grading_s: f64) {
+        let grading_s = grading_s.max(0.0);
+        self.lock_wait_s += lock_wait_s.max(0.0);
+        self.grading_s += grading_s;
+        self.deadline = self
+            .deadline
+            .map(|d| d + std::time::Duration::from_secs_f64(grading_s));
+    }
+
+    /// The seconds a session may still run; None when the wall has passed.
+    pub fn session_left(&self, now: std::time::Instant) -> Option<u64> {
+        self.deadline
+            .and_then(|d| remaining_session_seconds(d, now))
+    }
+}
+
 /// R93 G2: the seconds a session may still run under the ticket deadline;
 /// None when the wall has passed or a minute or less is left.
 pub fn remaining_session_seconds(

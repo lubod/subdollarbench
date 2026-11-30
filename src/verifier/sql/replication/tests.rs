@@ -387,3 +387,49 @@ fn the_lite_scenario_passes_and_keeps_the_acked_rows() {
     assert_eq!(winner, 1);
     assert!(report.contains("promoted at lsn"), "{report}");
 }
+
+/// R100 B4: a freeze the harness stretches (a slow resume) is infra with
+/// its length; the same time spent by the candidate's COMMIT is not.
+#[test]
+fn r100_b4_freeze_measured() {
+    let (ports, state) = spawn_cluster(3, Mode::Good);
+    let mut inner = control(state, Mode::Good, 3, ports.clone());
+    let mut slow = |action: HaAction| {
+        if matches!(action, HaAction::Resume(1)) {
+            std::thread::sleep(Duration::from_millis(2500));
+        }
+        inner(action)
+    };
+    let err = scenario(&ports, &cfg(), &mut slow).unwrap_err();
+    assert!(err.starts_with("[INFRA] the harness froze"), "{err}");
+
+    let (ports, state) = spawn_cluster(2, Mode::Good);
+    let mut inner = control(state, Mode::Good, 2, ports.clone());
+    let mut slow = |action: HaAction| {
+        if matches!(action, HaAction::Resume(1)) {
+            std::thread::sleep(Duration::from_millis(2500));
+        }
+        inner(action)
+    };
+    let err = lite_scenario(&ports, &cfg(), &mut slow).unwrap_err();
+    assert!(err.starts_with("[INFRA] the harness froze"), "{err}");
+
+    // The resume returns at once; the replica (the candidate) takes 2.5 s.
+    let (ports, state) = spawn_cluster(2, Mode::Good);
+    let shared = state.clone();
+    let mut inner = control(state, Mode::Good, 2, ports.clone());
+    let mut candidate_slow = |action: HaAction| {
+        if matches!(action, HaAction::Resume(1)) {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(2500));
+                shared.lock().unwrap().paused[1] = false;
+            });
+            return Ok(());
+        }
+        inner(action)
+    };
+    if let Err(e) = lite_scenario(&ports, &cfg(), &mut candidate_slow) {
+        assert!(!e.starts_with("[INFRA]"), "{e}");
+    }
+}

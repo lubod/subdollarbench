@@ -1119,7 +1119,7 @@ fn r81_f3_build_step_unit() {
         .build_rust_candidate(&bad, 120)
         .expect_err("a compiler error must fail the build");
     assert!(
-        err.contains("[BUILD]") && err.contains("error"),
+        err.message().contains("[BUILD]") && err.message().contains("error"),
         "the line names the compiler error: {err}"
     );
 
@@ -1750,4 +1750,48 @@ fn r96_z2_chaos_classified_right() {
         h.empty_responses, 1,
         "the empty answer kept its kind: {h:?}"
     );
+}
+
+/// R100-11: a container that never started is the harness's fault; a
+/// command that ran and exited 125-127 is the command's own failure.
+#[test]
+fn r100_b2_docker_errors_are_infra() {
+    let dir = std::env::temp_dir().join(format!("sdb-r100-b2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // A mount source docker can't parse: `docker run` itself fails.
+    let bad_mount = dir.join("a:b:c");
+    std::fs::create_dir_all(&bad_mount).unwrap();
+    let sm = SandboxManager::with_id(&format!("r100-b2-{}", std::process::id()));
+    let err = sm
+        .run_workspace_command_capped(&bad_mount, "true", 30)
+        .expect_err("docker refuses the mount");
+    assert!(err.0.contains("never started"), "{err}");
+    assert!(matches!(
+        sm.build_rust_candidate(&bad_mount, 30),
+        Err(crate::sandbox::docker::BuildError::Infra(_))
+    ));
+
+    // The same codes from a command that ran are its own.
+    for code in [125, 126, 127] {
+        let (ok, timed_out, text) = sm
+            .run_workspace_command_capped(&dir, &format!("echo ran; exit {code}"), 30)
+            .unwrap_or_else(|e| panic!("exit {code} is the command's: {e}"));
+        assert!(!ok && !timed_out, "exit {code}");
+        assert_eq!(text, "ran\n", "the marker line is not the command's output");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R100-11: the reading of one run, without docker.
+#[test]
+fn r100_b2_command_outcome_needs_the_start_marker() {
+    let read = |code, out: &str| workspace_command_outcome(code, out, "boom", "M");
+    assert!(read(Some(125), "").is_err());
+    assert!(read(Some(137), "").is_err(), "docker hung before the start");
+    assert!(read(Some(0), "x\nM\n").is_err(), "not the first line");
+    assert!(read(Some(127), "M\n").is_ok_and(|(ok, t, _)| !ok && !t));
+    assert!(read(Some(137), "M\n").is_ok_and(|(ok, t, _)| !ok && t));
+    assert!(read(Some(0), "M\nout").is_ok_and(|(ok, _, x)| ok && x.starts_with("out")));
 }

@@ -560,7 +560,11 @@ fn test_tests_gate_sensitivity_end_to_end() {
         Arc::new(DummyLogger),
         false,
     );
-    assert!(st.passed, "good fixture must pass: {:?}", st.error);
+    assert!(
+        st.result.passed,
+        "good fixture must pass: {:?}",
+        st.result.error
+    );
 
     // Toothless: always green, so neither revert can fail it.
     std::fs::write(good.join("test.sh"), "#!/bin/sh\nexit 0\n").unwrap();
@@ -570,12 +574,16 @@ fn test_tests_gate_sensitivity_end_to_end() {
         Arc::new(DummyLogger),
         false,
     );
-    assert_eq!(st.stage, 15);
-    assert!(!st.passed, "toothless suite must fail");
+    assert_eq!(st.result.stage, 15);
+    assert!(!st.result.passed, "toothless suite must fail");
     assert!(
-        st.error.as_deref().unwrap_or("").contains("stayed green"),
+        st.result
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("stayed green"),
         "expected 'stayed green': {:?}",
-        st.error
+        st.result.error
     );
 
     // Measured coverage: 75% fails the full 80% gate, passes the 60% one.
@@ -598,11 +606,15 @@ fn test_tests_gate_sensitivity_end_to_end() {
         Arc::new(DummyLogger),
         false,
     );
-    assert!(!st.passed, "75% must fail the 80% gate");
+    assert!(!st.result.passed, "75% must fail the 80% gate");
     assert!(
-        st.error.as_deref().unwrap_or("").contains("below the 80%"),
+        st.result
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("below the 80%"),
         "expected the 80% verdict: {:?}",
-        st.error
+        st.result.error
     );
     let st = run_tests_gate_blocking(
         SandboxManager::with_id(&format!("s15-lite-{}", std::process::id())),
@@ -610,7 +622,11 @@ fn test_tests_gate_sensitivity_end_to_end() {
         Arc::new(DummyLogger),
         true,
     );
-    assert!(st.passed, "75% must pass the lite 60% gate: {:?}", st.error);
+    assert!(
+        st.result.passed,
+        "75% must pass the lite 60% gate: {:?}",
+        st.result.error
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -4535,13 +4551,11 @@ fn r92_f2_no_conclusive_revert_cannot_pass() {
     sm.cleanup();
     let logger = Arc::new(RecordingLogger::default());
     let res = run_tests_gate_blocking(sm, workdir.clone(), logger.clone(), true);
-    let why = res.error.clone().unwrap_or_default();
+    let why = res.result.error.clone().unwrap_or_default();
     assert!(
-        !res.passed
-            && why.contains("sensitivity is inconclusive")
-            && why.contains("no conclusive revert"),
+        !res.result.passed && res.infra && why.contains("sensitivity is inconclusive"),
         "ticket 15 passed or failed for another reason: passed={} why={why}\n{}",
-        res.passed,
+        res.result.passed,
         logger.text()
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -5198,7 +5212,10 @@ fn main() {
     let err = sm
         .build_rust_candidate(&slow, 1)
         .expect_err("the build must time out");
-    assert!(err.contains("[BUILD]") && err.contains("exceeded"), "{err}");
+    assert!(
+        err.message().contains("[BUILD]") && err.message().contains("exceeded"),
+        "{err}"
+    );
 
     // 9. The pipeline grades a `[LANG]` failure: 0 stages passed, no
     //    infra_error, the stage carries the line.
@@ -5518,17 +5535,49 @@ fn r89_f4_uncompilable_revert_is_inconclusive() {
     );
 }
 
+/// R100-12: the class of a failed measurement is a type. A suite that
+/// prints the harness's own words and fails is the model's failure; a
+/// container that never started is the harness's.
 #[test]
-fn r89_f4_coverage_timeout_is_infra() {
-    assert!(coverage_error_is_infra(&format!(
-        "{COVERAGE_TIMEOUT_MARKER}: the measurement did not finish in 300 s"
-    )));
-    assert!(!coverage_error_is_infra(
-        "coverage 12.0% is below the 80% gate"
-    ));
-    assert!(!coverage_error_is_infra(
-        "./test.sh exited non-zero (run 1/2): boom"
-    ));
+fn r100_b2_candidate_text_never_decides_the_fault() {
+    use crate::sandbox::docker::SandboxManager;
+    let dir = std::env::temp_dir().join(format!("r100-12-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"spoof\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"spoof\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "pub fn one() -> i32 { 1 }\n").unwrap();
+    std::fs::write(
+        dir.join("tests/t.rs"),
+        format!(
+            "use std::io::Write;\n#[test]\nfn t() {{\n    writeln!(std::io::stderr(), \"[INFRA] {COVERAGE_TIMEOUT_MARKER}: docker never started\").unwrap();\n    std::process::exit(1);\n}}\n"
+        ),
+    )
+    .unwrap();
+    let sm = SandboxManager::with_id(&format!("r100-12-{}", std::process::id()));
+    match measure_rust_coverage(&sm, &dir) {
+        Err(CoverageError::Model(e)) => assert!(e.contains("[INFRA]"), "{e}"),
+        other => panic!("a spoofing suite must be the model's failure: {other:?}"),
+    }
+    let bad = dir.join("a:b:c");
+    std::fs::create_dir_all(&bad).unwrap();
+    assert!(
+        matches!(
+            measure_rust_coverage(&sm, &bad),
+            Err(CoverageError::Infra(_))
+        ),
+        "a container that never started is the harness's"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// R89 F5: the reference with ticket 2's grammar disabled (ORDER BY,
@@ -5648,4 +5697,240 @@ async fn r89_f5_compact_reference_passes_stage5() {
     assert_proof_score(&out, &logger, 2, 2);
     cleanup_covtest_network("r89f5compact");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// R100 B2: the fill really fills ticket 17's 16 MiB volume, and a fill
+/// that leaves room (a bigger volume) fails instead of grading a write.
+#[test]
+fn r100_b2_disk_fill_verified() {
+    let run = |size: &str| {
+        std::process::Command::new("docker")
+            .args(["run", "--rm", "--network", "none", "--tmpfs"])
+            .arg(format!("/sdb-data:size={size}"))
+            .args(["subdollar-sandbox", "sh", "-c"])
+            .arg(format!(
+                "{}\necho filled; head -c 65536 /dev/zero > /sdb-data/write && echo wrote",
+                disk_fill_command().replace("exit 1", "exit 9")
+            ))
+            .output()
+            .expect("docker run")
+    };
+    let full = run("16m");
+    let text = String::from_utf8_lossy(&full.stdout).to_string();
+    assert!(
+        text.contains("filled") && !text.contains("wrote"),
+        "{text} {full:?}"
+    );
+    let room = run("200m");
+    assert_eq!(room.status.code(), Some(9), "{room:?}");
+}
+
+/// R100 B3: the feature diff runs from the nearest **harness-author**
+/// ancestor, so a model's own commit between them is part of it.
+#[test]
+fn r100_b3_model_committed_ticket() {
+    let dir = std::env::temp_dir().join(format!("sdb-r100-b3-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["init", "-q"]).status.success());
+    assert!(run(&["config", "user.email", "b3@example.com"])
+        .status
+        .success());
+    let commit = |file: &str, msg: &str, author: &str| {
+        std::fs::write(dir.join(file), msg).unwrap();
+        assert!(run(&["add", "-A"]).status.success());
+        assert!(
+            run(&["-c", &format!("user.name={author}"), "commit", "-qm", msg])
+                .status
+                .success()
+        );
+    };
+    commit("a.rs", "stage 6: engines", "subdollarbench");
+    commit("b.rs", "model: the stage-7 feature", "sdb-agent");
+    commit("c.rs", "stage 7: aggregates", "subdollarbench");
+    let log = git_in(&dir, &["log", "--format=%H %s"]).unwrap();
+    assert!(log.contains("stage 7: aggregates"));
+    let c7 = stage_commit(&dir, 7).expect("git log").expect("stage 7");
+    let c6 = nearest_harness_ancestor(&dir, &c7)
+        .expect("git log")
+        .expect("the harness ancestor");
+    let changed = git_in(&dir, &["diff", "--name-only", &c6, &c7]).unwrap();
+    assert!(
+        changed.contains("b.rs"),
+        "the model's commit is not in the diff: {changed}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R100-13: mimo's shape (`.53` career 1, phase 3): later tickets use the
+/// ticket-7 and ticket-8 code, so neither the narrow reverse nor the
+/// whole-file fallback builds, and the agent committed its own work under
+/// the harness's subjects. `test_sh` and `lib` vary the suite.
+fn r100_b3_gate(tag: &str, test_sh: &str, lib: &str) -> (StageGateOutcome, String) {
+    use crate::sandbox::docker::{RunGuard, SandboxManager};
+    let id = format!("r100-b3-{tag}-{}", std::process::id());
+    let dir = std::env::temp_dir().join(&id);
+    let _ = std::fs::remove_dir_all(&dir);
+    let work = dir.join("workspace");
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    std::fs::create_dir_all(work.join("tests")).unwrap();
+    std::fs::create_dir_all(work.join("tools")).unwrap();
+    let put = |f: &str, text: &str| std::fs::write(work.join(f), text).unwrap();
+    put(
+        "Cargo.toml",
+        "[package]\nname = \"s15x\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    put(
+        "Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"s15x\"\nversion = \"0.1.0\"\n",
+    );
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&work)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    let commit = |author: &str, subject: &str| {
+        git(&["add", "-A"]);
+        let name = format!("user.name={author}");
+        git(&[
+            "-c",
+            &name,
+            "-c",
+            "user.email=x@local",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            subject,
+        ]);
+    };
+    git(&["init", "-q"]);
+    put("src/lib.rs", lib);
+    put(
+        "src/main.rs",
+        "fn main() {\n    println!(\"{}\", s15x::base());\n}\n",
+    );
+    commit("subdollarbench", "stage 6: Transactions [pass]");
+    for (n, name) in [(7, "seven"), (8, "eight")] {
+        put(
+            &format!("src/{name}.rs"),
+            &format!("pub fn {name}() -> i32 {{ {n} }}\n"),
+        );
+        let text = std::fs::read_to_string(work.join("src/lib.rs")).unwrap();
+        put("src/lib.rs", &format!("{text}pub mod {name};\n"));
+        commit("sdb-agent", &format!("stage {n}: the agent's own commit"));
+        commit("subdollarbench", &format!("stage {n}: ticket [pass]"));
+    }
+    put(
+        "src/main.rs",
+        "fn main() {\n    println!(\"{}\", s15x::seven::seven() + s15x::eight::eight());\n}\n",
+    );
+    commit("subdollarbench", "stage 9: Constraints [pass]");
+    put("tools/want.txt", "15\n");
+    put("test.sh", test_sh);
+    put(
+        "tests/cover.rs",
+        "#[test]\nfn cover() {\n    let out = std::process::Command::new(env!(\"CARGO_BIN_EXE_s15x\")).output().unwrap();\n    assert!(out.status.success());\n    assert_eq!(s15x::base(), 1);\n}\n",
+    );
+    commit(
+        "sdb-agent",
+        "stage 8: a later agent commit with a harness-like subject",
+    );
+    let sm = SandboxManager::with_id(&id);
+    let _guard = RunGuard::new(SandboxManager::with_id(&id));
+    sm.cleanup();
+    let logger = Arc::new(RecordingLogger::default());
+    let res = run_tests_gate_blocking(sm, work, logger.clone(), true);
+    let _ = std::fs::remove_dir_all(&dir);
+    (res, logger.text())
+}
+
+const R100_LIB: &str = "pub fn base() -> i32 { 1 }\n";
+/// A black-box suite with a helper file outside `tests/`.
+const R100_SENSITIVE: &str = "#!/bin/sh\nset -eu\ntest -f tools/want.txt\ncargo build -q --release --offline --locked\n[ \"$(./target/release/s15x)\" = \"$(cat tools/want.txt)\" ]\n";
+
+/// R100 B3: mimo's case gets a verdict from the tree before ticket 8, with
+/// the candidate's current suite.
+#[test]
+fn r100_b3_mimo_revert_is_decided() {
+    let (res, log) = r100_b3_gate("mimo", R100_SENSITIVE, R100_LIB);
+    assert!(res.result.passed, "{:?}\n{log}", res.result.error);
+    assert!(
+        log.contains("the reverted copy does not compile"),
+        "the fixture must defeat both feature reverts: {log}"
+    );
+    assert!(
+        log.contains("src/ as before ticket 8): the suite goes red"),
+        "{log}"
+    );
+}
+
+/// R100 B3: a suite that stays green on the reverted tree fails ticket 15.
+#[test]
+fn r100_b3_insensitive_suite_fails() {
+    let sh = "#!/bin/sh\nset -eu\ntest -f tools/want.txt\ncargo build -q --release --offline --locked\n./target/release/s15x >/dev/null\n";
+    let (res, log) = r100_b3_gate("toothless", sh, R100_LIB);
+    assert!(!res.result.passed && !res.infra, "{log}");
+    let why = res.result.error.unwrap_or_default();
+    assert!(
+        why.contains("stayed green with src/ as before ticket 8"),
+        "{why}"
+    );
+}
+
+/// R100-13: nothing decides (the tests live in `src/`, or the suite never
+/// ends on the reverted tree): the harness's fault, not a zero.
+#[test]
+fn r100_b3_undecided_is_a_fault() {
+    let lib = format!(
+        "{R100_LIB}#[cfg(test)]\nmod tests {{\n    #[test]\n    fn t() {{ assert_eq!(super::base(), 1); }}\n}}\n"
+    );
+    let sh = "#!/bin/sh\nset -eu\ncargo test -q --release --offline --locked --lib\n";
+    let (res, log) = r100_b3_gate("undecided", sh, &lib);
+    assert!(
+        !res.result.passed && res.infra,
+        "{:?}\n{log}",
+        res.result.error
+    );
+    assert!(log.contains("it decides nothing"), "{log}");
+}
+
+/// R100 B5: a repair's cache writes reach the recorded stage totals.
+#[test]
+fn r100_b5_repair_cache_writes() {
+    let mut stage = crate::sandbox::omp::OmpSessionStats::default();
+    let repair = crate::sandbox::omp::OmpSessionStats {
+        cache_write_tokens: 1234,
+        ..Default::default()
+    };
+    absorb_repair_cache_writes(&mut stage, &repair);
+    absorb_repair_cache_writes(&mut stage, &repair);
+    assert_eq!(stage.cache_write_tokens, 2468);
+}
+
+/// R100 B1: a dead billing proxy is a harness fault even after a turn.
+#[test]
+fn r100_b1_proxy_gone_not_graded() {
+    let e = anyhow::Error::new(crate::sandbox::omp::OmpExecutionError {
+        message: "billing proxy exited mid-run; the run's bill is unknown".to_string(),
+        started: true,
+        partial_stats: Default::default(),
+    });
+    let (billing, provider, harness) = agent_error_end_for_test(&e);
+    assert!(billing.is_none(), "a dead proxy is not a billing trip");
+    assert!(provider.is_none(), "a dead proxy is not a provider fault");
+    assert!(
+        harness.as_deref().unwrap_or("").contains("billing proxy"),
+        "{harness:?}"
+    );
 }

@@ -10,6 +10,8 @@ case is fixed at start:
   stream_error a 200 SSE whose first event is an error
   tool         a tool call, then (after the tool result) a text answer
   ok           a plain text answer
+  transport    R100 B1: a transport error on every request
+  transport_once  R100 B1: one transport error, then a 200 text answer
   chaos        R96 Z2: a fixed schedule of hostile calls (slow stream,
                429, empty answer, timeout, trigger words in model prose,
                and a stream left open at the session's end)
@@ -165,6 +167,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             f.write(json.dumps({"case": CASE, "n": COUNT["n"], "path": self.path,
                                 "charge": charge,
                                 "body": body.decode("utf-8", "replace")}) + "\n")
+        if CASE == "transport" or (CASE == "transport_once" and COUNT["n"] == 1):
+            # R100 B1: the transport dies mid-stream; opencode reports
+            # "Transport: The socket connection was closed".
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(
+                b'data: {"id":"gen-stub","choices":[{"delta":{"content":"x"}}]}\n\n')
+            self.wfile.flush()
+            self.close_connection = True
+            try:
+                self.connection.close()
+            except OSError:
+                pass
+            return
         if CASE == "retry" and COUNT["n"] == 1:
             self.send_response(429)
             self.send_header("Retry-After", "1")

@@ -1185,6 +1185,9 @@ pub struct StageOutcome {
     /// R48 F2: seconds this attempt waited for the host grading lock.
     #[serde(default)]
     pub grading_wait_s: f64,
+    /// R100 B6: seconds this attempt was graded, the lock waits included.
+    #[serde(default)]
+    pub grading_total_s: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3563,8 +3566,10 @@ where
             remaining_wall_min(wall_start.elapsed(), opts.wall_min, rollup.grading_wait_s);
         let full_timeout =
             crate::scoring::ticket_timeout_min(timeout_min, full_budget, remaining_wall);
-        let ticket_deadline =
-            crate::scoring::ticket_deadline(std::time::Instant::now(), full_timeout);
+        let mut ticket_clock = crate::scoring::TicketClock::start(crate::scoring::ticket_deadline(
+            std::time::Instant::now(),
+            full_timeout,
+        ));
         let attempt_full = StageAttempt {
             stage,
             variant: StageVariant::Full,
@@ -3656,11 +3661,11 @@ where
                 remaining_wall_min(wall_start.elapsed(), opts.wall_min, rollup.grading_wait_s);
             let wall_late =
                 wall_too_late(wall_start.elapsed(), opts.wall_min, rollup.grading_wait_s);
-            let ticket_left = ticket_deadline.and_then(|d| {
-                crate::scoring::remaining_session_seconds(d, std::time::Instant::now())
-            });
+            // R100 B6: the full attempt's grading time is not the lite's.
+            ticket_clock.graded(out.grading_wait_s, out.grading_total_s);
+            let ticket_left = ticket_clock.session_left(std::time::Instant::now());
             if !cap_allows(opts.budget_usd, total_cost, largest_call_usd)
-                || !lite_allowed(wall_late, ticket_deadline.is_some(), ticket_left)
+                || !lite_allowed(wall_late, ticket_clock.deadline.is_some(), ticket_left)
             {
                 // D3: the full attempt already spent; no lite when the
                 // remaining headroom is below the floor. R93 G2: nor when

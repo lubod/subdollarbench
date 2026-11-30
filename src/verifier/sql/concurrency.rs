@@ -55,6 +55,9 @@ const READER_WINDOW: Duration = Duration::from_secs(1);
 enum TxErr {
     /// `ERR busy`: the transaction conflicted and may be retried.
     Busy,
+    /// `ERR txn`: the transaction was refused and rolled back; a following
+    /// COMMIT has nothing to commit (tickets 6 and 12).
+    Txn,
     /// Anything else: a real failure.
     Fail(String),
 }
@@ -72,6 +75,7 @@ fn commit(c: &mut TcpCandidate) -> Result<(), TxErr> {
     match c.exec("COMMIT") {
         Ok(Response::Ok(0)) => Ok(()),
         Ok(Response::Err { class, .. }) if class == "busy" => Err(TxErr::Busy),
+        Ok(Response::Err { class, .. }) if class == "txn" => Err(TxErr::Txn),
         Ok(other) => Err(TxErr::Fail(format!("COMMIT answered {other:?}"))),
         Err(e) => Err(TxErr::Fail(e)),
     }
@@ -135,6 +139,7 @@ fn expect_ok(c: &mut TcpCandidate, sql: &str, n: u64) -> Result<(), String> {
 fn busy_text(e: TxErr) -> String {
     match e {
         TxErr::Busy => "ERR busy".to_string(),
+        TxErr::Txn => "ERR txn".to_string(),
         TxErr::Fail(s) => s,
     }
 }
@@ -211,6 +216,9 @@ pub fn lost_update_with_budget(
                             }
                             std::thread::sleep(busy_pause(tries));
                         }
+                        Err(TxErr::Txn) => {
+                            return Err(format!("increment {i}: COMMIT answered ERR txn"))
+                        }
                         Err(TxErr::Fail(e)) => return Err(format!("increment {i}: {e}")),
                     }
                 }
@@ -282,12 +290,14 @@ pub fn transfers_with_budget(
             let mut c = TcpCandidate::connect(&addr, timeout)
                 .map_err(|e| format!("reader connect: {e}"))?;
             while !done.load(Ordering::SeqCst) {
+                let mut saw_busy = false;
                 match begin(&mut c) {
                     Ok(()) => {}
                     Err(TxErr::Busy) => {
                         std::thread::sleep(RETRY_PAUSE);
                         continue;
                     }
+                    Err(TxErr::Txn) => return Err("reader BEGIN: ERR txn".to_string()),
                     Err(TxErr::Fail(e)) => return Err(format!("reader BEGIN: {e}")),
                 }
                 let sum =
@@ -300,13 +310,17 @@ pub fn transfers_with_budget(
                         }
                         snapshots.fetch_add(1, Ordering::SeqCst);
                     }
-                    Err(TxErr::Busy) => {}
+                    Err(TxErr::Busy) => saw_busy = true,
+                    Err(TxErr::Txn) => {}
                     Err(TxErr::Fail(e)) => return Err(format!("reader SELECT: {e}")),
                 }
                 // A read-only transaction: commit it (or discard on busy).
                 match commit(&mut c) {
                     Ok(()) | Err(TxErr::Busy) => {}
-                    Err(TxErr::Fail(e)) => return Err(format!("reader COMMIT: {e}")),
+                    // R100 B4: a refused transaction was rolled back, so
+                    // there is nothing to commit (tickets 6 and 12).
+                    Err(TxErr::Txn) if saw_busy => {}
+                    Err(e) => return Err(format!("reader COMMIT: {}", busy_text(e))),
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -343,6 +357,9 @@ pub fn transfers_with_budget(
                                 ));
                             }
                             std::thread::sleep(busy_pause(tries));
+                        }
+                        Err(TxErr::Txn) => {
+                            return Err(format!("transfer {i}: COMMIT answered ERR txn"))
                         }
                         Err(TxErr::Fail(e)) => return Err(format!("transfer {i}: {e}")),
                     }

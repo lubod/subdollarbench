@@ -151,6 +151,71 @@ impl Default for SandboxManager {
     }
 }
 
+/// R100 B2/R100-3: a command that could not run at all (Docker/host), a
+/// typed failure the candidate's output cannot spoof.
+#[derive(Debug, Clone)]
+pub struct InfraError(pub String);
+
+impl std::fmt::Display for InfraError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for InfraError {}
+
+/// R100 B2/R100-3: a Rust build's failure, split by who caused it.
+#[derive(Debug, Clone)]
+pub enum BuildError {
+    Infra(String),
+    Model(String),
+}
+
+impl BuildError {
+    pub fn message(&self) -> &str {
+        match self {
+            BuildError::Infra(m) | BuildError::Model(m) => m,
+        }
+    }
+}
+
+impl std::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message())
+    }
+}
+
+/// R100-11: read one `docker run` of a workspace command. Without the
+/// start marker as the first output line the container never ran the
+/// command: a harness fault. With it, every exit code is the command's
+/// own, 125-127 included. `timeout` returns 124 for a TERM-clean command,
+/// but the docker CLI ignores TERM and is KILLed after `-k 5`: then it
+/// returns 137. Both mean the cap fired.
+fn workspace_command_outcome(
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+    marker: &str,
+) -> Result<(bool, bool, String), InfraError> {
+    let Some(body) = stdout
+        .strip_prefix(marker)
+        .and_then(|rest| rest.strip_prefix('\n'))
+    else {
+        return Err(InfraError(format!(
+            "docker never started the workspace command (exit {}): {}",
+            code.map_or_else(|| "signal".to_string(), |c| c.to_string()),
+            stderr.trim()
+        )));
+    };
+    let timed_out = matches!(code, Some(124) | Some(137));
+    let mut text = body.to_string();
+    if !stderr.trim().is_empty() {
+        text.push_str("\n--- stderr ---\n");
+        text.push_str(stderr);
+    }
+    Ok((code == Some(0), timed_out, text))
+}
+
 impl SandboxManager {
     pub fn new() -> Self {
         Self::with_id("default")
@@ -1181,24 +1246,26 @@ impl SandboxManager {
     /// release build under the sandbox's 2 CPU / 2 GiB.
     pub const RUST_BUILD_TIMEOUT_SECS: u64 = 300;
 
-    pub fn build_rust_candidate(&self, dir: &Path, timeout_secs: u64) -> Result<(), String> {
+    pub fn build_rust_candidate(&self, dir: &Path, timeout_secs: u64) -> Result<(), BuildError> {
         let (ok, timed_out, text) = self
             .run_workspace_command_capped(
                 dir,
                 "cargo build --release --offline --locked 2>&1",
                 timeout_secs,
             )
-            .map_err(|e| format!("[BUILD] the release build could not run: {e}"))?;
+            .map_err(|e| {
+                BuildError::Infra(format!("[BUILD] the release build could not run: {e}"))
+            })?;
         if timed_out {
-            return Err(format!(
+            return Err(BuildError::Model(format!(
                 "[BUILD] the release build exceeded its {timeout_secs} s limit"
-            ));
+            )));
         }
         if !ok {
-            return Err(format!(
+            return Err(BuildError::Model(format!(
                 "[BUILD] the release build failed: {}",
                 Self::first_build_error(&text)
-            ));
+            )));
         }
         Ok(())
     }
@@ -1233,11 +1300,14 @@ impl SandboxManager {
         let out = Command::new("docker")
             .args(&args)
             .output()
-            .map_err(|e| format!("docker exec: {e}"))?;
+            .map_err(|e| format!("[INFRA] docker exec: {e}"))?;
         let mut text = String::from_utf8_lossy(&out.stdout).to_string();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
         if !out.status.success() {
-            return Err(format!("the language check could not run: {}", text.trim()));
+            return Err(format!(
+                "[INFRA] the language check could not run: {}",
+                text.trim()
+            ));
         }
         if let Some(line) = text.lines().find(|l| l.starts_with("SDB-LANG-FAIL ")) {
             return Err(line.trim_start_matches("SDB-LANG-FAIL ").to_string());
@@ -1457,7 +1527,9 @@ impl SandboxManager {
         cmd: &str,
         timeout_secs: u64,
     ) -> Result<(bool, String)> {
-        let (ok, _timed_out, text) = self.run_workspace_command_capped(dir, cmd, timeout_secs)?;
+        let (ok, _timed_out, text) = self
+            .run_workspace_command_capped(dir, cmd, timeout_secs)
+            .map_err(|e| anyhow::anyhow!(e.0))?;
         Ok((ok, text))
     }
 
@@ -1469,7 +1541,7 @@ impl SandboxManager {
         dir: &Path,
         cmd: &str,
         timeout_secs: u64,
-    ) -> Result<(bool, bool, String)> {
+    ) -> Result<(bool, bool, String), InfraError> {
         let canonical = if dir.is_absolute() {
             dir.to_path_buf()
         } else {
@@ -1481,6 +1553,11 @@ impl SandboxManager {
         };
         let name = format!("subdollar-tests-{}", self.instance_id);
         let _ = Command::new("docker").args(["rm", "-f", &name]).output();
+        // R100-11: the container prints this line before the command runs,
+        // so "the container never started" doesn't rest on an exit code
+        // (`docker run` passes the command's own 125-127 through).
+        let marker = format!("SDB-STARTED-{}-{}", std::process::id(), self.instance_id);
+        let wrapped = format!("echo '{marker}'\n{cmd}");
         let mount = format!("{}:/workspace", canonical.display());
         let cap = (timeout_secs + 10).to_string();
         let output = Command::new("timeout")
@@ -1505,22 +1582,17 @@ impl SandboxManager {
                 "subdollar-sandbox",
                 "bash",
                 "-c",
-                cmd,
+                &wrapped,
             ])
             .output()
-            .map_err(|e| anyhow!("failed to run workspace command: {e}"))?;
-        // `timeout` returns 124 for a TERM-clean command, but the docker
-        // CLI ignores TERM and is KILLed after `-k 5`: then it returns
-        // 137. Both mean the cap fired.
-        let timed_out = matches!(output.status.code(), Some(124) | Some(137));
+            .map_err(|e| InfraError(format!("failed to run workspace command: {e}")))?;
         let _ = Command::new("docker").args(["rm", "-f", &name]).output();
-        let mut text = String::from_utf8_lossy(&output.stdout).to_string();
-        let err = String::from_utf8_lossy(&output.stderr);
-        if !err.trim().is_empty() {
-            text.push_str("\n--- stderr ---\n");
-            text.push_str(&err);
-        }
-        Ok((output.status.success(), timed_out, text))
+        workspace_command_outcome(
+            output.status.code(),
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+            &marker,
+        )
     }
 
     pub async fn wait_for_port(&self, port: u16, timeout_secs: u64) -> bool {

@@ -1681,10 +1681,15 @@ pub fn run_workspace_at(
     // it first, with the graded start's flags and limit. A build failure
     // floors the phase with the build line, like a missing entrypoint.
     if cfg.build_rust {
-        if let Err(e) =
-            cand_sb.build_rust_candidate(&workspace, SandboxManager::RUST_BUILD_TIMEOUT_SECS)
-        {
-            return Ok(PerfScore::floored(phase, e));
+        match cand_sb.build_rust_candidate(&workspace, SandboxManager::RUST_BUILD_TIMEOUT_SECS) {
+            Ok(()) => {}
+            // R100-12: a build that could not run is not a slow engine.
+            Err(crate::sandbox::docker::BuildError::Infra(e)) => {
+                return Ok(PerfScore::harness_fault(phase, e));
+            }
+            Err(crate::sandbox::docker::BuildError::Model(e)) => {
+                return Ok(PerfScore::floored(phase, e));
+            }
         }
     }
     // The guards exist before the containers do, so a failed start is

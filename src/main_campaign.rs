@@ -1475,6 +1475,7 @@ async fn run_one_stage(
         failure,
         harness_fault: output.harness_fault.clone(),
         grading_wait_s: output.grading_wait_s,
+        grading_total_s: output.grading_total_s,
     })
 }
 

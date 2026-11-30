@@ -69,3 +69,47 @@ fn r93_g2_one_deadline_per_ticket() {
     );
     assert!(ticket_deadline(now, 0).is_none());
 }
+
+/// R100 B6: a 10-minute verification (9 of them waiting for the lock)
+/// after a 3-minute session of a 5-minute ticket leaves the repair its 2
+/// minutes.
+#[test]
+fn r100_b6_lock_wait_keeps_repair() {
+    let minutes = |m: u64| std::time::Duration::from_secs(60 * m);
+    let start = std::time::Instant::now();
+    let mut clock = TicketClock::start(ticket_deadline(start, 5));
+    let graded_at = start + minutes(13);
+    assert_eq!(clock.session_left(graded_at), None, "without the clock");
+    clock.graded(540.0, 600.0);
+    assert_eq!(clock.session_left(graded_at), Some(120));
+}
+
+/// R100 B6: the sessions together stay bounded: after 3 + 2 minutes of
+/// sessions nothing is left, however long the gradings were.
+#[test]
+fn r100_b6_sessions_still_bounded() {
+    let minutes = |m: u64| std::time::Duration::from_secs(60 * m);
+    let start = std::time::Instant::now();
+    let mut clock = TicketClock::start(ticket_deadline(start, 5));
+    clock.graded(540.0, 600.0);
+    let second_session_end = start + minutes(3 + 10 + 2);
+    clock.graded(0.0, 60.0);
+    assert_eq!(clock.session_left(second_session_end + minutes(1)), None);
+    assert_eq!(TicketClock::start(None).session_left(start), None);
+}
+
+/// R100 B6: the phase wall's number is the lock wait only; the deadline
+/// moves by the whole grading.
+#[test]
+fn r100_b6_successful_repair_wait_counted() {
+    let start = std::time::Instant::now();
+    let mut clock = TicketClock::start(Some(start));
+    clock.graded(30.0, 100.0);
+    clock.graded(12.5, 40.0);
+    assert_eq!(clock.lock_wait_s, 42.5);
+    assert_eq!(clock.grading_s, 140.0);
+    assert_eq!(
+        clock.deadline.unwrap() - start,
+        std::time::Duration::from_secs(140)
+    );
+}

@@ -1029,6 +1029,7 @@ fn outcome(passed: bool, result_ids: &[(u32, bool)]) -> StageOutcome {
         git_commit: Some("abc1234".into()),
         git_stat: Some("1 file changed".into()),
         grading_wait_s: 0.0,
+        grading_total_s: 0.0,
     }
 }
 
@@ -5210,6 +5211,12 @@ fn r90_m2_no_phase_starts_at_peak() {
 #[test]
 fn r90_m3_recovered_canary_opens_lanes() {
     r90_grid_case("r90_m3_recovered_canary_opens_lanes");
+}
+
+/// R100 B1: a dead provider connection is retried by the grid.
+#[test]
+fn r100_b1_grid_retries_a_transport_fault() {
+    r90_grid_case("r100_b1_transport_fault_retries");
 }
 
 #[test]

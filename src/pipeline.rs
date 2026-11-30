@@ -734,6 +734,121 @@ fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+/// R100-2: the nearest ancestor commit by the harness's author. The
+/// previous stage's subject is not enough: a skipped ticket leaves no
+/// subject, and a catch-up reuses one (a reversed diff).
+fn nearest_harness_ancestor(dir: &Path, commit: &str) -> Result<Option<String>, String> {
+    let log = git_in(dir, &["log", "--format=%H%x09%an", commit])?;
+    for line in log.lines() {
+        let mut parts = line.split('\t');
+        let (hash, author) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        if hash == commit || hash.is_empty() {
+            continue;
+        }
+        if author == HARNESS_AUTHOR {
+            return Ok(Some(hash.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+/// R100-13: the ticket's commit by the harness; the agent may title its
+/// own commits the same way. Any author is the fallback (fixtures).
+fn stage_commit(dir: &Path, stage: u32) -> Result<Option<String>, String> {
+    let log = git_in(dir, &["log", "--format=%H%x09%an%x09%s"])?;
+    let prefix = format!("stage {stage}:");
+    let by_harness = log.lines().find_map(|l| {
+        let mut parts = l.splitn(3, '\t');
+        let (hash, author, subject) = (parts.next()?, parts.next()?, parts.next()?);
+        (author == HARNESS_AUTHOR && subject.starts_with(&prefix)).then(|| hash.to_string())
+    });
+    Ok(match by_harness {
+        Some(hash) => Some(hash),
+        None => parse_stage_commit(&git_in(dir, &["log", "--format=%H %s"])?, stage),
+    })
+}
+
+/// R100-13: a suite inside `src/` goes away with a reverted `src/`, so its
+/// green run there says nothing.
+fn src_holds_tests(src: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        let path = e.path();
+        if path.is_dir() {
+            return src_holds_tests(&path);
+        }
+        path.extension().is_some_and(|x| x == "rs")
+            && std::fs::read_to_string(&path)
+                .is_ok_and(|t| t.contains("#[test]") || t.contains("#[cfg(test)]"))
+    })
+}
+
+/// R100-13: the current workspace with `src/` as it was at `commit`.
+/// `Ok(false)`: that commit has no `src/`.
+fn revert_src_tree(workdir: &Path, commit: &str, scenario: &Path) -> Result<bool, String> {
+    let _ = std::fs::remove_dir_all(scenario);
+    crate::campaign::copy_dir_excluding_git(workdir, scenario).map_err(|e| format!("copy: {e}"))?;
+    std::fs::remove_dir_all(scenario.join("src")).map_err(|e| format!("drop src: {e}"))?;
+    if git_in(workdir, &["cat-file", "-e", &format!("{commit}:src")]).is_err() {
+        return Ok(false);
+    }
+    let tar = scenario.join(".sdb-src.tar");
+    git_in(
+        workdir,
+        &[
+            "archive",
+            "--format=tar",
+            "-o",
+            &tar.to_string_lossy(),
+            commit,
+            "src",
+        ],
+    )?;
+    let out = std::process::Command::new("tar")
+        .arg("-xf")
+        .arg(&tar)
+        .arg("-C")
+        .arg(scenario)
+        .output()
+        .map_err(|e| format!("tar: {e}"))?;
+    let _ = std::fs::remove_file(&tar);
+    if !out.status.success() {
+        return Err(format!("tar: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(true)
+}
+
+/// The author name of the harness's ticket commits (`commit_stage`); the
+/// agent commits as `sdb-agent`.
+const HARNESS_AUTHOR: &str = "subdollarbench";
+
+/// The reverted copy must still boot and answer a basic query.
+const SENSITIVITY_PROBE: &str = concat!(
+    "set -e\n",
+    "mkdir -p /tmp/sens-data\n",
+    "bash ./start.sh --port 7123 --data /tmp/sens-data >/tmp/sens.log 2>&1 &\n",
+    "pid=$!\n",
+    "trap 'kill $pid 2>/dev/null || true' EXIT\n",
+    "python3 - <<'PY'\n",
+    "import socket, sys, time\n",
+    "for _ in range(500):\n",
+    "    try:\n",
+    "        s = socket.create_connection((\"127.0.0.1\", 7123), 0.2)\n",
+    "        break\n",
+    "    except OSError:\n",
+    "        time.sleep(0.05)\n",
+    "else:\n",
+    "    sys.exit(\"server did not start within 25 s\")\n",
+    "s.settimeout(10)\n",
+    "s.sendall(b\"SELECT 1\\n\")\n",
+    "line = s.makefile(\"rb\").readline()\n",
+    "if not line.startswith(b\"ROWS\"):\n",
+    "    sys.exit(\"unexpected answer: %r\" % line)\n",
+    "PY\n",
+);
+
 /// `stage N: ...` commit hash from `git log --format=%H %s` output.
 fn parse_stage_commit(log: &str, stage: u32) -> Option<String> {
     let needle = format!("stage {stage}:");
@@ -752,10 +867,19 @@ fn parse_stage_commit(log: &str, stage: u32) -> Option<String> {
 /// harness's fault, not the candidate's.
 pub(crate) const COVERAGE_TIMEOUT_MARKER: &str = "coverage measurement timed out";
 
-/// R89 F4: true when a stage-15 error is the coverage measurement's
-/// timeout (an infra error, never a model failure).
-pub(crate) fn coverage_error_is_infra(error: &str) -> bool {
-    error.contains(COVERAGE_TIMEOUT_MARKER)
+/// R100 B2: the disk fill is verified full before ticket 17 grades a write.
+pub(crate) fn disk_fill_command() -> &'static str {
+    r#"dd if=/dev/zero of=/sdb-data/fill bs=1M count=64 status=none oflag=append conv=notrunc 2>/dev/null || true; dd if=/dev/zero of=/sdb-data/fill bs=4096 count=256 status=none oflag=append conv=notrunc 2>/dev/null || true; dd if=/dev/zero of=/sdb-data/fill bs=1 count=8192 status=none oflag=append conv=notrunc 2>/dev/null || true; avail=$(df -Pk /sdb-data | awk 'NR==2 {print $4}'); if [ "${avail:-999999}" -gt 8 ]; then echo "disk fill left ${avail} KiB free" >&2; exit 1; fi"#
+}
+
+/// R100-12: why the coverage measurement gave no number. The class is a
+/// type: the model's variant carries the candidate's own output, which
+/// must never decide whose fault it is.
+#[derive(Debug)]
+enum CoverageError {
+    /// The harness's time-out (R89 F4) or a container that never started.
+    Infra(String),
+    Model(String),
 }
 
 /// R92 F2: a reverted copy that does not answer SELECT 1 is an
@@ -778,7 +902,7 @@ pub(crate) fn revert_build_inconclusive(reason: &str) -> String {
 fn measure_rust_coverage(
     sandbox: &crate::sandbox::docker::SandboxManager,
     workdir: &Path,
-) -> Result<f64, String> {
+) -> Result<f64, CoverageError> {
     let script = r#"set -e
 export RUSTFLAGS="-C instrument-coverage"
 export LLVM_PROFILE_FILE="/tmp/sdb-cov-%p-%m.profraw"
@@ -858,25 +982,25 @@ PY
     // that ran and failed; a timeout is an infra error, not a score.
     let (ok, timed_out, text) = sandbox
         .run_workspace_command_capped(workdir, script, 300)
-        .map_err(|e| format!("coverage measurement failed: {e}"))?;
+        .map_err(|e| CoverageError::Infra(format!("coverage measurement failed: {e}")))?;
     if timed_out {
-        return Err(format!(
+        return Err(CoverageError::Infra(format!(
             "{COVERAGE_TIMEOUT_MARKER}: the measurement did not finish in 300 s"
-        ));
+        )));
     }
     if !ok {
         let lines: Vec<&str> = text.lines().collect();
         let tail = &lines[lines.len().saturating_sub(12)..];
-        return Err(format!(
+        return Err(CoverageError::Model(format!(
             "coverage measurement failed (cargo test or llvm-cov): {}",
             tail.join("\n")
-        ));
+        )));
     }
     parse_self_coverage(&text).ok_or_else(|| {
-        format!(
+        CoverageError::Model(format!(
             "no coverage line in the measurement output: {}",
             text.trim()
-        )
+        ))
     })
 }
 
@@ -935,30 +1059,102 @@ fn repl_control_failure_is_infra(
     ) || !matches!(node_state, Some("exited") | Some("dead"))
 }
 
+type SuiteRun = Result<(bool, bool, String), crate::sandbox::docker::InfraError>;
+
+/// R100-13: run the current suite on the reverted source. `Some(true)`:
+/// red; `Some(false)`: green, the suite is insensitive; `None`: this tree
+/// decides nothing (no build, no answer, a time-out, or a suite that lives
+/// in `src/`). `Err`: the harness could not run it.
+fn whole_tree_verdict(
+    sandbox: &SandboxManager,
+    workdir: &Path,
+    previous: &str,
+    scenario: &Path,
+    logger: &dyn PipelineLogger,
+    run_suite: &dyn Fn(&Path) -> SuiteRun,
+) -> Result<Option<bool>, String> {
+    use crate::sandbox::docker::BuildError;
+    if !revert_src_tree(workdir, previous, scenario)? {
+        return Ok(None);
+    }
+    match sandbox.build_rust_candidate(scenario, SandboxManager::RUST_BUILD_TIMEOUT_SECS) {
+        Ok(()) => {}
+        Err(BuildError::Model(e)) => {
+            logger.log(&format!("  [TESTS] {}", revert_build_inconclusive(&e)));
+            return Ok(None);
+        }
+        Err(BuildError::Infra(e)) => return Err(e),
+    }
+    if scenario.join("start.sh").is_file() {
+        match sandbox.run_workspace_command(scenario, SENSITIVITY_PROBE, 45) {
+            Ok((true, _)) => {}
+            Ok((false, out)) => {
+                logger.log(&format!(
+                    "  [TESTS] {}",
+                    revert_probe_inconclusive(&output_tail(&out, 400))
+                ));
+                return Ok(None);
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    match run_suite(scenario).map_err(|e| e.to_string())? {
+        (false, true, _) => {
+            logger.log("  [TESTS] the whole-tree revert's suite timed out: it decides nothing");
+            Ok(None)
+        }
+        (false, false, _) => Ok(Some(true)),
+        (true, _, _) if src_holds_tests(&workdir.join("src")) => {
+            logger.log("  [TESTS] green on the whole-tree revert, but the suite's tests are in src/: it decides nothing");
+            Ok(None)
+        }
+        (true, _, _) => Ok(Some(false)),
+    }
+}
+
 /// Ticket 15 (tests & CI gate, sdb-sql): the ticket ships `./test.sh`
 /// (offline, under 120 s), a coverage signal (Go measured here; other
 /// stacks self-report `coverage: NN.N%` in coverage.txt) and tests that
 /// catch regressions: reverting the stage-7 (aggregates) and stage-8
 /// (joins) commits in a scratch copy must make the suite red. The lite
 /// variant lowers the coverage gate to 60% and keeps sensitivity.
+struct StageGateOutcome {
+    result: crate::verifier::StageResult,
+    /// R100-3: an infra outcome is a typed flag, never text the candidate's
+    /// test output could print.
+    infra: bool,
+}
+
 fn run_tests_gate_blocking(
     sandbox: SandboxManager,
     workdir: PathBuf,
     logger: Arc<dyn PipelineLogger>,
     lite: bool,
-) -> crate::verifier::StageResult {
+) -> StageGateOutcome {
     let name = "Stage 15: Tests and CI gate".to_string();
-    let fail = |e: String| crate::verifier::StageResult {
-        stage: 15,
-        name: name.clone(),
-        passed: false,
-        error: Some(e),
+    let fail = |e: String| StageGateOutcome {
+        result: crate::verifier::StageResult {
+            stage: 15,
+            name: name.clone(),
+            passed: false,
+            error: Some(e),
+        },
+        infra: false,
+    };
+    let infra_fail = |e: String| StageGateOutcome {
+        result: crate::verifier::StageResult {
+            stage: 15,
+            name: name.clone(),
+            passed: false,
+            error: Some(e),
+        },
+        infra: true,
     };
     if !workdir.join("test.sh").is_file() {
         return fail("./test.sh is missing at the repo root".to_string());
     }
-    let run_suite = |dir: &Path| {
-        sandbox.run_workspace_command(
+    let run_suite = |dir: &Path| -> SuiteRun {
+        sandbox.run_workspace_command_capped(
             dir,
             "if [ -x ./test.sh ]; then ./test.sh; else bash ./test.sh; fi",
             120,
@@ -966,21 +1162,25 @@ fn run_tests_gate_blocking(
     };
     for attempt in 1..=2u32 {
         match run_suite(&workdir) {
-            Ok((true, _)) => logger.log(&format!(
+            Ok((true, _, _)) => logger.log(&format!(
                 "  [TESTS] ./test.sh green (run {attempt}/2, offline, <= 120s)"
             )),
-            Ok((false, out)) => {
+            Ok((false, true, _)) => {
+                return fail(format!("./test.sh timed out (run {attempt}/2, 120 s)"))
+            }
+            Ok((false, false, out)) => {
                 return fail(format!(
                     "./test.sh exited non-zero (run {attempt}/2): {}",
                     output_tail(&out, 500)
                 ))
             }
-            Err(e) => return fail(format!("./test.sh could not run (run {attempt}/2): {e}")),
+            Err(e) => return infra_fail(format!("./test.sh could not run (run {attempt}/2): {e}")),
         }
     }
     let cov = match measure_rust_coverage(&sandbox, &workdir) {
         Ok(c) => c,
-        Err(e) => return fail(e),
+        Err(CoverageError::Infra(e)) => return infra_fail(e),
+        Err(CoverageError::Model(e)) => return fail(e),
     };
     let gate = if lite { 60.0 } else { 80.0 };
     logger.log(&format!(
@@ -999,10 +1199,6 @@ fn run_tests_gate_blocking(
     let Some(parent) = workdir.parent() else {
         return fail("workspace has no parent directory".to_string());
     };
-    let log = match git_in(&workdir, &["log", "--format=%H %s"]) {
-        Ok(l) => l,
-        Err(e) => return fail(format!("git log failed: {e}")),
-    };
     // R92 F2: a stage-15 pass needs at least one conclusive revert (the
     // suite goes red on a reverted copy). A revert that cannot build or
     // cannot answer SELECT 1 proves nothing, so it is skipped; if every
@@ -1010,23 +1206,37 @@ fn run_tests_gate_blocking(
     // sensitivity unproven.
     let mut conclusive = 0u32;
     for stage in [7u32, 8u32] {
-        let Some(commit) = parse_stage_commit(&log, stage) else {
-            return fail(format!(
-                "no `stage {stage}` commit in the workspace history (the sensitivity check needs the feature it reverts)"
-            ));
+        let commit = match stage_commit(&workdir, stage) {
+            Ok(Some(c)) => c,
+            Ok(None) => {
+                return fail(format!(
+                    "no `stage {stage}` commit in the workspace history (the sensitivity check needs the feature it reverts)"
+                ))
+            }
+            Err(e) => return fail(format!("git log failed: {e}")),
         };
-        let parent_commit = match git_in(&workdir, &["rev-parse", &format!("{commit}^")]) {
-            Ok(p) => p.trim().to_string(),
-            Err(e) => return fail(format!("stage {stage}: parent commit: {e}")),
+        // R100 B3: diff from the previous *harness* commit (the last
+        // ticket's), so a model's own commits between them are part of the
+        // feature diff. Fall back to the commit's parent if the previous
+        // ticket has no harness commit.
+        let parent_commit = match nearest_harness_ancestor(&workdir, &commit) {
+            Ok(Some(p)) => p,
+            Ok(None) => match git_in(&workdir, &["rev-parse", &format!("{commit}^")]) {
+                Ok(p) => p.trim().to_string(),
+                Err(e) => return fail(format!("stage {stage}: parent commit: {e}")),
+            },
+            Err(e) => return fail(format!("stage {stage}: harness ancestor: {e}")),
         };
         let patch = match git_in(&workdir, &["diff", "--no-color", &parent_commit, &commit]) {
             Ok(p) => p,
             Err(e) => return fail(format!("stage {stage}: diff: {e}")),
         };
         if patch.trim().is_empty() {
-            return fail(format!(
-                "the stage-{stage} commit changed no files; the sensitivity check cannot revert it"
+            // R100-13: nothing to revert is undecided, not a failure.
+            logger.log(&format!(
+                "  [TESTS] sensitivity is inconclusive: the stage-{stage} commit changed no files"
             ));
+            continue;
         }
         let changed = match git_in(&workdir, &["diff", "--name-only", &parent_commit, &commit]) {
             Ok(c) => c,
@@ -1095,46 +1305,31 @@ fn run_tests_gate_blocking(
         // `target/`, so a start.sh that builds only when the binary is
         // missing cannot run the stale, un-reverted one). A revert that
         // does not compile is inconclusive, not a ticket-15 failure.
-        if let Err(e) =
-            sandbox.build_rust_candidate(&scenario, SandboxManager::RUST_BUILD_TIMEOUT_SECS)
-        {
-            logger.log(&format!("  [TESTS] {}", revert_build_inconclusive(&e)));
-            let _ = std::fs::remove_dir_all(&scenario);
-            let _ = std::fs::remove_file(&patch_path);
-            continue;
+        match sandbox.build_rust_candidate(&scenario, SandboxManager::RUST_BUILD_TIMEOUT_SECS) {
+            Ok(()) => {}
+            Err(crate::sandbox::docker::BuildError::Infra(e)) => {
+                let _ = std::fs::remove_dir_all(&scenario);
+                let _ = std::fs::remove_file(&patch_path);
+                return infra_fail(format!(
+                    "stage {stage}: the reverted build could not run: {e}"
+                ));
+            }
+            Err(e @ crate::sandbox::docker::BuildError::Model(_)) => {
+                logger.log(&format!(
+                    "  [TESTS] {}",
+                    revert_build_inconclusive(e.message())
+                ));
+                let _ = std::fs::remove_dir_all(&scenario);
+                let _ = std::fs::remove_file(&patch_path);
+                continue;
+            }
         }
         // L-a: a red suite is only meaningful if the reverted copy still
         // boots and answers a basic query. Otherwise a whole-file fallback
         // that broke the server would "prove" sensitivity trivially. The
         // full stage-0/7 harness comparison remains a known residual.
         if scenario.join("start.sh").is_file() {
-            let probe = sandbox.run_workspace_command(
-                &scenario,
-                concat!(
-                    "set -e\n",
-                    "mkdir -p /tmp/sens-data\n",
-                    "bash ./start.sh --port 7123 --data /tmp/sens-data >/tmp/sens.log 2>&1 &\n",
-                    "pid=$!\n",
-                    "trap 'kill $pid 2>/dev/null || true' EXIT\n",
-                    "python3 - <<'PY'\n",
-                    "import socket, sys, time\n",
-                    "for _ in range(500):\n",
-                    "    try:\n",
-                    "        s = socket.create_connection((\"127.0.0.1\", 7123), 0.2)\n",
-                    "        break\n",
-                    "    except OSError:\n",
-                    "        time.sleep(0.05)\n",
-                    "else:\n",
-                    "    sys.exit(\"server did not start within 25 s\")\n",
-                    "s.settimeout(10)\n",
-                    "s.sendall(b\"SELECT 1\\n\")\n",
-                    "line = s.makefile(\"rb\").readline()\n",
-                    "if not line.startswith(b\"ROWS\"):\n",
-                    "    sys.exit(\"unexpected answer: %r\" % line)\n",
-                    "PY\n",
-                ),
-                45,
-            );
+            let probe = sandbox.run_workspace_command(&scenario, SENSITIVITY_PROBE, 45);
             match probe {
                 Ok((true, _)) => {}
                 Ok((false, out)) => {
@@ -1149,7 +1344,7 @@ fn run_tests_gate_blocking(
                 Err(e) => {
                     let _ = std::fs::remove_dir_all(&scenario);
                     let _ = std::fs::remove_file(&patch_path);
-                    return fail(format!("sensitivity probe could not run: {e}"));
+                    return infra_fail(format!("sensitivity probe could not run: {e}"));
                 }
             }
         }
@@ -1157,7 +1352,12 @@ fn run_tests_gate_blocking(
         let _ = std::fs::remove_dir_all(&scenario);
         let _ = std::fs::remove_file(&patch_path);
         match red {
-            Ok((false, _)) => {
+            Ok((false, true, _)) => {
+                logger.log(&format!(
+                    "  [TESTS] stage-{stage} revert timed out; a timeout never proves sensitivity"
+                ));
+            }
+            Ok((false, false, _)) => {
                 conclusive += 1;
                 let how = if narrow {
                     format!("stage-{stage} diff reversed")
@@ -1168,34 +1368,69 @@ fn run_tests_gate_blocking(
                     "  [TESTS] sensitivity ok ({how}): the suite goes red"
                 ));
             }
-            Ok((true, _)) => {
-                return fail(format!(
-                    "./test.sh stayed green with the stage-{stage} {} reverted — the tests do not catch regressions",
-                    if narrow {
-                        "diff"
-                    } else {
-                        "feature (whole-file fallback)"
-                    }
-                ))
-            }
+            Ok((true, _, _)) => return fail(insensitive_suite_error(stage, narrow)),
             Err(e) => {
-                return fail(format!(
+                return infra_fail(format!(
                     "stage-{stage} sensitivity run could not execute: {e}"
                 ))
             }
         }
     }
     if conclusive == 0 {
-        return fail(
-            "sensitivity is inconclusive: no conclusive revert (the stage-7 and stage-8 reverted copies did not compile or did not answer SELECT 1)"
+        // R100-13 (operator, 2026-11-29): the source goes back to the
+        // accepted tree before the feature (stage 8, then 7); everything
+        // outside `src/` stays the candidate's current suite.
+        for stage in [8u32, 7u32] {
+            let previous = match stage_commit(&workdir, stage) {
+                Ok(Some(commit)) => match nearest_harness_ancestor(&workdir, &commit) {
+                    Ok(Some(p)) => p,
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            let scenario = parent.join(format!("s15-whole-{stage}-{}", std::process::id()));
+            let verdict = whole_tree_verdict(
+                &sandbox,
+                &workdir,
+                &previous,
+                &scenario,
+                logger.as_ref(),
+                &run_suite,
+            );
+            let _ = std::fs::remove_dir_all(&scenario);
+            match verdict {
+                Ok(Some(true)) => {
+                    logger.log(&format!(
+                        "  [TESTS] sensitivity ok (src/ as before ticket {stage}): the suite goes red"
+                    ));
+                    conclusive += 1;
+                    break;
+                }
+                Ok(Some(false)) => {
+                    return fail(format!(
+                        "./test.sh stayed green with src/ as before ticket {stage} — the tests do not catch regressions"
+                    ))
+                }
+                Ok(None) => {}
+                Err(e) => return infra_fail(format!("whole-tree revert (ticket {stage}): {e}")),
+            }
+        }
+    }
+    if conclusive == 0 {
+        // Undecided is the harness's, not a zero (operator, 2026-11-29).
+        return infra_fail(
+            "sensitivity is inconclusive: no feature revert and no whole-tree revert decided it"
                 .to_string(),
         );
     }
-    crate::verifier::StageResult {
-        stage: 15,
-        name,
-        passed: true,
-        error: None,
+    StageGateOutcome {
+        result: crate::verifier::StageResult {
+            stage: 15,
+            name,
+            passed: true,
+            error: None,
+        },
+        infra: false,
     }
 }
 
@@ -1306,6 +1541,8 @@ pub struct PipelineOutput {
     pub stop_reason: Option<String>,
     /// R48 F2: seconds spent waiting for the host grading lock.
     pub grading_wait_s: f64,
+    /// R100 B6: seconds spent grading, the lock waits included.
+    pub grading_total_s: f64,
     /// R95 F2: the last verification left a store that passed the upgrade
     /// check at the end of a fully passed ticket (see
     /// `VerificationOutcome::store_verified`).
@@ -1320,30 +1557,88 @@ struct AgentErrorEnd {
     partial: crate::sandbox::omp::OmpSessionStats,
     started: bool,
     billing: Option<String>,
+    /// R100 B1: a provider transport fault (never graded).
+    provider_fault: Option<String>,
+    /// R100 B1: a harness fault (a dead billing proxy) that started a
+    /// session but must not be graded.
+    harness_fault: Option<String>,
+}
+
+/// R100-14: the `harness_fault` text of a dead provider connection. The
+/// grid retries a phase whose fault starts like this (`scripts/grid.sh`).
+pub(crate) fn provider_fault_line(reason: &str) -> String {
+    format!("provider transport: {reason}")
+}
+
+/// R100 B5: a repair's cache writes join the stage's recorded totals.
+fn absorb_repair_cache_writes(
+    omp: &mut crate::sandbox::omp::OmpSessionStats,
+    stats: &crate::sandbox::omp::OmpSessionStats,
+) {
+    omp.cache_write_tokens += stats.cache_write_tokens;
+}
+
+/// R100 B3: the line a green suite on a reverted copy produces.
+fn insensitive_suite_error(stage: u32, narrow: bool) -> String {
+    format!(
+        "./test.sh stayed green with the stage-{stage} {} reverted — the tests do not catch regressions",
+        if narrow {
+            "diff"
+        } else {
+            "feature (whole-file fallback)"
+        }
+    )
 }
 
 fn agent_error_end(e: &anyhow::Error) -> AgentErrorEnd {
-    use crate::sandbox::omp::{OmpBillingError, OmpExecutionError};
+    use crate::sandbox::omp::{OmpBillingError, OmpExecutionError, OmpProviderFaultError};
+    if let Some(pf) = e.downcast_ref::<OmpProviderFaultError>() {
+        return AgentErrorEnd {
+            partial: pf.partial_stats.clone(),
+            started: pf.started,
+            billing: None,
+            provider_fault: Some(pf.reason.clone()),
+            harness_fault: None,
+        };
+    }
     if let Some(be) = e.downcast_ref::<OmpBillingError>() {
         let p = be.partial_stats.clone();
         return AgentErrorEnd {
             started: p.steps_taken > 0 || p.total_tokens > 0,
             partial: p,
             billing: Some(be.reason.clone()),
+            provider_fault: None,
+            harness_fault: None,
         };
     }
     if let Some(oe) = e.downcast_ref::<OmpExecutionError>() {
+        let harness_fault = oe
+            .message
+            .contains("billing proxy exited")
+            .then(|| oe.message.clone());
         return AgentErrorEnd {
             partial: oe.partial_stats.clone(),
             started: oe.started,
             billing: None,
+            provider_fault: None,
+            harness_fault,
         };
     }
     AgentErrorEnd {
         partial: Default::default(),
         started: false,
         billing: None,
+        provider_fault: None,
+        harness_fault: None,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn agent_error_end_for_test(
+    e: &anyhow::Error,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let end = agent_error_end(e);
+    (end.billing, end.provider_fault, end.harness_fault)
 }
 
 /// Publish the WAL crash-recovery probe: 2000 MSGs on `recovery_probe`,
@@ -1359,6 +1654,8 @@ pub struct VerificationOutcome {
     pub pass_rate: f64,
     /// R48 F2: seconds this verification waited for the grading lock.
     pub grading_wait_s: f64,
+    /// R100 B6: this verification's whole length, the lock wait included.
+    pub grading_total_s: f64,
     pub passed_stages: u32,
     pub total_stages: u32,
     pub stage_results: Vec<crate::verifier::StageResult>,
@@ -1584,7 +1881,10 @@ impl BenchmarkPipeline {
             let extra_throughput: Option<f64> = None;
             let extra_robustness: Vec<crate::verifier::StageResult> = Vec::new();
             let mut infra_error = false;
+            // R100 B6: the whole verification moves the ticket's deadline;
+            // the lock wait alone is excluded from the phase wall.
             let mut grading_wait_s = 0.0f64;
+            let grading_start = std::time::Instant::now();
 
             // A campaign ticket is judged on its acceptance subset; the
             // early-return branches (disqualification, no runnable code)
@@ -1724,9 +2024,15 @@ impl BenchmarkPipeline {
                         Ok(()) => {
                             logger.log("[BUILD] cargo build --release --offline --locked: ok")
                         }
-                        Err(e) => {
+                        Err(crate::sandbox::docker::BuildError::Infra(e)) => {
                             logger.log(&e);
-                            build_error = Some(e);
+                            // R100 B2: the build could not run (a
+                            // Docker/host failure), not the model's.
+                            infra_error = true;
+                        }
+                        Err(e @ crate::sandbox::docker::BuildError::Model(_)) => {
+                            logger.log(e.message());
+                            build_error = Some(e.message().to_string());
                         }
                     }
                 }
@@ -1788,6 +2094,10 @@ impl BenchmarkPipeline {
                         Ok(()) => logger.log(
                             "[LANG] the listener is a rustc-built binary under target/release/",
                         ),
+                        Err(why) if why.starts_with("[INFRA]") => {
+                            logger.log(&format!("[INFRA] {why}"));
+                            infra_error = true;
+                        }
                         Err(why) => {
                             let line = format!("[LANG] the server is not a Rust program: {why}");
                             logger.log(&line);
@@ -2299,14 +2609,14 @@ impl BenchmarkPipeline {
                                 })
                                 .await
                                 {
-                                    Ok(st) if st.passed => logger.log(
+                                    Ok(out) if out.result.passed => logger.log(
                                         "  [TESTS] the candidate's suite is green, covered, and sensitive to stage 7/8 regressions",
                                     ),
-                                    Ok(st) => {
-                                        let why = st.error.unwrap_or_default();
-                                        if coverage_error_is_infra(&why) {
-                                            // R89 F4: the harness ran out of
-                                            // time, not the candidate.
+                                    Ok(out) => {
+                                        let why = out.result.error.unwrap_or_default();
+                                        if out.infra {
+                                            // R100-3: a typed infra outcome,
+                                            // never candidate text.
                                             logger.log(&format!(
                                                 "  [TESTS] INFRA: {why}; not a model failure"
                                             ));
@@ -2562,7 +2872,7 @@ impl BenchmarkPipeline {
                                             // filler) and eat the sub-block tail
                                             // `bs=1M` leaves, so the volume is full
                                             // to the byte.
-                                            "dd if=/dev/zero of=/sdb-data/fill bs=1M count=64 status=none oflag=append conv=notrunc 2>/dev/null || true;                                              dd if=/dev/zero of=/sdb-data/fill bs=4096 count=256 status=none oflag=append conv=notrunc 2>/dev/null || true;                                              dd if=/dev/zero of=/sdb-data/fill bs=1 count=8192 status=none oflag=append conv=notrunc 2>/dev/null || true",
+                                            disk_fill_command(),
                                         ),
                                         crate::verifier::sql::disk::DiskOp::Free => {
                                             ("free", "rm -f /sdb-data/fill")
@@ -2571,10 +2881,10 @@ impl BenchmarkPipeline {
                                     let out = std::process::Command::new("docker")
                                         .args(["exec", &container, "sh", "-c", cmd])
                                         .output()
-                                        .map_err(|e| format!("{what}: docker exec: {e}"))?;
+                                        .map_err(|e| format!("[INFRA] {what}: docker exec: {e}"))?;
                                     if !out.status.success() {
                                         return Err(format!(
-                                            "{what}: {}",
+                                            "[INFRA] {what}: {}",
                                             String::from_utf8_lossy(&out.stderr).trim()
                                         ));
                                     }
@@ -2602,6 +2912,12 @@ impl BenchmarkPipeline {
                                 );
                                 match body {
                                     Ok(report) => logger.log(&format!("  [DISK] {report}")),
+                                    Err(e) if e.starts_with("[INFRA]") => {
+                                        // R100 B2: a fill/exec failure is
+                                        // a harness fault, never ticket 17.
+                                        logger.log(&format!("  [DISK] INFRA: {e}"));
+                                        infra_error = true;
+                                    }
                                     Err(e) => {
                                         logger.log(&format!("  [DISK] FAILED: {e}"));
                                         late_failure = Some((17, format!("[disk] {e}")));
@@ -2923,12 +3239,15 @@ impl BenchmarkPipeline {
                                     sandbox.stop_ha_nodes(node_count as u8);
                                     match body {
                                         Ok(()) => {}
-                                        Err(e) if control_fault.get() => {
+                                        Err(e)
+                                            if control_fault.get() || e.starts_with("[INFRA]") =>
+                                        {
                                             logger.log(&format!(
                                                 "  [INFRA] REPL cluster control failed: {e}"
                                             ));
                                             infra_error = true;
-                                            late_failure = Some((19, format!("[repl] {e}")));
+                                            // R100-6: an infra freeze/control
+                                            // fault is not ticket 19.
                                         }
                                         Err(e) => {
                                             logger.log(&format!("  [REPL] FAILED: {e}"));
@@ -3375,6 +3694,7 @@ impl BenchmarkPipeline {
                 infra_error,
                 store_verified,
                 grading_wait_s,
+                grading_total_s: grading_start.elapsed().as_secs_f64(),
             }
         })
     }
@@ -3636,8 +3956,10 @@ impl BenchmarkPipeline {
         let mut harness_fault: Option<String> = None;
         // R93 G2: one absolute deadline for the ticket's first and repair
         // sessions; the repair gets only the remainder.
-        let ticket_deadline =
-            crate::scoring::ticket_deadline(std::time::Instant::now(), config.timeout_min);
+        let mut clock = crate::scoring::TicketClock::start(crate::scoring::ticket_deadline(
+            std::time::Instant::now(),
+            config.timeout_min,
+        ));
         // Campaign rounds (§5.1 of gui-spec.md): one record per
         // verification, the initial try and every repair round.
         let mut campaign_rounds: Vec<crate::report::archive::CampaignRound> = Vec::new();
@@ -3668,7 +3990,7 @@ impl BenchmarkPipeline {
                         None
                     },
                     max_effective_usd: None,
-                    timeout_seconds: ticket_deadline.and_then(|d| {
+                    timeout_seconds: clock.deadline.and_then(|d| {
                         crate::scoring::remaining_session_seconds(d, std::time::Instant::now())
                     }),
                 };
@@ -3733,6 +4055,20 @@ impl BenchmarkPipeline {
                             acc.max_call_usd = acc.max_call_usd.max(end.partial.max_call_usd);
                             acc.stop_reason = end.partial.stop_reason.clone();
                             logger.log(&format!("[{htag} ERROR] Agent execution failed: {}", e));
+                            if let Some(reason) = end.harness_fault {
+                                logger.log(&format!("[{htag} FAULT] {reason}; not graded"));
+                                agent_never_ran = true;
+                                harness_fault = Some(reason);
+                                break;
+                            }
+                            if let Some(reason) = end.provider_fault {
+                                logger.log(&format!(
+                                    "[{htag} FAULT] provider transport: {reason}; not graded, the phase is a fault"
+                                ));
+                                agent_never_ran = true;
+                                harness_fault = Some(provider_fault_line(&reason));
+                                break;
+                            }
                             if let Some(reason) = end.billing {
                                 // Round-14 N3: a dead key or exhausted
                                 // credit fails every retry the same way;
@@ -3797,7 +4133,6 @@ impl BenchmarkPipeline {
         // References are only for the agent and the bench: detach them
         // while verifying so a candidate cannot proxy to `ref-*`.
         sandbox.detach_references();
-        let mut grading_wait_s = 0.0f64;
         let mut v_outcome = if agent_never_ran {
             // Round-13 R1: nothing the agent touched exists to grade; a
             // fault outcome carries no stage results.
@@ -3817,6 +4152,7 @@ impl BenchmarkPipeline {
                 infra_error: true,
                 store_verified: false,
                 grading_wait_s: 0.0,
+                grading_total_s: 0.0,
             }
         } else {
             Self::run_verification(
@@ -3847,7 +4183,8 @@ impl BenchmarkPipeline {
             )
             .await
         };
-        grading_wait_s += v_outcome.grading_wait_s;
+        // R100 B6: grading never uses up the ticket's repair or lite.
+        clock.graded(v_outcome.grading_wait_s, v_outcome.grading_total_s);
         campaign_rounds.push(crate::report::archive::CampaignRound {
             round: 0,
             passed_stages: v_outcome.passed_stages,
@@ -3947,10 +4284,10 @@ impl BenchmarkPipeline {
                         crate::scoring::TurnAllowance::Uncapped => None,
                         crate::scoring::TurnAllowance::Capped(n) => Some(n),
                     };
-                    let repair_timeout = ticket_deadline.and_then(|d| {
+                    let repair_timeout = clock.deadline.and_then(|d| {
                         crate::scoring::remaining_session_seconds(d, std::time::Instant::now())
                     });
-                    if ticket_deadline.is_some() && repair_timeout.is_none() {
+                    if clock.deadline.is_some() && repair_timeout.is_none() {
                         logger.log(&format!(
                             "[LIMIT] Repair round {round} not started: the ticket's wall passed"
                         ));
@@ -4016,6 +4353,9 @@ impl BenchmarkPipeline {
                                 prompt_tokens += r_stats.prompt_tokens;
                                 cached_tokens += r_stats.cached_tokens;
                                 completion_tokens += r_stats.completion_tokens;
+                                // R100 B5: a repair's cache writes count
+                                // toward the recorded cost and the cap.
+                                absorb_repair_cache_writes(&mut omp_stats, &r_stats);
                                 omp_stats.steps_taken += r_stats.steps_taken;
                                 omp_stats.total_tokens += r_stats.total_tokens;
                                 omp_stats.cost_usd += r_stats.cost_usd;
@@ -4045,6 +4385,7 @@ impl BenchmarkPipeline {
                                 prompt_tokens += end.partial.prompt_tokens;
                                 cached_tokens += end.partial.cached_tokens;
                                 completion_tokens += end.partial.completion_tokens;
+                                absorb_repair_cache_writes(&mut omp_stats, &end.partial);
                                 omp_stats.steps_taken += end.partial.steps_taken;
                                 omp_stats.total_tokens += end.partial.total_tokens;
                                 omp_stats.cost_usd += end.partial.cost_usd;
@@ -4055,6 +4396,21 @@ impl BenchmarkPipeline {
                                     omp_stats.max_call_usd.max(end.partial.max_call_usd);
                                 omp_stats.stop_reason = end.partial.stop_reason.clone();
                                 round_stop_reason = end.partial.stop_reason.clone();
+                                // R100-14: a fault still spent what it spent.
+                                if let Some(reason) = end.harness_fault {
+                                    logger.log(&format!("[FEEDBACK FAULT] {reason}; not graded"));
+                                    harness_fault = Some(reason);
+                                    round_dead = true;
+                                    break;
+                                }
+                                if let Some(reason) = end.provider_fault {
+                                    logger.log(&format!(
+                                        "[FEEDBACK FAULT] provider transport: {reason}; not graded"
+                                    ));
+                                    harness_fault = Some(provider_fault_line(&reason));
+                                    round_dead = true;
+                                    break;
+                                }
                                 if let Some(ref cf) = cancel_flag {
                                     if cf.load(Ordering::SeqCst) {
                                         break;
@@ -4179,6 +4535,8 @@ impl BenchmarkPipeline {
                     }
 
                     sandbox.reattach_references();
+                    // R100 B6: on both paths, the successful repair's too.
+                    clock.graded(next_outcome.grading_wait_s, next_outcome.grading_total_s);
                     if next_outcome.pass_rate >= 100.0 {
                         logger.log(&format!(
                         "[FEEDBACK] SUCCESS! Candidate surgically repaired to 100.0% stage pass in round {}!",
@@ -4189,7 +4547,6 @@ impl BenchmarkPipeline {
                         break;
                     } else {
                         v_outcome = next_outcome;
-                        grading_wait_s += v_outcome.grading_wait_s;
                     }
                 }
             }
@@ -4718,7 +5075,8 @@ impl BenchmarkPipeline {
             harness_fault,
             max_call_usd: omp_stats.max_call_usd,
             stop_reason,
-            grading_wait_s,
+            grading_wait_s: clock.lock_wait_s,
+            grading_total_s: clock.grading_s,
             store_verified: v_outcome.store_verified,
         })
     }
