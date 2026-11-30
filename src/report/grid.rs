@@ -4369,6 +4369,22 @@ mod tests {
         career(&runs, "ok1", "ok", [10.0; 4], [0.01; 4]);
         career(&runs, "ok2", "ok", [10.0; 4], [0.01; 4]);
         career(&runs, "ok3", "ok", [10.0; 4], [0.01; 4]);
+        // A model whose only career is still running has no finished
+        // career, and is still named incomplete.
+        write_phase(
+            &runs,
+            "none",
+            "none",
+            1,
+            None,
+            &["campaign_none_p1".into()],
+            &[0, 1, 2, 3, 4, 5, 6],
+            1.0,
+            0.01,
+            "running",
+            1.0,
+            0.01,
+        );
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let meta: Value = serde_json::from_str(&read(&out.join("grid.json"))).unwrap();
         let ranked: Vec<&str> = meta["ranked_models"]
@@ -4387,6 +4403,8 @@ mod tests {
             .filter_map(|v| v.as_str())
             .collect();
         assert!(incomplete.contains(&"m"), "{meta}");
+        assert_eq!(meta["model_careers"]["none"], 0, "{meta}");
+        assert!(incomplete.contains(&"none"), "{meta}");
         let html = read(&out.join("index.html"));
         let row = model_row_html(&html, "m");
         assert!(
