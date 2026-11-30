@@ -1840,6 +1840,10 @@ impl BenchmarkPipeline {
         reference_fixture: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = VerificationOutcome> + Send + 'a>> {
         Box::pin(async move {
+            // R102 D5: grading is not the agent's turn. The health parser
+            // closes an open turn at this marker, so a long verification
+            // never shows up as a slow model turn.
+            logger.log("[GRADING] start");
             logger
                 .log("[VERIFY] Checking anti-cheat compliance (no prebuilt frameworks/daemons)...");
             let mut disqualified = false;
@@ -3683,6 +3687,7 @@ impl BenchmarkPipeline {
                 String::new()
             };
 
+            logger.log("[GRADING] end");
             VerificationOutcome {
                 pass_rate,
                 passed_stages,

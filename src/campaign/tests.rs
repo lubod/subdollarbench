@@ -4875,6 +4875,46 @@ fn r87_f2_no_backwards_day() {
     );
 }
 
+/// R102 D5: grading is not a turn; a 40-minute stall is. The 60-minute
+/// verification between the agent's last turn and the repair session is
+/// closed at the [GRADING] start marker.
+#[test]
+fn r102_d5_turn_secs_excludes_grading() {
+    let log = "\
+[09:00:00] [BENCH-POLICY] active maxTurns=100
+[09:00:00] [LIVE] Agent initialized
+[09:00:00] [LIVE] Turn 1 started
+[09:40:00] [RESPONSE] the fix is in
+[09:40:00] [GRADING] start
+[10:40:00] [GRADING] end
+[10:41:00] [LIVE] Agent initialized
+[10:41:00] [LIVE] Turn 1 started
+[10:42:00] [RESPONSE] the verdict
+[10:42:00] [TELEMETRY] turn=1 max_turns=100 spent=0.000000 tokens=1
+";
+    let h = health_from_live_log(log);
+    assert_eq!(h.turns, 2, "{h:?}");
+    assert!(
+        (h.turn_secs_max - 2400.0).abs() < 1e-9,
+        "a 40-minute stall is a turn, the 60-minute grading is not: {h:?}"
+    );
+}
+
+/// R102 D5: a JSON transport error event is a tool error even when its
+/// message has no "transport:" text, and one line counts once.
+#[test]
+fn r102_d5_transport_errors_counted() {
+    let log = "\
+[09:00:00] [LOG] {\"type\":\"error\",\"error\":{\"type\":\"provider.transport\",\"message\":\"getaddrinfo ETIMEOUT egress-proxy\"}}
+[09:00:01] [LOG] {\"type\":\"error\",\"error\":{\"type\":\"provider.internal\",\"message\":\"upstream 502\"}}
+[09:00:02] [LOG] {\"type\":\"error\",\"error\":{\"type\":\"unknown\",\"message\":\"Transport: The socket connection was closed unexpectedly\"}}
+[09:00:03] [LOG] {\"type\":\"error\",\"error\":{\"type\":\"provider.internal\",\"message\":\"Transport: upstream reset\"}}
+[09:00:04] [RESPONSE] provider.transport is the JSON class; this prose is not an error
+";
+    let h = health_from_live_log(log);
+    assert_eq!(h.tool_errors, 4, "{h:?}");
+}
+
 /// R79-2: the local stub's captured opencode lines. The stub answered
 /// 429-then-200, 429-always, 402 and a broken stream; the counters read
 /// what opencode actually printed.

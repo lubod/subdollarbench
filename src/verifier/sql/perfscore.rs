@@ -1003,8 +1003,12 @@ fn w4_side(
         let timeout = cfg.timeout;
         handles.push(std::thread::spawn(
             move || -> Result<(u64, bool, f64, Vec<f64>), String> {
-                let mut c = connect(&addr, timeout)?;
+                // R102 D5: every client meets the barrier even when it
+                // cannot connect; `?` here would leave the main thread
+                // waiting forever with the grading lock held.
+                let c = connect(&addr, timeout);
                 barrier.wait();
+                let mut c = c?;
                 let start = Instant::now();
                 let deadline = start + run_for;
                 let mut inserted = 0u64;
@@ -1264,8 +1268,11 @@ fn w5_side(addr: &str, table: &str, start_id: u64, cfg: &PerfConfig) -> Result<M
         let rows = cfg.rows_w5.max(1);
         handles.push(std::thread::spawn(
             move || -> Result<(u64, u64, bool, f64, Vec<f64>), String> {
-                let mut c = connect(&addr, timeout)?;
+                // R102 D5: meet the barrier before returning a connect
+                // error (see w4_side).
+                let c = connect(&addr, timeout);
                 barrier.wait();
+                let mut c = c?;
                 let start = Instant::now();
                 let deadline = start + run_for;
                 let mut n = 0u64;
