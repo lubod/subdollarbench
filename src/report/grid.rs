@@ -1383,7 +1383,7 @@ fn summary_cards(
     };
     let ppd_card = match best_ppd {
         Some((g, value)) => format!(
-            "<div class=\"card\" data-card=\"best-ppd\"><div class=\"k\">Best median points per dollar</div><div class=\"v\">{}<b title=\"{}\">{}</b></div><div class=\"s\">{value:.1} pts/$</div></div>",
+            "<div class=\"card\" data-card=\"best-ppd\"><div class=\"k\">Best points per dollar (median career)</div><div class=\"v\">{}<b title=\"{}\">{}</b></div><div class=\"s\">{value:.1} pts/$</div></div>",
             swatch(&g.model, colours),
             esc(&g.model),
             model_name_html(&g.model)
@@ -3911,11 +3911,20 @@ mod tests {
     #[test]
     fn r44_r1_recorded_fingerprint_is_not_the_binary() {
         let (base, runs, out) = fixture("r44fp");
-        career_with_stamp(&runs, "f1", "m1", [1.0; 4], [0.01; 4], "fp-a");
-        career_with_stamp(&runs, "f2", "m2", [2.0; 4], [0.01; 4], "fp-b");
-        // R75 F5: the publish gate needs 3 models with finished careers;
-        // this career keeps the fingerprint set at fp-a and fp-b.
-        career_with_stamp(&runs, "f3", "m3", [3.0; 4], [0.01; 4], "fp-a");
+        // R101 C2: three finished careers per model (the publish gate).
+        for (prefix, model, points, stamp) in [
+            ("f1", "m1", 1.0, "fp-a"),
+            ("f1b", "m1", 1.0, "fp-a"),
+            ("f1c", "m1", 1.0, "fp-a"),
+            ("f2", "m2", 2.0, "fp-b"),
+            ("f2b", "m2", 2.0, "fp-b"),
+            ("f2c", "m2", 2.0, "fp-b"),
+            ("f3", "m3", 3.0, "fp-a"),
+            ("f3b", "m3", 3.0, "fp-a"),
+            ("f3c", "m3", 3.0, "fp-a"),
+        ] {
+            career_with_stamp(&runs, prefix, model, [points; 4], [0.01; 4], stamp);
+        }
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let meta: Value = serde_json::from_str(&read(&out.join("grid.json"))).unwrap();
         let fps: Vec<String> = meta["ranked_fingerprints"]
@@ -3931,8 +3940,8 @@ mod tests {
         // R66 F2: two fingerprints under one rules version are listed with
         // their counts, not warned about.
         assert!(html.contains("Graded under"), "{html}");
-        assert!(html.contains("<code>fp-a</code> (2 careers)"), "{html}");
-        assert!(html.contains("<code>fp-b</code> (1 career)"), "{html}");
+        assert!(html.contains("<code>fp-a</code> (6 careers)"), "{html}");
+        assert!(html.contains("<code>fp-b</code> (3 careers)"), "{html}");
         assert!(
             html.contains("Fingerprints differ when the harness or the price list changed"),
             "{html}"
@@ -7191,12 +7200,12 @@ mod tests {
         let ppd = &html[pos(&html, "data-card=\"best-ppd\"")..];
         let ppd = &ppd[..ppd.find("</div></div>").unwrap()];
         assert!(
-            ppd.contains("Best median points per dollar"),
+            ppd.contains("Best points per dollar (median career)"),
             "the card names the metric: {ppd}"
         );
         assert!(
-            ppd.contains("title=\"vendor/c\"") && ppd.contains("760.0 pts/$"),
-            "C's median pts/$ is 760.0, not its median-points career's 400 or D's deduped 825: {ppd}"
+            ppd.contains("title=\"vendor/d\"") && ppd.contains("750.0 pts/$"),
+            "D's median career is 750.0 pts/$ under the one formula: {ppd}"
         );
         let _ = fs::remove_dir_all(&base);
     }
