@@ -605,7 +605,7 @@ canary_dir() {
 }
 
 canary_gate() {
-    local full record
+    local full record harness health
     full="$(cd "$ROOT" && scripts/flake-bar.sh --key)" || return 1
     record="$(canary_dir)/canary-$full.txt"
     if [[ ! -f "$record" ]]; then
@@ -618,6 +618,37 @@ canary_gate() {
     fi
     if ! grep -q "^key: *$full\$" "$record"; then
         log "preflight: the canary record does not name key $full ($record); rerun scripts/free-canary.sh"
+        return 1
+    fi
+    # R102 D4: the canary must have run the harness this grid starts, and
+    # its health must be clean; the .53 canary "passed" with 89 empty
+    # responses in 653 turns.
+    harness="$(awk '$1 == "harness:" { print $2; exit }' "$record")"
+    if [[ "$harness" != "$HARNESS" ]]; then
+        log "preflight: the canary for $full ran '$harness', not '$HARNESS'; rerun scripts/free-canary.sh"
+        return 1
+    fi
+    health="$(python3 - "$record" <<'PY'
+import re, sys
+try:
+    text = open(sys.argv[1]).read()
+except OSError:
+    print("no record")
+    raise SystemExit(0)
+m = re.search(r"^health:\s*turns=(\d+)\s+errors=(\d+)\s+empty=(\d+)\s*$",
+              text, re.M)
+if not m:
+    print("no health numbers")
+    raise SystemExit(0)
+turns, errors, empty = (int(x) for x in m.groups())
+if turns >= 20 and errors >= 5 and 100.0 * errors / turns > 2:
+    print("%d tool errors in %d turns" % (errors, turns))
+elif turns >= 20 and empty >= 5 and 100.0 * empty / turns > 5:
+    print("%d empty responses in %d turns" % (empty, turns))
+PY
+)"
+    if [[ -n "$health" ]]; then
+        log "preflight: the canary for $full is unhealthy ($health); rerun scripts/free-canary.sh"
         return 1
     fi
     return 0
@@ -2408,7 +2439,7 @@ r96_z4_paid_grid_needs_a_canary() {
         echo "canary: the refusal does not say why: $(cat "$R90_DIR/out")"; return 1; }
     [[ $(($(wc -l < "$LEDGER") - 1)) -eq 0 ]] || {
         echo "canary: a phase ran without a canary"; return 1; }
-    printf 'key: %s\nmodel: openrouter/foo/bar:free\nRESULT: PASS\n' "$full" \
+    printf 'key: %s\nmodel: openrouter/foo/bar:free\nharness: opencode\nhealth: turns=100 errors=0 empty=0\nRESULT: PASS\n' "$full" \
         > "$SDB_CANARY_DIR/canary-$full.txt"
     run_grid
     [[ $(($(wc -l < "$LEDGER") - 1)) -eq 1 ]] || {
@@ -2771,6 +2802,78 @@ r102_d3d_local_egress_is_infra() {
     r90_case_done r102_d3d_local_egress_is_infra
 }
 
+
+
+# R102 D4: the canary must have run the grid's own harness.
+r102_d4_canary_requires_the_grid_harness() {
+    r90_case_setup r102_d4_canary_requires_the_grid_harness
+    printf 'c1\n' > "$CAREERS_FILE"
+    MAX_PHASE=1
+    CAP=0
+    load_careers "$CAREERS_FILE"
+    local full rc=0
+    full="$(cd "$ROOT" && scripts/flake-bar.sh --key)"
+    export SDB_CANARY_DIR="$R90_DIR/gates" SDB_GRID_CANARY_TEST=1
+    mkdir -p "$SDB_CANARY_DIR"
+    printf 'key: %s\nmodel: free\nharness: omp\nhealth: turns=100 errors=0 empty=0\nRESULT: PASS\n' \
+        "$full" > "$SDB_CANARY_DIR/canary-$full.txt"
+    run_grid >"$R90_DIR/out" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 ]] || {
+        echo "canary harness: an omp canary started an opencode grid"; return 1; }
+    grep -q "ran 'omp', not 'opencode'" "$R90_DIR/out" || {
+        echo "canary harness: the refusal does not name the harness: $(cat "$R90_DIR/out")"
+        return 1; }
+    [[ $(($(wc -l < "$LEDGER") - 1)) -eq 0 ]] || {
+        echo "canary harness: a phase ran on the wrong harness"; return 1; }
+    printf 'key: %s\nmodel: free\nharness: opencode\nhealth: turns=100 errors=0 empty=0\nRESULT: PASS\n' \
+        "$full" > "$SDB_CANARY_DIR/canary-$full.txt"
+    run_grid
+    [[ $(($(wc -l < "$LEDGER") - 1)) -eq 1 ]] || {
+        echo "canary harness: the matching canary did not run"; return 1; }
+    r90_case_done r102_d4_canary_requires_the_grid_harness
+}
+
+# R102 D4: an unhealthy canary, or one with no health numbers, is refused.
+r102_d4_canary_requires_health() {
+    r90_case_setup r102_d4_canary_requires_health
+    printf 'c1\n' > "$CAREERS_FILE"
+    MAX_PHASE=1
+    CAP=0
+    load_careers "$CAREERS_FILE"
+    local full rc=0
+    full="$(cd "$ROOT" && scripts/flake-bar.sh --key)"
+    export SDB_CANARY_DIR="$R90_DIR/gates" SDB_GRID_CANARY_TEST=1
+    mkdir -p "$SDB_CANARY_DIR"
+    record="$SDB_CANARY_DIR/canary-$full.txt"
+    # The .53 canary: 89 empty responses in 653 turns (13.6%).
+    printf 'key: %s\nmodel: free\nharness: opencode\nhealth: turns=653 errors=0 empty=89\nRESULT: PASS\n' \
+        "$full" > "$record"
+    run_grid >"$R90_DIR/out" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 ]] || {
+        echo "canary health: an unhealthy canary started the grid"; return 1; }
+    grep -q '89 empty responses in 653 turns' "$R90_DIR/out" || {
+        echo "canary health: the refusal does not name the empty responses: $(cat "$R90_DIR/out")"
+        return 1; }
+    [[ $(($(wc -l < "$LEDGER") - 1)) -eq 0 ]] || {
+        echo "canary health: a phase ran on the unhealthy canary"; return 1; }
+    # A record without health numbers proves nothing.
+    printf 'key: %s\nmodel: free\nharness: opencode\nRESULT: PASS\n' \
+        "$full" > "$record"
+    rc=0
+    run_grid >"$R90_DIR/out" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 ]] || {
+        echo "canary health: a canary with no health numbers started the grid"
+        return 1; }
+    grep -q 'no health numbers' "$R90_DIR/out" || {
+        echo "canary health: the missing-health refusal is unclear: $(cat "$R90_DIR/out")"
+        return 1; }
+    printf 'key: %s\nmodel: free\nharness: opencode\nhealth: turns=653 errors=0 empty=10\nRESULT: PASS\n' \
+        "$full" > "$record"
+    run_grid
+    [[ $(($(wc -l < "$LEDGER") - 1)) -eq 1 ]] || {
+        echo "canary health: the healthy canary did not run"; return 1; }
+    r90_case_done r102_d4_canary_requires_health
+}
 
 self_test() {
     local dir fake trace scenario runs out got paid_rows paid_rc first_chain chain p
