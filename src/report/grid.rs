@@ -162,18 +162,12 @@ fn read_json(path: &Path) -> Option<Value> {
         .and_then(|t| serde_json::from_str(&t).ok())
 }
 
-fn drop_lineage(dropped: &mut HashSet<String>, name: &str, rollup: &Value) {
+/// R101 C1: a hidden/poisoned cell is dropped with its descendants, never
+/// its parent. The parent survives as a leaf (an unfinished career) and a
+/// retry chained from it stays one career. Descendants are caught by the
+/// `related` check in `careers` (their chain contains the dropped cell).
+fn drop_lineage(dropped: &mut HashSet<String>, name: &str, _rollup: &Value) {
     dropped.insert(name.to_string());
-    if let Some(cells) = rollup["career"]["cells"].as_array() {
-        for c in cells {
-            if let Some(c) = c.as_str() {
-                dropped.insert(c.to_string());
-            }
-        }
-    }
-    if let Some(chain) = rollup["chain_from"].as_str() {
-        dropped.insert(chain.to_string());
-    }
 }
 
 /// R47 F4: drop a superseded successor and every later phase chained from
@@ -689,7 +683,20 @@ pub fn careers(runs_dir: &str) -> Vec<CareerCell> {
         // A career that contains a hidden, poisoned or harness-fault phase
         // is not a measurement. Merely dropping the bad cell would publish
         // a later phase with cumulative totals that still include it.
-        let mut related: Vec<String> = leaf.career_cells.clone();
+        // R101 C1: a hidden *successor* in the cumulative list does not
+        // disqualify its parent; only the leaf and its ancestors do.
+        let leaf_phase = leaf.phase.unwrap_or(0);
+        let mut related: Vec<String> = leaf
+            .career_cells
+            .iter()
+            .filter(|id| {
+                by_name
+                    .get(*id)
+                    .and_then(|c| c.phase)
+                    .is_some_and(|p| p > 0 && p <= leaf_phase)
+            })
+            .cloned()
+            .collect();
         related.push(leaf.name.clone());
         let mut cur = leaf;
         loop {
@@ -4042,6 +4049,65 @@ mod tests {
             !html.contains("campaign_drop_p"),
             "dropped phase id leaked: {html}"
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101 C1: a hidden phase 4 and an ok retry chained from phase 3 are
+    /// one complete career; the hidden cell's parent is not dropped.
+    #[test]
+    fn r101_c1_retry_keeps_career() {
+        let (base, runs, _out) = fixture("r101c1retry");
+        career(&runs, "c1", "m", [10.0, 12.0, 17.0, 26.0], [0.01; 4]);
+        fs::write(
+            runs.join("campaign_c1_p4").join(".portal_hidden"),
+            "fault\n",
+        )
+        .unwrap();
+        let cells = vec![
+            "campaign_c1_p1".to_string(),
+            "campaign_c1_p2".to_string(),
+            "campaign_c1_p3".to_string(),
+            "campaign_c1r_p4".to_string(),
+        ];
+        write_phase(
+            &runs,
+            "c1r",
+            "m",
+            4,
+            Some("campaign_c1_p3"),
+            &cells,
+            &[16, 17, 18, 19, 20],
+            26.0,
+            0.01,
+            "done",
+            65.0,
+            0.04,
+        );
+        let cs = careers(runs.to_str().unwrap());
+        assert_eq!(cs.len(), 1, "the retry career is missing: {cs:?}");
+        assert!(cs[0].finished, "the retry is not a complete career: {cs:?}");
+        assert_eq!(cs[0].phase, Some(4));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101 C1: a hidden leaf leaves its parent as an unfinished career,
+    /// not a missing model.
+    #[test]
+    fn r101_c1_hidden_leaf_unfinished() {
+        let (base, runs, _out) = fixture("r101c1leaf");
+        career(&runs, "c2", "m", [10.0, 12.0, 17.0, 26.0], [0.01; 4]);
+        fs::write(
+            runs.join("campaign_c2_p4").join(".portal_hidden"),
+            "fault\n",
+        )
+        .unwrap();
+        let cs = careers(runs.to_str().unwrap());
+        assert_eq!(cs.len(), 1, "the parent career vanished: {cs:?}");
+        assert!(
+            !cs[0].finished,
+            "a hidden leaf's parent is finished: {cs:?}"
+        );
+        assert_eq!(cs[0].phase, Some(3));
         let _ = fs::remove_dir_all(&base);
     }
 
