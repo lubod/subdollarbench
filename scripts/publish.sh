@@ -134,6 +134,15 @@ if not isinstance(models, list) or not models:
     print("[publish] refusal: no model with all its careers finished under %s" % current,
           file=sys.stderr)
     raise SystemExit(1)
+# R101 C2: a ranked model needs its configured three finished careers.
+model_careers = v.get("model_careers")
+if isinstance(model_careers, dict):
+    short = [m for m in models
+             if m in model_careers and int(model_careers.get(m, 0) or 0) < 3]
+    if short:
+        print("[publish] refusal: %d ranked model(s) with fewer than 3 finished careers: %r"
+              % (len(short), short), file=sys.stderr)
+        raise SystemExit(1)
 if not isinstance(earlier, list):
     print("[publish] refusal: earlier_models is not a list: %r" % (earlier,),
           file=sys.stderr)
@@ -238,12 +247,28 @@ if [[ "$self_test" -eq 1 ]]; then
     mkdir -p "$good" "$target"
     printf '<html>board</html>\n' > "$good/index.html"
     printf '<html>results</html>\n' > "$good/results.html"
-    printf '{"careers":3,"ranked":3,"current_rules":"2026-10-19.42","ranked_rules":["2026-10-19.42"],"ranked_models":["m-one","m-two","m-three"],"fingerprint":"fp-binary","ranked_fingerprints":["fp-one"],"fingerprint_careers":{"fp-one":3}}\n' > "$good/grid.json"
+    printf '{"careers":3,"ranked":3,"current_rules":"2026-10-19.42","ranked_rules":["2026-10-19.42"],"ranked_models":["m-one","m-two","m-three"],"fingerprint":"fp-binary","ranked_fingerprints":["fp-one"],"fingerprint_careers":{"fp-one":3},"model_careers":{"m-one":3,"m-two":3,"m-three":3}}\n' > "$good/grid.json"
     bar="$root/flake.txt"
     printf 'RESULT: PASS\n' > "$bar"
 
     validate_export "$good" "$bar" || { echo '[self-test] good export rejected' >&2; exit 1; }
     echo '[self-test] good export accepted'
+
+    # R101 C2: a ranked model with 2 finished careers is refused by name.
+    short="$root/short-careers"
+    cp -a "$good" "$short"
+    python3 - "$short/grid.json" <<'PY'
+import json,sys
+p=sys.argv[1]; v=json.load(open(p))
+v["model_careers"]["m-one"]=2
+json.dump(v,open(p,"w"))
+PY
+    rc=0
+    out="$(validate_export "$short" "$bar" 2>&1)" || rc=$?
+    [[ "$rc" -ne 0 ]] || { echo '[self-test] a 2-career model was accepted' >&2; exit 1; }
+    grep -q 'fewer than 3 finished careers' <<<"$out" || {
+        echo "[self-test] the short-career refusal did not say why: $out" >&2; exit 1; }
+    echo '[self-test] a 2-career model is refused'
 
     # R71 F1: a 151 KB page is refused, naming the page and its size.
     big="$root/big"
@@ -487,7 +512,8 @@ EOF
     mkdir -p "$fixture/src/cost" "$fixture/src/verifier" \
         "$fixture/src/sandbox" "$fixture/scripts"
     cp scripts/publish.sh scripts/flake-bar.sh scripts/graded-paths.txt \
-        scripts/graded-filter.sh scripts/bar-proofs.sh scripts/long-test-lock.sh \
+        scripts/graded-filter.sh scripts/bar-proofs.sh scripts/bar-targets.sh \
+        scripts/proof-map.sh scripts/bar-scheduler.sh scripts/long-test-lock.sh \
         scripts/run-audit.sh "$fixture/scripts/"
     git -C "$fixture" init -q
     git -C "$fixture" config user.email publish@example.com

@@ -18,6 +18,8 @@ use crate::report::portal::{is_hidden, is_poisoned, publishable, PortalSummary};
 /// The published career cap: four phases at $0.99.
 pub const CAREER_CAP_USD: f64 = 4.0 * 0.99;
 pub const CAREER_MAX_POINTS: f64 = 76.0;
+/// R101 C2: a model is ranked after its configured three careers finish.
+pub const CAREERS_PER_MODEL: usize = 3;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TokenTotals {
@@ -3173,24 +3175,34 @@ pub fn export(runs_dir: &str, out: &str) -> Result<PortalSummary> {
     }
     // R75 F5: the models with every current-rules career finished. The
     // publish gate refuses an export with fewer than 3 of them.
-    let mut model_done: HashMap<&str, bool> = HashMap::new();
+    let mut model_finished: HashMap<&str, usize> = HashMap::new();
     for c in &cells {
-        if c.key.current_rules && !c.rehearsal && !c.smoke {
-            let done = model_done.entry(c.model.as_str()).or_insert(true);
-            *done = *done && c.finished;
+        if c.key.current_rules && !c.rehearsal && !c.smoke && c.finished {
+            *model_finished.entry(c.model.as_str()).or_default() += 1;
         }
     }
-    let mut ranked_models: Vec<&str> = model_done
-        .into_iter()
-        .filter(|(_, done)| *done)
-        .map(|(model, _)| model)
+    let mut ranked_models: Vec<&str> = model_finished
+        .iter()
+        .filter(|(_, n)| **n >= CAREERS_PER_MODEL)
+        .map(|(model, _)| *model)
         .collect();
     ranked_models.sort();
+    let mut model_careers: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+    for (model, n) in &model_finished {
+        model_careers.insert((*model).to_string(), serde_json::json!(n));
+    }
+    let incomplete_models: Vec<&str> = model_finished
+        .iter()
+        .filter(|(_, n)| **n < CAREERS_PER_MODEL)
+        .map(|(model, _)| *model)
+        .collect();
     let meta = serde_json::json!({
         "rules_version": ranked.iter().map(|c| c.rules.as_str()).find(|r| !r.is_empty()).unwrap_or(crate::report::rules::RULES_VERSION),
         "current_rules": crate::report::rules::RULES_VERSION,
         "ranked_rules": ranked_rules,
         "ranked_models": ranked_models,
+        "model_careers": model_careers,
+        "incomplete_models": incomplete_models,
         "earlier_models": earlier.iter().map(|g| g.model.clone()).collect::<Vec<_>>(),
         "fingerprint": fingerprint,
         "ranked_fingerprints": ranked_fingerprints,
@@ -4087,6 +4099,43 @@ mod tests {
         assert_eq!(cs.len(), 1, "the retry career is missing: {cs:?}");
         assert!(cs[0].finished, "the retry is not a complete career: {cs:?}");
         assert_eq!(cs[0].phase, Some(4));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101 C2: a model with 2 of its 3 careers finished is not ranked and
+    /// is named incomplete; three finished careers rank.
+    #[test]
+    fn r101_c2_three_careers() {
+        let (base, runs, out) = fixture("r101c2");
+        career(&runs, "m1", "m", [10.0; 4], [0.01; 4]);
+        career(&runs, "m2", "m", [10.0; 4], [0.01; 4]);
+        career(&runs, "m3", "m", [10.0; 4], [0.01; 4]);
+        fs::write(
+            runs.join("campaign_m3_p4").join(".portal_hidden"),
+            "fault\n",
+        )
+        .unwrap();
+        career(&runs, "ok1", "ok", [10.0; 4], [0.01; 4]);
+        career(&runs, "ok2", "ok", [10.0; 4], [0.01; 4]);
+        career(&runs, "ok3", "ok", [10.0; 4], [0.01; 4]);
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let meta: Value = serde_json::from_str(&read(&out.join("grid.json"))).unwrap();
+        let ranked: Vec<&str> = meta["ranked_models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(ranked.contains(&"ok"), "{meta}");
+        assert!(!ranked.contains(&"m"), "a 2-career model is ranked: {meta}");
+        assert_eq!(meta["model_careers"]["m"], 2, "{meta}");
+        let incomplete: Vec<&str> = meta["incomplete_models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(incomplete.contains(&"m"), "{meta}");
         let _ = fs::remove_dir_all(&base);
     }
 
