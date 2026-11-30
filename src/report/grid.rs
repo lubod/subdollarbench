@@ -700,7 +700,7 @@ pub fn careers(runs_dir: &str) -> Vec<CareerCell> {
                 let key = |c: &RawCell| {
                     c.rollup["started_at"]
                         .as_str()
-                        .or_else(|| c.updated.as_deref())
+                        .or(c.updated.as_deref())
                         .unwrap_or("")
                         .to_string()
                 };
@@ -1407,21 +1407,24 @@ fn secondary_line(c: &CareerCell) -> String {
 fn summary_cards(
     cells: &[CareerCell],
     groups: &[&ModelGroup],
+    ranked_groups: &[&ModelGroup],
     ranked: &[&CareerCell],
     colours: &HashMap<String, &'static str>,
 ) -> String {
     // R70 F3 (R69-5): the top model is the board's #1, not a fresh
     // max_by on points; the best points per dollar is each model's
     // median pts/$ across its careers.
-    let top = groups.first();
+    let top = ranked_groups.first();
     // R101 C3: the card and the row use one formula: the median career's
     // points per dollar (not the median of the careers' ratios).
-    let best_ppd = groups
+    let best_ppd = ranked_groups
         .iter()
         .filter_map(|g| cells[g.median].points_per_dollar().map(|v| (*g, v)))
         .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
-    let cheapest = ranked
+    // R101-1: an incomplete model's career is not a summary winner.
+    let cheapest = ranked_groups
         .iter()
+        .flat_map(|g| g.careers.iter().map(|i| &cells[*i]))
         .min_by(|a, b| a.cost.partial_cmp(&b.cost).unwrap_or(Ordering::Equal));
     let spend: f64 = ranked.iter().map(|c| c.cost).sum();
     let top_card = match top {
@@ -1815,24 +1818,13 @@ fn model_row(
 
 fn render_board(cells: &[CareerCell]) -> String {
     let groups = model_groups(cells);
-    let complete_models: HashSet<&str> = groups
-        .iter()
-        .filter(|g| g.current && g.complete)
-        .map(|g| g.model.as_str())
-        .collect();
     let colours = model_colours(cells);
     // R64 F1: the header counts only careers that rank: finished, current
     // rules, never a $0 rehearsal or a smoke cell. An older rule set is
     // incomparable and counts nowhere.
     let ranked: Vec<&CareerCell> = cells
         .iter()
-        .filter(|c| {
-            c.finished
-                && c.key.current_rules
-                && !c.rehearsal
-                && !c.smoke
-                && complete_models.contains(c.model.as_str())
-        })
+        .filter(|c| c.finished && c.key.current_rules && !c.rehearsal && !c.smoke)
         .collect();
     let current_groups: Vec<&ModelGroup> = groups.iter().filter(|g| g.current).collect();
     // R101-1: an incomplete model gets a row but never a rank, share or
@@ -1856,11 +1848,7 @@ fn render_board(cells: &[CareerCell]) -> String {
     let labels = career_labels(cells, crate::report::rules::RULES_VERSION);
     let ranked_owned: Vec<ModelGroup> = ranked_groups.iter().map(|g| (*g).clone()).collect();
     let stability = rank_stability(cells, &ranked_owned);
-    let ranked_cells = || {
-        cells.iter().filter(|c| {
-            c.finished && c.key.current_rules && complete_models.contains(c.model.as_str())
-        })
-    };
+    let ranked_cells = || cells.iter().filter(|c| c.finished && c.key.current_rules);
     let scales = DotScales {
         wall: ranked_cells()
             .map(|c| c.wall_seconds)
@@ -1907,7 +1895,13 @@ fn render_board(cells: &[CareerCell]) -> String {
             grid_total
         ));
     }
-    h.push_str(&summary_cards(cells, &ranked_groups, &ranked, &colours));
+    h.push_str(&summary_cards(
+        cells,
+        &current_groups,
+        &ranked_groups,
+        &ranked,
+        &colours,
+    ));
     if !ranked_groups.is_empty() && stability.is_none() {
         h.push_str("<div class=\"mut\">Rank stability: too many combinations to enumerate; ranks follow the board order.</div>");
     }
@@ -5014,7 +5008,11 @@ mod tests {
     fn r64_f1_header_counts_ranked_only() {
         let (base, runs, out) = fixture("r64f1");
         career(&runs, "paid", "paid-model", [17.5; 4], [0.1; 4]); // 70
+        career(&runs, "paid2", "paid-model", [17.5; 4], [0.1; 4]);
+        career(&runs, "paid3", "paid-model", [17.5; 4], [0.1; 4]);
         career(&runs, "haiku", "haiku-model", [14.4; 4], [0.1; 4]); // 57.599999999999994
+        career(&runs, "haiku2", "haiku-model", [14.4; 4], [0.1; 4]);
+        career(&runs, "haiku3", "haiku-model", [14.4; 4], [0.1; 4]);
         career(&runs, "reh", "reh-model", [17.75; 4], [0.0; 4]); // 71, $0
         set_mark(&runs, "reh", 4, "rehearsal");
         // B3: an unfinished cell from an older rule set is incomparable,
@@ -5037,7 +5035,7 @@ mod tests {
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         assert!(
-            html.contains("data-card=\"careers\"") && html.contains("2 across 2 models"),
+            html.contains("data-card=\"careers\"") && html.contains("6 across 2 models"),
             "only the two ranked careers count: {html}"
         );
         assert!(
@@ -5045,7 +5043,7 @@ mod tests {
             "the $0 rehearsal's 71 must not be the top model: {html}"
         );
         assert!(
-            html.contains("$0.80 spent"),
+            html.contains("$2.40 spent"),
             "spend is the ranked careers' $0.80: {html}"
         );
         assert!(
@@ -7269,6 +7267,8 @@ mod tests {
         assert!(!css.contains("anywhere"), "no anywhere on names");
         let (base, runs, out) = fixture("r70namebreak");
         career(&runs, "c", name, [1.0; 4], [0.01; 4]);
+        career(&runs, "c2", name, [1.0; 4], [0.01; 4]);
+        career(&runs, "c3", name, [1.0; 4], [0.01; 4]);
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         let at = pos(&html, "data-card=\"top-model\"");
@@ -7345,9 +7345,13 @@ mod tests {
         // A and B tie on 60 points; A's median career has the higher perf.
         career(&runs, "a1", "vendor/a", [15.0; 4], [0.1; 4]);
         career(&runs, "a2", "vendor/a", [15.0; 4], [0.1; 4]);
+        career(&runs, "a3", "vendor/a", [15.0; 4], [0.1; 4]);
         set_career_perf(&runs, "a1", 1.0, serde_json::json!([]));
         set_career_perf(&runs, "a2", 0.9, serde_json::json!([]));
+        set_career_perf(&runs, "a3", 0.7, serde_json::json!([]));
         career(&runs, "b1", "vendor/b", [15.0; 4], [0.1; 4]);
+        career(&runs, "b2", "vendor/b", [15.0; 4], [0.1; 4]);
+        career(&runs, "b3", "vendor/b", [15.0; 4], [0.1; 4]);
         set_career_perf(&runs, "b1", 0.8, serde_json::json!([]));
         // C's median-points career is not its median pts/$ career:
         // 50/$0.02 = 2500, 40/$0.10 = 400, 38/$0.05 = 760.

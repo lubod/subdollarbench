@@ -2210,8 +2210,6 @@ mod tests {
 
 #[cfg(test)]
 mod r101_tests {
-    use super::*;
-
     /// R101 C4: a deadline prints "(too slow)", a wrong answer "(wrong)".
     #[test]
     fn r101_c4_perf_label() {
