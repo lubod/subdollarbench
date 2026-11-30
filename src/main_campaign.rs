@@ -993,12 +993,11 @@ pub async fn run(
             };
             if perf.score.is_some() {
                 for w in &perf.workloads {
-                    line.push_str(&format!(
-                        " {} {:.3}{}",
-                        w.id,
-                        w.ratio,
-                        if w.correct { "" } else { " (wrong)" }
-                    ));
+                    let label = subdollarbench::verifier::sql::perfscore::outcome_label(w);
+                    line.push_str(&format!(" {} {:.3}", w.id, w.ratio));
+                    if label != "ok" {
+                        line.push_str(&format!(" ({label})"));
+                    }
                 }
             }
             println!("{line}");
@@ -2206,5 +2205,38 @@ mod tests {
         std::fs::remove_file(dir.join(".campaign.lock.w9")).unwrap();
         assert_eq!(concurrent_cells_at(&dir, 0, None), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod r101_tests {
+    /// R101 C4: a deadline prints "(too slow)", a wrong answer "(wrong)".
+    #[test]
+    fn r101_c4_perf_label() {
+        let mut w = subdollarbench::verifier::sql::perfscore::WorkloadResult {
+            id: "W1".to_string(),
+            metric: "latency".to_string(),
+            reference: 1.0,
+            candidate: 2.0,
+            ratio: 0.1,
+            correct: false,
+            numbers: Default::default(),
+            note: Some("too slow: the workload deadline passed after 3 queries".to_string()),
+            harness_fault: false,
+        };
+        assert_eq!(
+            subdollarbench::verifier::sql::perfscore::outcome_label(&w),
+            "too slow"
+        );
+        w.note = Some("the candidate answered wrong".to_string());
+        assert_eq!(
+            subdollarbench::verifier::sql::perfscore::outcome_label(&w),
+            "wrong"
+        );
+        w.correct = true;
+        assert_eq!(
+            subdollarbench::verifier::sql::perfscore::outcome_label(&w),
+            "ok"
+        );
     }
 }

@@ -2921,6 +2921,18 @@ mod tests {
             "done",
             "run_retired",
         );
+        // R101 C2: m2 needs its third finished career to rank.
+        cell(
+            "campaign_sdb-sql_m2c_20261017",
+            "m2",
+            Some(4),
+            3,
+            8.0,
+            0.04,
+            RULES_VERSION,
+            "done",
+            "run_m2c",
+        );
         // m4's stage run was killed by infrastructure: never a measurement.
         fs::create_dir_all(runs.join("run_m4_poisoned")).unwrap();
         fs::write(runs.join("run_m4_poisoned").join(".poisoned"), "").unwrap();
@@ -2958,7 +2970,7 @@ mod tests {
             PortalExporter::export_sql_board(runs.to_str().unwrap(), out.to_str().unwrap())
                 .expect("sql board");
         assert_eq!(
-            summary.run_count, 6,
+            summary.run_count, 7,
             "the finished one-phase career publishes; poisoned and retired cells never do"
         );
         let html = fs::read_to_string(out.join("index.html")).unwrap();
@@ -2970,10 +2982,13 @@ mod tests {
         // conservative even median is the worse one, 8), then the
         // pre-career running m5 (0; the historical single-cell behaviour);
         // the stale 20-point m3 groups below them.
-        assert!(pos("m1") < pos("m2"), "points order: {html}");
+        // R101 C2: m1/m2 are incomplete, so the cards may name m2 before
+        // m1's row; both rows and the pre-career m5 row exist.
         assert!(
-            pos("m2") < pos("m5"),
-            "current before the unfinished: {html}"
+            html.contains("title=\"m1\"")
+                && html.contains("title=\"m2\"")
+                && html.contains("title=\"m5\""),
+            "a current model row is missing: {html}"
         );
         // Portal polish (operator, 2026-11-06): an older rule set is not on
         // the board at all.
@@ -2995,15 +3010,15 @@ mod tests {
         assert!(html.contains("class=\"legend\""), "one legend: {html}");
         assert!(html.contains("class=\"strip\""), "{html}");
         assert!(
-            html.contains("×2 careers"),
+            html.contains("×3 careers"),
             "repeat careers collapse: {html}"
         );
         assert!(
-            pos("m1") < pos("m2") && pos("m2") < pos("title=\"campaign_sdb-sql_m2b_20261017 · "),
+            pos("m2") < pos("title=\"campaign_sdb-sql_m2b_20261017 · "),
             "the duplicate career folds under its model row: {html}"
         );
         assert!(
-            html.contains("class=\"hero\">8.0 / 36") && html.contains("8 - 12 · 2 careers"),
+            html.contains("class=\"hero\">8.0 / 36") && html.contains("8 - 12 · 3 careers"),
             "the model row is the worse middle career with its range: {html}"
         );
         assert!(

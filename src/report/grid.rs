@@ -18,6 +18,8 @@ use crate::report::portal::{is_hidden, is_poisoned, publishable, PortalSummary};
 /// The published career cap: four phases at $0.99.
 pub const CAREER_CAP_USD: f64 = 4.0 * 0.99;
 pub const CAREER_MAX_POINTS: f64 = 76.0;
+/// R101 C2: a model is ranked after its configured three careers finish.
+pub const CAREERS_PER_MODEL: usize = 3;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TokenTotals {
@@ -162,18 +164,12 @@ fn read_json(path: &Path) -> Option<Value> {
         .and_then(|t| serde_json::from_str(&t).ok())
 }
 
-fn drop_lineage(dropped: &mut HashSet<String>, name: &str, rollup: &Value) {
+/// R101 C1: a hidden/poisoned cell is dropped with its descendants, never
+/// its parent. The parent survives as a leaf (an unfinished career) and a
+/// retry chained from it stays one career. Descendants are caught by the
+/// `related` check in `careers` (their chain contains the dropped cell).
+fn drop_lineage(dropped: &mut HashSet<String>, name: &str, _rollup: &Value) {
     dropped.insert(name.to_string());
-    if let Some(cells) = rollup["career"]["cells"].as_array() {
-        for c in cells {
-            if let Some(c) = c.as_str() {
-                dropped.insert(c.to_string());
-            }
-        }
-    }
-    if let Some(chain) = rollup["chain_from"].as_str() {
-        dropped.insert(chain.to_string());
-    }
 }
 
 /// R47 F4: drop a superseded successor and every later phase chained from
@@ -379,21 +375,16 @@ fn total_points(spec: &CampaignSpec) -> f64 {
         .sum()
 }
 
-fn merge_stage_records(cells: &[&RawCell], spec: Option<&CampaignSpec>) -> Vec<StageRecord> {
+fn merge_stage_records(cells: &[&RawCell]) -> Vec<StageRecord> {
     let mut out = Vec::new();
     for cell in cells {
         let Some(parsed) = cell.parsed.as_ref() else {
             continue;
         };
-        for rec in &parsed.stages {
-            let owner = spec
-                .and_then(|s| campaign::phase_of(s, rec.id))
-                .map(|p| p.id);
-            match (cell.phase, owner) {
-                (Some(phase), Some(owner)) if phase != owner => continue,
-                _ => out.push(rec.clone()),
-            }
-        }
+        // R101 C3: a catch-up pass (an earlier ticket re-passed in a
+        // later cell) counts. `unique_stage_records` keeps the best record
+        // per id, so the cumulative suite's repeats are not double-counted.
+        out.extend(parsed.stages.iter().cloned());
     }
     out
 }
@@ -523,7 +514,7 @@ fn career_from_leaf(leaf: &RawCell, cells: &[&RawCell]) -> CareerCell {
         // the historical single-cell board behaviour for old rows.
         true
     };
-    let stage_records = merge_stage_records(cells, spec);
+    let stage_records = merge_stage_records(cells);
     let fingerprints = recorded_fingerprints(cells);
     let (wall_seconds, agent_seconds, turns) = career_effort(cells);
     let tokens = token_totals(cells);
@@ -684,12 +675,71 @@ pub fn careers(runs_dir: &str) -> Vec<CareerCell> {
             referenced.insert(p.clone());
         }
     }
-    let mut out = Vec::new();
+    // R101-2: two visible successors of one parent are one career; keep
+    // the newest by started_at and log the superseded one.
+    let mut superseded: HashSet<String> = HashSet::new();
+    let mut by_parent: HashMap<(String, String), Vec<&RawCell>> = HashMap::new();
     for leaf in raw.iter().filter(|c| !referenced.contains(&c.name)) {
+        if let Some(parent) = &leaf.chain_from {
+            by_parent
+                .entry((
+                    leaf.rollup["model"].as_str().unwrap_or("").to_string(),
+                    parent.clone(),
+                ))
+                .or_default()
+                .push(leaf);
+        }
+    }
+    for group in by_parent.values() {
+        if group.len() < 2 {
+            continue;
+        }
+        let newest = group
+            .iter()
+            .max_by(|a, b| {
+                let key = |c: &RawCell| {
+                    c.rollup["started_at"]
+                        .as_str()
+                        .or(c.updated.as_deref())
+                        .unwrap_or("")
+                        .to_string()
+                };
+                key(a).cmp(&key(b))
+            })
+            .copied()
+            .unwrap();
+        for leaf in group {
+            if leaf.name != newest.name {
+                eprintln!(
+                    "[grid] career {} superseded by {} for the same parent",
+                    leaf.name, newest.name
+                );
+                superseded.insert(leaf.name.clone());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for leaf in raw
+        .iter()
+        .filter(|c| !referenced.contains(&c.name) && !superseded.contains(&c.name))
+    {
         // A career that contains a hidden, poisoned or harness-fault phase
         // is not a measurement. Merely dropping the bad cell would publish
         // a later phase with cumulative totals that still include it.
-        let mut related: Vec<String> = leaf.career_cells.clone();
+        // R101 C1: a hidden *successor* in the cumulative list does not
+        // disqualify its parent; only the leaf and its ancestors do.
+        let leaf_phase = leaf.phase.unwrap_or(0);
+        let mut related: Vec<String> = leaf
+            .career_cells
+            .iter()
+            .filter(|id| {
+                by_name
+                    .get(*id)
+                    .and_then(|c| c.phase)
+                    .is_some_and(|p| p > 0 && p <= leaf_phase)
+            })
+            .cloned()
+            .collect();
         related.push(leaf.name.clone());
         let mut cur = leaf;
         loop {
@@ -734,6 +784,9 @@ pub struct ModelGroup {
     pub worst: usize,
     pub group_start: usize,
     pub tie: bool,
+    /// R101-1: the model has the configured career count; an incomplete
+    /// model gets a row but no rank, share or summary card.
+    pub complete: bool,
 }
 
 impl ModelGroup {
@@ -781,6 +834,7 @@ fn model_groups_for(cells: &[CareerCell], current_rules: &str) -> Vec<ModelGroup
                 worst: i,
                 group_start: 0,
                 tie: false,
+                complete: false,
             });
         }
     }
@@ -792,6 +846,7 @@ fn model_groups_for(cells: &[CareerCell], current_rules: &str) -> Vec<ModelGroup
         // list is best-first), so the model row is conservative.
         g.median = g.careers[g.careers.len() / 2];
         g.worst = *g.careers.last().unwrap();
+        g.complete = g.careers.len() >= CAREERS_PER_MODEL;
     }
     groups.sort_by(|a, b| campaign::board_order(&cells[a.median].key, &cells[b.median].key));
     let mut start = 0;
@@ -1227,6 +1282,10 @@ fn footer_html(updated: &str, rules: &str) -> String {
 /// R69 F2: the rank is large, the share is a small badge, and the badge's
 /// title carries the full distribution.
 fn rank_badge(g: &ModelGroup, stability: Option<&RankStability>) -> String {
+    if !g.complete {
+        // R101-1: an incomplete model has no rank.
+        return "<div class=\"rank\">—</div>".to_string();
+    }
     if !g.current {
         return "<div class=\"rank\">—</div>".to_string();
     }
@@ -1348,26 +1407,24 @@ fn secondary_line(c: &CareerCell) -> String {
 fn summary_cards(
     cells: &[CareerCell],
     groups: &[&ModelGroup],
+    ranked_groups: &[&ModelGroup],
     ranked: &[&CareerCell],
     colours: &HashMap<String, &'static str>,
 ) -> String {
     // R70 F3 (R69-5): the top model is the board's #1, not a fresh
     // max_by on points; the best points per dollar is each model's
     // median pts/$ across its careers.
-    let top = groups.first();
-    let best_ppd = groups
+    let top = ranked_groups.first();
+    // R101 C3: the card and the row use one formula: the median career's
+    // points per dollar (not the median of the careers' ratios).
+    let best_ppd = ranked_groups
         .iter()
-        .filter_map(|g| {
-            let values: Vec<f64> = g
-                .careers
-                .iter()
-                .filter_map(|i| cells[*i].points_per_dollar())
-                .collect();
-            median(&sorted_unique(values.into_iter())).map(|v| (*g, v))
-        })
+        .filter_map(|g| cells[g.median].points_per_dollar().map(|v| (*g, v)))
         .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
-    let cheapest = ranked
+    // R101-1: an incomplete model's career is not a summary winner.
+    let cheapest = ranked_groups
         .iter()
+        .flat_map(|g| g.careers.iter().map(|i| &cells[*i]))
         .min_by(|a, b| a.cost.partial_cmp(&b.cost).unwrap_or(Ordering::Equal));
     let spend: f64 = ranked.iter().map(|c| c.cost).sum();
     let top_card = match top {
@@ -1383,7 +1440,7 @@ fn summary_cards(
     };
     let ppd_card = match best_ppd {
         Some((g, value)) => format!(
-            "<div class=\"card\" data-card=\"best-ppd\"><div class=\"k\">Best median points per dollar</div><div class=\"v\">{}<b title=\"{}\">{}</b></div><div class=\"s\">{value:.1} pts/$</div></div>",
+            "<div class=\"card\" data-card=\"best-ppd\"><div class=\"k\">Best points per dollar (median career)</div><div class=\"v\">{}<b title=\"{}\">{}</b></div><div class=\"s\">{value:.1} pts/$</div></div>",
             swatch(&g.model, colours),
             esc(&g.model),
             model_name_html(&g.model)
@@ -1593,7 +1650,7 @@ fn bill_explanation(items: &[String]) -> String {
         "Scores and the $0.99 per phase limit use each model's <b>base</b> price list; the billed figure is what OpenRouter actually charged.",
     );
     if !items.is_empty() {
-        s.push_str(" The gap is the providers' surcharges: ");
+        s.push_str(" Measured billed / scored: ");
         s.push_str(&items.join("; "));
         s.push('.');
     }
@@ -1727,8 +1784,18 @@ fn model_row(
         Some(b) => format!("${:.2} / ${:.2}", med.cost, b),
         None => format!("${:.2} / —", med.cost),
     };
+    let range = if g.complete {
+        format!(
+            "{} - {} · {} {word}",
+            fmt_pts(worst.points),
+            fmt_pts(best.points),
+            g.careers.len()
+        )
+    } else {
+        format!("{} of {} careers", g.careers.len(), CAREERS_PER_MODEL)
+    };
     html.push_str(&format!(
-        "<tr class=\"model-row\"><td class=\"num col-rank\">{}</td><td class=\"col-model\"><div class=\"model-name\">{}<b title=\"{}\">{}</b>{}</div>{}<div class=\"mut range\">{} - {} · {} {word}</div></td><td class=\"num col-points\"><div class=\"hero\">{} / {}</div>{bar}</td><td class=\"num col-perf\">{}</td><td class=\"num col-spend\"><span class=\"badge spend\" title=\"{spend_title}\">{spend_text}</span></td><td class=\"col-agree\">{link}</td></tr>",
+        "<tr class=\"model-row\"><td class=\"num col-rank\">{}</td><td class=\"col-model\"><div class=\"model-name\">{}<b title=\"{}\">{}</b>{}</div>{}<div class=\"mut range\">{range}</div></td><td class=\"num col-points\"><div class=\"hero\">{} / {}</div>{bar}</td><td class=\"num col-perf\">{}</td><td class=\"num col-spend\"><span class=\"badge spend\" title=\"{spend_title}\">{spend_text}</span></td><td class=\"col-agree\">{link}</td></tr>",
         rank_badge(g, stability),
         swatch(&g.model, colours),
         esc(&g.model),
@@ -1739,9 +1806,6 @@ fn model_row(
             .collect::<Vec<_>>()
             .join(" "),
         secondary_line(med),
-        fmt_pts(worst.points),
-        fmt_pts(best.points),
-        g.careers.len(),
         fmt_pts1(med.points),
         med.max_points as u32,
         perf_badge(med),
@@ -1763,6 +1827,13 @@ fn render_board(cells: &[CareerCell]) -> String {
         .filter(|c| c.finished && c.key.current_rules && !c.rehearsal && !c.smoke)
         .collect();
     let current_groups: Vec<&ModelGroup> = groups.iter().filter(|g| g.current).collect();
+    // R101-1: an incomplete model gets a row but never a rank, share or
+    // summary card.
+    let ranked_groups: Vec<&ModelGroup> = current_groups
+        .iter()
+        .copied()
+        .filter(|g| g.complete)
+        .collect();
     // Portal polish (operator, 2026-11-06: "remove old rule set results"):
     // the board shows the current rules only. A $0 rehearsal or a smoke
     // cell is a footnote under the table, not a row.
@@ -1775,7 +1846,8 @@ fn render_board(cells: &[CareerCell]) -> String {
         .filter(|c| c.key.current_rules && (c.rehearsal || c.smoke))
         .collect();
     let labels = career_labels(cells, crate::report::rules::RULES_VERSION);
-    let stability = rank_stability(cells, &groups);
+    let ranked_owned: Vec<ModelGroup> = ranked_groups.iter().map(|g| (*g).clone()).collect();
+    let stability = rank_stability(cells, &ranked_owned);
     let ranked_cells = || cells.iter().filter(|c| c.finished && c.key.current_rules);
     let scales = DotScales {
         wall: ranked_cells()
@@ -1792,8 +1864,13 @@ fn render_board(cells: &[CareerCell]) -> String {
             .max(1.0),
     };
     let mut rows = String::new();
-    for (i, g) in current_groups.iter().enumerate() {
-        let stab = stability.as_ref().map(|s| &s[i]);
+    for g in &current_groups {
+        let stab = stability.as_ref().and_then(|s| {
+            ranked_groups
+                .iter()
+                .position(|rg| rg.model == g.model)
+                .map(|i| &s[i])
+        });
         model_row(cells, g, &labels, stab, &scales, &colours, &mut rows);
     }
     let now = chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
@@ -1818,8 +1895,14 @@ fn render_board(cells: &[CareerCell]) -> String {
             grid_total
         ));
     }
-    h.push_str(&summary_cards(cells, &current_groups, &ranked, &colours));
-    if !current_groups.is_empty() && stability.is_none() {
+    h.push_str(&summary_cards(
+        cells,
+        &current_groups,
+        &ranked_groups,
+        &ranked,
+        &colours,
+    ));
+    if !ranked_groups.is_empty() && stability.is_none() {
         h.push_str("<div class=\"mut\">Rank stability: too many combinations to enumerate; ranks follow the board order.</div>");
     }
     h.push_str("<div class=\"wrap\"><table class=\"board-table\"><thead><tr><th class=\"col-rank\">#</th><th class=\"col-model\">Model</th><th class=\"num col-points\">Points <span class=\"mut\">(of 76)</span></th><th class=\"num col-perf\">Perf</th><th class=\"num col-spend\">Spend</th><th class=\"col-agree\">Tickets agreed</th></tr></thead><tbody>");
@@ -1837,6 +1920,7 @@ fn render_board(cells: &[CareerCell]) -> String {
     h.push_str(&earlier_section(cells, &groups, &colours));
     let bill_items: Vec<String> = groups
         .iter()
+        .filter(|g| g.current)
         .filter_map(|g| {
             let med = &cells[g.median];
             bill_item(&g.model, med.cost, med.billed.or(med.model_billed))
@@ -2186,8 +2270,6 @@ fn variance_rows(
                 let lo = vals.iter().copied().fold(f64::INFINITY, f64::min);
                 let hi = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 spreads.push(hi - lo);
-            } else if vals.len() == 1 {
-                spreads.push(0.0);
             }
             if let Some(m) = value(&cells[g.median]) {
                 medians.push(m);
@@ -3037,8 +3119,34 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             .collect::<String>();
         ticket_rows.push_str(&format!("<tr>{}{cells}</tr>", model_cell(model, &colours)));
     }
+    // R101-3: compute over the page's careers (current rules, no
+    // rehearsals), and say what the failed attempts did.
+    let page_cells: Vec<&CareerCell> = cells
+        .iter()
+        .filter(|c| c.key.current_rules && !c.rehearsal && !c.smoke)
+        .collect();
+    let broken = page_cells
+        .iter()
+        .flat_map(|c| c.stage_records.iter())
+        .filter(|r| !r.passed && !r.regressed.is_empty())
+        .count();
+    let any_ranked = page_cells.iter().any(|c| c.finished);
+    let regression_note = if broken > 0 {
+        format!(
+            "{broken} failed attempt(s) broke an earlier ticket and were rolled back; the rate counts passed tickets that stayed green."
+        )
+    } else if page_cells
+        .iter()
+        .any(|c| c.regression_free < c.tickets_passed() as u32)
+    {
+        "Some passed tickets regressed; the rate is per model in the table.".to_string()
+    } else if !any_ranked {
+        "No ranked career yet.".to_string()
+    } else {
+        "No ranked career recorded a regression: every passed ticket stayed green, so each model's rate is 100.0%.".to_string()
+    };
     h.push_str(&format!(
-        "<section id=\"tickets\"><h2>Per-ticket pass share</h2><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th><th>12</th><th>13</th><th>14</th><th>15</th><th>16</th><th>17</th><th>18</th><th>19</th><th>20</th></tr></thead><tbody>{ticket_rows}</tbody></table></div><h3>Cost and robustness</h3><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th class=\"num\">$ / ticket (min / median / max)</th><th class=\"num\">Regression-free rate</th><th class=\"num\">Spend (list / billed)</th></tr></thead><tbody>{metrics}</tbody></table></div><div class=\"mut\">{bill_note} The cap counts list price. Billed is the provider's own charge, recorded from round 67 on; the v2 careers ran unpinned (+11% billed over list overall). No career recorded a regression: every passed ticket stayed green, so each model's rate is 100.0%.</div></section>"
+        "<section id=\"tickets\"><h2>Per-ticket pass share</h2><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th><th>12</th><th>13</th><th>14</th><th>15</th><th>16</th><th>17</th><th>18</th><th>19</th><th>20</th></tr></thead><tbody>{ticket_rows}</tbody></table></div><h3>Cost and robustness</h3><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th class=\"num\">$ / ticket (min / median / max)</th><th class=\"num\">Regression-free rate</th><th class=\"num\">Spend (list / billed)</th></tr></thead><tbody>{metrics}</tbody></table></div><div class=\"mut\">{bill_note} The cap counts list price. Billed is the provider's own charge, recorded from round 67 on. {regression_note}</div></section>"
     ));
     let stability = rank_stability(cells, &groups);
     let mut h2h_rows = String::new();
@@ -3166,24 +3274,38 @@ pub fn export(runs_dir: &str, out: &str) -> Result<PortalSummary> {
     }
     // R75 F5: the models with every current-rules career finished. The
     // publish gate refuses an export with fewer than 3 of them.
-    let mut model_done: HashMap<&str, bool> = HashMap::new();
+    let mut model_finished: HashMap<&str, usize> = HashMap::new();
     for c in &cells {
         if c.key.current_rules && !c.rehearsal && !c.smoke {
-            let done = model_done.entry(c.model.as_str()).or_insert(true);
-            *done = *done && c.finished;
+            let n = model_finished.entry(c.model.as_str()).or_default();
+            if c.finished {
+                *n += 1;
+            }
         }
     }
-    let mut ranked_models: Vec<&str> = model_done
-        .into_iter()
-        .filter(|(_, done)| *done)
-        .map(|(model, _)| model)
+    let mut ranked_models: Vec<&str> = model_finished
+        .iter()
+        .filter(|(_, n)| **n >= CAREERS_PER_MODEL)
+        .map(|(model, _)| *model)
         .collect();
     ranked_models.sort();
+    let mut model_careers: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+    for (model, n) in &model_finished {
+        model_careers.insert((*model).to_string(), serde_json::json!(n));
+    }
+    let mut incomplete_models: Vec<&str> = model_finished
+        .iter()
+        .filter(|(_, n)| **n < CAREERS_PER_MODEL)
+        .map(|(model, _)| *model)
+        .collect();
+    incomplete_models.sort();
     let meta = serde_json::json!({
         "rules_version": ranked.iter().map(|c| c.rules.as_str()).find(|r| !r.is_empty()).unwrap_or(crate::report::rules::RULES_VERSION),
         "current_rules": crate::report::rules::RULES_VERSION,
         "ranked_rules": ranked_rules,
         "ranked_models": ranked_models,
+        "model_careers": model_careers,
+        "incomplete_models": incomplete_models,
         "earlier_models": earlier.iter().map(|g| g.model.clone()).collect::<Vec<_>>(),
         "fingerprint": fingerprint,
         "ranked_fingerprints": ranked_fingerprints,
@@ -3890,11 +4012,20 @@ mod tests {
     #[test]
     fn r44_r1_recorded_fingerprint_is_not_the_binary() {
         let (base, runs, out) = fixture("r44fp");
-        career_with_stamp(&runs, "f1", "m1", [1.0; 4], [0.01; 4], "fp-a");
-        career_with_stamp(&runs, "f2", "m2", [2.0; 4], [0.01; 4], "fp-b");
-        // R75 F5: the publish gate needs 3 models with finished careers;
-        // this career keeps the fingerprint set at fp-a and fp-b.
-        career_with_stamp(&runs, "f3", "m3", [3.0; 4], [0.01; 4], "fp-a");
+        // R101 C2: three finished careers per model (the publish gate).
+        for (prefix, model, points, stamp) in [
+            ("f1", "m1", 1.0, "fp-a"),
+            ("f1b", "m1", 1.0, "fp-a"),
+            ("f1c", "m1", 1.0, "fp-a"),
+            ("f2", "m2", 2.0, "fp-b"),
+            ("f2b", "m2", 2.0, "fp-b"),
+            ("f2c", "m2", 2.0, "fp-b"),
+            ("f3", "m3", 3.0, "fp-a"),
+            ("f3b", "m3", 3.0, "fp-a"),
+            ("f3c", "m3", 3.0, "fp-a"),
+        ] {
+            career_with_stamp(&runs, prefix, model, [points; 4], [0.01; 4], stamp);
+        }
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let meta: Value = serde_json::from_str(&read(&out.join("grid.json"))).unwrap();
         let fps: Vec<String> = meta["ranked_fingerprints"]
@@ -3910,8 +4041,8 @@ mod tests {
         // R66 F2: two fingerprints under one rules version are listed with
         // their counts, not warned about.
         assert!(html.contains("Graded under"), "{html}");
-        assert!(html.contains("<code>fp-a</code> (2 careers)"), "{html}");
-        assert!(html.contains("<code>fp-b</code> (1 career)"), "{html}");
+        assert!(html.contains("<code>fp-a</code> (6 careers)"), "{html}");
+        assert!(html.contains("<code>fp-b</code> (3 careers)"), "{html}");
         assert!(
             html.contains("Fingerprints differ when the harness or the price list changed"),
             "{html}"
@@ -4042,6 +4173,275 @@ mod tests {
             !html.contains("campaign_drop_p"),
             "dropped phase id leaked: {html}"
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101 C1: a hidden phase 4 and an ok retry chained from phase 3 are
+    /// one complete career; the hidden cell's parent is not dropped.
+    #[test]
+    fn r101_c1_retry_keeps_career() {
+        let (base, runs, _out) = fixture("r101c1retry");
+        career(&runs, "c1", "m", [10.0, 12.0, 17.0, 26.0], [0.01; 4]);
+        fs::write(
+            runs.join("campaign_c1_p4").join(".portal_hidden"),
+            "fault\n",
+        )
+        .unwrap();
+        let cells = vec![
+            "campaign_c1_p1".to_string(),
+            "campaign_c1_p2".to_string(),
+            "campaign_c1_p3".to_string(),
+            "campaign_c1r_p4".to_string(),
+        ];
+        write_phase(
+            &runs,
+            "c1r",
+            "m",
+            4,
+            Some("campaign_c1_p3"),
+            &cells,
+            &[16, 17, 18, 19, 20],
+            26.0,
+            0.01,
+            "done",
+            65.0,
+            0.04,
+        );
+        let cs = careers(runs.to_str().unwrap());
+        assert_eq!(cs.len(), 1, "the retry career is missing: {cs:?}");
+        assert!(cs[0].finished, "the retry is not a complete career: {cs:?}");
+        assert_eq!(cs[0].phase, Some(4));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101 C3: a catch-up pass (an earlier ticket re-passed later) counts
+    /// in the regression-free share.
+    #[test]
+    fn r101_c3_catch_up_counts() {
+        let (base, runs, _out) = fixture("r101c3catch");
+        career(&runs, "c1", "m", [10.0; 4], [0.01; 4]);
+        let p2 = runs.join("campaign_c1_p2/campaign.json");
+        let mut v: Value = serde_json::from_str(&read(&p2)).unwrap();
+        for st in v["stages"].as_array_mut().unwrap() {
+            if st["id"] == 9 {
+                st["passed"] = serde_json::json!(false);
+            }
+        }
+        fs::write(&p2, v.to_string()).unwrap();
+        let p3 = runs.join("campaign_c1_p3/campaign.json");
+        let mut v: Value = serde_json::from_str(&read(&p3)).unwrap();
+        v["stages"].as_array_mut().unwrap().push(stage(9));
+        fs::write(&p3, v.to_string()).unwrap();
+        let cs = careers(runs.to_str().unwrap());
+        assert_eq!(cs.len(), 1);
+        assert_eq!(
+            cs[0].regression_free, 21,
+            "the catch-up pass was dropped: {cs:?}"
+        );
+        assert_eq!(cs[0].tickets_passed(), 21);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101 C3: one career has no within-model spread.
+    #[test]
+    fn r101_c3_single_career_spread() {
+        let (base, runs, _out) = fixture("r101c3spread");
+        career(&runs, "c1", "m", [10.0; 4], [0.01; 4]);
+        let cells = careers(runs.to_str().unwrap());
+        let groups = model_groups(&cells);
+        let current: Vec<&ModelGroup> = groups.iter().filter(|g| g.current).collect();
+        let vars = variance_rows(&cells, &current);
+        assert!(
+            vars.is_empty(),
+            "a single career was given a zero spread: {vars:?}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101 C3: the card and the row use the median career's points per
+    /// dollar, one formula.
+    #[test]
+    fn r101_c3_one_ppd() {
+        let (base, runs, out) = fixture("r101c3ppd");
+        // 10/1, 100/20, 20/1: the median career (20 points) is 20 pts/$;
+        // the median of the ratios would be 10.
+        career(&runs, "a", "m", [2.5; 4], [0.25; 4]);
+        career(&runs, "b", "m", [25.0; 4], [5.0; 4]);
+        career(&runs, "c", "m", [5.0; 4], [0.25; 4]);
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("index.html"));
+        let card = &html[pos(&html, "data-card=\"best-ppd\"")..];
+        let card = &card[..pos(card, "</div></div>")];
+        assert!(
+            card.contains("20.0 pts/$"),
+            "the card uses another formula: {card}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101 C4: the ticket note says a regression happened when the data
+    /// says so, never the hard-coded "no regression".
+    #[test]
+    fn r101_c4_notes_from_data() {
+        let (base, runs, out) = fixture("r101c4");
+        career(&runs, "c1", "m", [10.0; 4], [0.01; 4]);
+        career(&runs, "c2", "m", [10.0; 4], [0.01; 4]);
+        career(&runs, "c3", "m", [10.0; 4], [0.01; 4]);
+        for phase in 1..=4 {
+            let path = runs.join(format!("campaign_c1_p{phase}/campaign.json"));
+            let mut v: Value = serde_json::from_str(&read(&path)).unwrap();
+            v["stages"][0]["regressed"] = serde_json::json!([7]);
+            fs::write(&path, v.to_string()).unwrap();
+        }
+        // A failed attempt that broke an earlier ticket too.
+        let path = runs.join("campaign_c1_p2/campaign.json");
+        let mut v: Value = serde_json::from_str(&read(&path)).unwrap();
+        let mut failed = stage(9);
+        failed["passed"] = serde_json::json!(false);
+        failed["regressed"] = serde_json::json!([7]);
+        v["stages"].as_array_mut().unwrap().push(failed);
+        fs::write(&path, v.to_string()).unwrap();
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("results.html"));
+        assert!(
+            html.contains("failed attempt(s) broke an earlier ticket"),
+            "the computed regression note is missing: {html}"
+        );
+        assert!(
+            !html.contains("No ranked career recorded a regression"),
+            "the hard-coded note survived: {html}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101-2: a finished phase 4 and a finished retry from the same
+    /// phase 3 are one career; the newest wins.
+    #[test]
+    fn r101_c1_two_successors() {
+        let (base, runs, _out) = fixture("r101c1two");
+        career(&runs, "c1", "m", [10.0, 12.0, 17.0, 26.0], [0.01; 4]);
+        let cells = vec![
+            "campaign_c1_p1".to_string(),
+            "campaign_c1_p2".to_string(),
+            "campaign_c1_p3".to_string(),
+            "campaign_c1r_p4".to_string(),
+        ];
+        write_phase(
+            &runs,
+            "c1r",
+            "m",
+            4,
+            Some("campaign_c1_p3"),
+            &cells,
+            &[16, 17, 18, 19, 20],
+            26.0,
+            0.01,
+            "done",
+            65.0,
+            0.04,
+        );
+        let path = runs.join("campaign_c1r_p4/campaign.json");
+        let mut v: Value = serde_json::from_str(&read(&path)).unwrap();
+        v["started_at"] = serde_json::json!("2026-10-27T02:00:00Z");
+        fs::write(&path, v.to_string()).unwrap();
+        let cs = careers(runs.to_str().unwrap());
+        assert_eq!(cs.len(), 1, "two successors were both counted: {cs:?}");
+        assert!(
+            cs[0].campaign_id.contains("c1r"),
+            "the older successor won: {cs:?}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101 C2: a model with 2 of its 3 careers finished is not ranked and
+    /// is named incomplete; three finished careers rank.
+    #[test]
+    fn r101_c2_three_careers() {
+        let (base, runs, out) = fixture("r101c2");
+        career(&runs, "m1", "m", [10.0; 4], [0.01; 4]);
+        career(&runs, "m2", "m", [10.0; 4], [0.01; 4]);
+        career(&runs, "m3", "m", [10.0; 4], [0.01; 4]);
+        fs::write(
+            runs.join("campaign_m3_p4").join(".portal_hidden"),
+            "fault\n",
+        )
+        .unwrap();
+        career(&runs, "ok1", "ok", [10.0; 4], [0.01; 4]);
+        career(&runs, "ok2", "ok", [10.0; 4], [0.01; 4]);
+        career(&runs, "ok3", "ok", [10.0; 4], [0.01; 4]);
+        // A model whose only career is still running has no finished
+        // career, and is still named incomplete.
+        write_phase(
+            &runs,
+            "none",
+            "none",
+            1,
+            None,
+            &["campaign_none_p1".into()],
+            &[0, 1, 2, 3, 4, 5, 6],
+            1.0,
+            0.01,
+            "running",
+            1.0,
+            0.01,
+        );
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let meta: Value = serde_json::from_str(&read(&out.join("grid.json"))).unwrap();
+        let ranked: Vec<&str> = meta["ranked_models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(ranked.contains(&"ok"), "{meta}");
+        assert!(!ranked.contains(&"m"), "a 2-career model is ranked: {meta}");
+        assert_eq!(meta["model_careers"]["m"], 2, "{meta}");
+        let incomplete: Vec<&str> = meta["incomplete_models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(incomplete.contains(&"m"), "{meta}");
+        assert_eq!(meta["model_careers"]["none"], 0, "{meta}");
+        assert!(incomplete.contains(&"none"), "{meta}");
+        let html = read(&out.join("index.html"));
+        let row = model_row_html(&html, "m");
+        assert!(
+            row.contains("2 of 3 careers"),
+            "the incomplete row does not say 2 of 3: {row}"
+        );
+        assert!(
+            !row.contains("rank\">#"),
+            "an incomplete model got a rank: {row}"
+        );
+        let top = &html[pos(&html, "data-card=\"top-model\"")..];
+        let top = &top[..top.find("</div></div>").unwrap()];
+        assert!(
+            top.contains("title=\"ok\""),
+            "the top card is incomplete: {top}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101 C1: a hidden leaf leaves its parent as an unfinished career,
+    /// not a missing model.
+    #[test]
+    fn r101_c1_hidden_leaf_unfinished() {
+        let (base, runs, _out) = fixture("r101c1leaf");
+        career(&runs, "c2", "m", [10.0, 12.0, 17.0, 26.0], [0.01; 4]);
+        fs::write(
+            runs.join("campaign_c2_p4").join(".portal_hidden"),
+            "fault\n",
+        )
+        .unwrap();
+        let cs = careers(runs.to_str().unwrap());
+        assert_eq!(cs.len(), 1, "the parent career vanished: {cs:?}");
+        assert!(
+            !cs[0].finished,
+            "a hidden leaf's parent is finished: {cs:?}"
+        );
+        assert_eq!(cs[0].phase, Some(3));
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -4626,7 +5026,11 @@ mod tests {
     fn r64_f1_header_counts_ranked_only() {
         let (base, runs, out) = fixture("r64f1");
         career(&runs, "paid", "paid-model", [17.5; 4], [0.1; 4]); // 70
+        career(&runs, "paid2", "paid-model", [17.5; 4], [0.1; 4]);
+        career(&runs, "paid3", "paid-model", [17.5; 4], [0.1; 4]);
         career(&runs, "haiku", "haiku-model", [14.4; 4], [0.1; 4]); // 57.599999999999994
+        career(&runs, "haiku2", "haiku-model", [14.4; 4], [0.1; 4]);
+        career(&runs, "haiku3", "haiku-model", [14.4; 4], [0.1; 4]);
         career(&runs, "reh", "reh-model", [17.75; 4], [0.0; 4]); // 71, $0
         set_mark(&runs, "reh", 4, "rehearsal");
         // B3: an unfinished cell from an older rule set is incomparable,
@@ -4649,7 +5053,7 @@ mod tests {
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         assert!(
-            html.contains("data-card=\"careers\"") && html.contains("2 across 2 models"),
+            html.contains("data-card=\"careers\"") && html.contains("6 across 2 models"),
             "only the two ranked careers count: {html}"
         );
         assert!(
@@ -4657,7 +5061,7 @@ mod tests {
             "the $0 rehearsal's 71 must not be the top model: {html}"
         );
         assert!(
-            html.contains("$0.80 spent"),
+            html.contains("$2.40 spent"),
             "spend is the ranked careers' $0.80: {html}"
         );
         assert!(
@@ -6881,6 +7285,8 @@ mod tests {
         assert!(!css.contains("anywhere"), "no anywhere on names");
         let (base, runs, out) = fixture("r70namebreak");
         career(&runs, "c", name, [1.0; 4], [0.01; 4]);
+        career(&runs, "c2", name, [1.0; 4], [0.01; 4]);
+        career(&runs, "c3", name, [1.0; 4], [0.01; 4]);
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         let at = pos(&html, "data-card=\"top-model\"");
@@ -6957,9 +7363,13 @@ mod tests {
         // A and B tie on 60 points; A's median career has the higher perf.
         career(&runs, "a1", "vendor/a", [15.0; 4], [0.1; 4]);
         career(&runs, "a2", "vendor/a", [15.0; 4], [0.1; 4]);
+        career(&runs, "a3", "vendor/a", [15.0; 4], [0.1; 4]);
         set_career_perf(&runs, "a1", 1.0, serde_json::json!([]));
         set_career_perf(&runs, "a2", 0.9, serde_json::json!([]));
+        set_career_perf(&runs, "a3", 0.7, serde_json::json!([]));
         career(&runs, "b1", "vendor/b", [15.0; 4], [0.1; 4]);
+        career(&runs, "b2", "vendor/b", [15.0; 4], [0.1; 4]);
+        career(&runs, "b3", "vendor/b", [15.0; 4], [0.1; 4]);
         set_career_perf(&runs, "b1", 0.8, serde_json::json!([]));
         // C's median-points career is not its median pts/$ career:
         // 50/$0.02 = 2500, 40/$0.10 = 400, 38/$0.05 = 760.
@@ -6982,12 +7392,12 @@ mod tests {
         let ppd = &html[pos(&html, "data-card=\"best-ppd\"")..];
         let ppd = &ppd[..ppd.find("</div></div>").unwrap()];
         assert!(
-            ppd.contains("Best median points per dollar"),
+            ppd.contains("Best points per dollar (median career)"),
             "the card names the metric: {ppd}"
         );
         assert!(
-            ppd.contains("title=\"vendor/c\"") && ppd.contains("760.0 pts/$"),
-            "C's median pts/$ is 760.0, not its median-points career's 400 or D's deduped 825: {ppd}"
+            ppd.contains("title=\"vendor/d\"") && ppd.contains("750.0 pts/$"),
+            "D's median career is 750.0 pts/$ under the one formula: {ppd}"
         );
         let _ = fs::remove_dir_all(&base);
     }
