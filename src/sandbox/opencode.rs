@@ -64,6 +64,8 @@ pub(crate) struct OpenCodeEventEffects {
     /// R100 B1: the provider connection died mid-session (a transport
     /// error), not the model's answer.
     pub transport_failed: bool,
+    /// R102 D3d: that transport error was our own egress proxy.
+    pub transport_egress: bool,
     pub billing: Option<String>,
     pub limit: Option<String>,
 }
@@ -300,6 +302,7 @@ impl OpenCodeRunner {
                 }
                 if provider_error && !rate_event && Self::is_transport_error(raw) {
                     effects.transport_failed = true;
+                    effects.transport_egress = Self::is_local_egress_error(raw);
                 }
                 if let Some(reason) = Self::provider_auth_billing_reason(v) {
                     lines.push(format!("[BILLING] {reason}"));
@@ -440,6 +443,14 @@ impl OpenCodeRunner {
             || l.contains("connection reset by peer")
             || l.contains("unexpected eof")
             || l.contains("connection closed")
+    }
+
+    /// R102 D3d: a dead connection that names the run's own egress
+    /// allowlist proxy (`egress-proxy`, alias of the sidecar) is our
+    /// infrastructure, not the provider.
+    fn is_local_egress_error(raw: &str) -> bool {
+        let l = raw.to_ascii_lowercase();
+        l.contains("egress-proxy") || l.contains("egress_proxy") || l.contains("subdollar-egress")
     }
 
     /// Backoff before resume attempt `attempt` (0-based): 60s doubling,
@@ -1367,6 +1378,8 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
             let rate_limited = Arc::new(AtomicBool::new(false));
             let transport_failed = Arc::new(AtomicBool::new(false));
             let transport_o = transport_failed.clone();
+            let transport_egress = Arc::new(AtomicBool::new(false));
+            let transport_egress_o = transport_egress.clone();
             let mut ready_fired = false;
             let attempt_tail = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
             // Tool calls THIS attempt (fresh per iteration: no reset races
@@ -1464,6 +1477,9 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                         if effects.transport_failed {
                             transport_o.store(true, Ordering::SeqCst);
                         }
+                        if effects.transport_egress {
+                            transport_egress_o.store(true, Ordering::SeqCst);
+                        }
                         // R100-5: only a session that *ended* on the error
                         // counts; a later response/tool proves progress.
                         if lines.iter().any(|l| {
@@ -1472,6 +1488,7 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                                 || l.starts_with("[TELEMETRY]")
                         }) {
                             transport_o.store(false, Ordering::SeqCst);
+                            transport_egress_o.store(false, Ordering::SeqCst);
                         }
                         if effects.billing.is_some() {
                             billing_o.store(true, Ordering::SeqCst);
@@ -1797,12 +1814,19 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                     continue;
                 }
                 _ if transport_dead => {
+                    // R102 D3d: the same dead connection to our own egress
+                    // proxy is an infrastructure fault, not the provider's.
+                    let local_egress = transport_egress.load(Ordering::SeqCst);
+                    let reason = if local_egress {
+                        format!("the local egress proxy failed after {MAX_TRANSPORT_RESUMES} resumes")
+                    } else {
+                        format!("provider transport failed after {MAX_TRANSPORT_RESUMES} resumes")
+                    };
                     break Err(anyhow::Error::new(OmpProviderFaultError {
-                        reason: format!(
-                            "provider transport failed after {MAX_TRANSPORT_RESUMES} resumes"
-                        ),
+                        reason,
                         started: st.steps_taken > 0 || st.total_tokens > 0,
                         partial_stats: st,
+                        local_egress,
                     }));
                 }
                 Some(status) if status.success() && !limited => {

@@ -5294,6 +5294,51 @@ fn r93_g5_balance_rechecked_on_release() {
     r90_grid_case("r93_g5_balance_rechecked_on_release");
 }
 
+/// R102 D3a: a hold that arrives during the off-peak wait still wins.
+#[test]
+fn r102_d3a_hold_during_off_peak_wait() {
+    r90_grid_case("r102_d3a_hold_during_off_peak_wait");
+}
+
+/// R102 D3b: hold reasons append, and a guard line stops only its career.
+#[test]
+fn r102_d3b_holds_append() {
+    r90_grid_case("r102_d3b_holds_append");
+}
+
+#[test]
+fn r102_d3b_guard_hold_is_per_career() {
+    r90_grid_case("r102_d3b_guard_hold_is_per_career");
+}
+
+/// R102 D3c/D3d: the guard explains a candidate compile error and a
+/// needs-only zero, and still holds a time-out, an unexplained zero and
+/// a local egress fault (as `infra:`, retried).
+#[test]
+fn r102_d3c_compile_error_does_not_hold() {
+    r90_grid_case("r102_d3c_compile_error_does_not_hold");
+}
+
+#[test]
+fn r102_d3c_coverage_timeout_holds() {
+    r90_grid_case("r102_d3c_coverage_timeout_holds");
+}
+
+#[test]
+fn r102_d3d_needs_skips_do_not_hold() {
+    r90_grid_case("r102_d3d_needs_skips_do_not_hold");
+}
+
+#[test]
+fn r102_d3d_unexplained_zero_holds() {
+    r90_grid_case("r102_d3d_unexplained_zero_holds");
+}
+
+#[test]
+fn r102_d3d_local_egress_is_infra() {
+    r90_grid_case("r102_d3d_local_egress_is_infra");
+}
+
 /// R90 M3: the chain exemption needs the fault's reason: a provider-fault
 /// hide and a live stop free the chain; an operator/comparison "hidden"
 /// note does not (a genuine result still uses its chain).

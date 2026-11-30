@@ -256,24 +256,58 @@ release_phase() {
     return 0
 }
 
+# R102 D3b: one hold file, one reason per line. Appending keeps every
+# lane's reason visible instead of letting a later one overwrite it. A
+# career-scoped line (`hold: career N ...`) stops only that career; the
+# operator releases it by deleting that line, and a shared line still
+# stops every lane.
+hold_add() {
+    local line="hold: $*"
+    [[ -f "$HOLD" ]] && grep -Fxq -- "$line" "$HOLD" && return 0
+    printf '%s\n' "$line" >> "$HOLD"
+}
+
+# The first hold line that applies to a career: a shared line, or this
+# career's own line. No career (empty) means any line.
+active_hold() {
+    local career="${1:-}" line
+    [[ -f "$HOLD" ]] || return 1
+    if [[ -z "$career" ]]; then
+        line="$(grep -m1 '^hold: ' "$HOLD" 2>/dev/null)" || return 1
+    else
+        line="$(awk -v c="$career" '
+            /^hold: / {
+                rest = substr($0, 7)
+                if (rest !~ /^career [0-9]+ /) { print; exit }
+                split(rest, a, " ")
+                if (a[2] == c) { print; exit }
+            }' "$HOLD")"
+        # awk exits 0 with no output; the line itself is the match.
+        [[ -n "$line" ]] || return 1
+    fi
+    printf '%s\n' "$line"
+}
+
 wait_hold() {
-    if [[ -f "$HOLD" ]]; then
-        local why
-        why="$(head -1 "$HOLD" 2>/dev/null || true)"
-        log "hold at $HOLD; waiting"
-        while [[ -f "$HOLD" ]]; do sleep 2; done
+    local career="${1:-}" why
+    while [[ -f "$HOLD" ]]; do
+        why="$(active_hold "$career")"
+        [[ -n "$why" ]] || return 0
+        log "hold at $HOLD; waiting: ${why#hold: }"
+        while [[ -f "$HOLD" ]] && active_hold "$career" >/dev/null; do sleep 2; done
         log "hold released"
         # R93 G5: a balance hold rechecks on release; a top-up that did not
         # land re-holds instead of starting a paid phase.
         if [[ "$why" == *balance* ]]; then
             local again
             if ! again="$(balance_gate)"; then
-                printf 'hold: %s\n' "$again" > "$HOLD"
+                hold_add "$again"
                 log "hold: $again (the balance is still low)"
-                wait_hold
+                continue
             fi
         fi
-    fi
+        return 0
+    done
 }
 
 port_busy() {
@@ -345,6 +379,17 @@ balance_gate() {
     return 0
 }
 
+# R102 D3a: the self-test's state seam. The real state is peak_state;
+# a case writes `peak` then `off-peak` to the file to move a waiting
+# lane across the window without a real clock.
+grid_peak_state() {
+    if [[ -n "${SDB_GRID_PEAK_STATE_FILE:-}" ]]; then
+        cat "$SDB_GRID_PEAK_STATE_FILE" 2>/dev/null || printf 'peak'
+    else
+        peak_state "$1"
+    fi
+}
+
 # R90 M2: before each phase reservation, an off-peak-only model waits for
 # its window (peak_state in scripts/peak-window.sh, the same code the
 # model check refuses with). The wait polls STOP so a stopped grid exits.
@@ -352,7 +397,7 @@ wait_off_peak() {
     local model="$1" phase="$2" state
     # R96 Z3: a rehearsal uses the same peak window as a paid grid (on a
     # fake clock in tests); a deepseek-named career must wait at 01:30.
-    state="$(peak_state "$model")"
+    state="$(grid_peak_state "$model")"
     [[ "$state" == "off-peak" ]] && return 0
     log "phase $phase of $model waits: $state"
     while [[ "$state" != "off-peak" ]]; do
@@ -361,8 +406,13 @@ wait_off_peak() {
             return 1
         fi
         sleep "${SDB_GRID_PEAK_POLL:-60}"
-        state="$(peak_state "$model")"
+        state="$(grid_peak_state "$model")"
     done
+    # R102 D3a: a STOP that arrived with the window change still wins.
+    if [[ -f "$STOP" ]]; then
+        log "STOP after waiting for $model's off-peak window"
+        return 1
+    fi
     log "off-peak for $model; phase $phase starts"
     return 0
 }
@@ -678,6 +728,21 @@ print("1" if hit else "0")
 PY
 }
 
+# R102 D3d: a failure to reach our own allowlist proxy is infrastructure,
+# not the provider. src/pipeline.rs writes the harness fault with this
+# prefix, and D2's `infra:` marker frees the phase's chain.
+result_infra_egress() {
+    python3 - "$1" <<'PY'
+import json, re, sys
+try:
+    fault = json.load(open(sys.argv[1])).get("harness_fault")
+except Exception:
+    fault = None
+hit = isinstance(fault, str) and re.match(r"ticket \d+: infra: egress: ", fault)
+print("1" if hit else "0")
+PY
+}
+
 # A phase's turns for the hold line; at least 1.
 result_turns() {
     python3 - "$1" <<'PY'
@@ -863,10 +928,7 @@ PY
                 # hold file is shared with the operator's `gap`, so an
                 # existing hold is never overwritten.
                 if awk -v r="$ratio" 'BEGIN { exit !(r > 1.25) }'; then
-                    if [[ ! -f "$HOLD" ]]; then
-                        printf 'hold: billed ratio %s (worker %s phase %s)\n' \
-                            "$ratio" "$worker" "$phase" > "$HOLD"
-                    fi
+                    hold_add "billed ratio $ratio (worker $worker phase $phase)"
                     log "live health warning: worker $worker phase $phase billed ratio $ratio"
                 fi
                 # R77 F2: transient 429s warn above 10; they never stop.
@@ -914,7 +976,11 @@ try:
 except Exception:
     raise SystemExit(0)
 flags = ("measurement failed", "no source lines",
-         "Timed out waiting for response", "panicked")
+         "Timed out waiting for response", "panicked",
+         "coverage measurement timed out")
+# R102 D3c: a coverage run fails when the candidate's own code or its tests
+# do not compile. That is the model's result, not a harness red flag.
+compile_markers = ("could not compile", "error[e")
 for st in r.get("stages") or []:
     f = st.get("failure") or {}
     if isinstance(f, str):
@@ -923,9 +989,36 @@ for st in r.get("stages") or []:
     low = text.lower()
     for flag in flags:
         if flag.lower() in low:
+            if flag == "measurement failed" and any(m in low for m in compile_markers):
+                continue
             line = (f.get("line") or f.get("detail") or text).replace("\n", " ")
             print("stage %s: %s: %s" % (st.get("id"), flag, line[:160]))
             raise SystemExit(0)
+
+
+def zero_explained(stages):
+    # R102 D3d: a 0-point phase is explained when every stage that did not
+    # pass has a recorded cause: a `needs` skip, or a failure line that
+    # names the result (the model's own or a fault). All stages passing
+    # with 0 points, or a failed stage with no cause, is still a red flag.
+    if not stages:
+        return False
+    non_passed = [s for s in stages if not s.get("passed")]
+    if not non_passed:
+        return False
+    for st in non_passed:
+        if st.get("status") == "skipped":
+            continue
+        f = st.get("failure")
+        if isinstance(f, str) and f.strip():
+            continue
+        if isinstance(f, dict) and (
+            str(f.get("line") or "").strip() or str(f.get("detail") or "").strip()
+        ):
+            continue
+        return False
+    return True
+
 try:
     h = json.load(open(dir + "/health.json"))
 except Exception:
@@ -947,7 +1040,7 @@ elif p50 > 180:
     print("health: median turn %.0fs" % p50)
 elif refq > 0 and 100.0 * refr / refq > 10:
     print("health: ref-sql %d/%d refused" % (refr, refq))
-elif rehearsal != "1" and points == 0:
+elif rehearsal != "1" and points == 0 and not zero_explained(r.get("stages") or []):
     print("0 points on an ok phase")
 elif cost > 0.01 and billed < 0.5 * cost:
     print("bill $%.4f under half the list $%.4f" % (billed, cost))
@@ -959,6 +1052,7 @@ run_lane() {
     local worker=$((WORKER_BASE + lane))
     local idx model phase chain result id rc token last_phase last_id last_stop start_phase
     local failed=0 provider_turns=0 provider_errors=0 fault_kind="" faults=0 first_fault=""
+    local infra_faults=0
     local cell_pid=""
     # R93 G5: a TERM to the grid kills the lanes it started; a lane kills
     # the cell's process group (run_cell execs setsid) before it exits.
@@ -995,8 +1089,19 @@ run_lane() {
                 log "lane $lane worker $worker: STOP before $model phase $phase"
                 return "$failed"
             fi
-            wait_hold
+            wait_hold "$idx"
             if ! wait_off_peak "$model" "$phase"; then
+                return "$failed"
+            fi
+            # R102 D3a: a hold or a STOP that arrived during the off-peak
+            # wait must still win before this lane reserves a phase.
+            if [[ -f "$STOP" ]]; then
+                log "lane $lane worker $worker: STOP after $model's off-peak wait"
+                return "$failed"
+            fi
+            wait_hold "$idx"
+            if [[ -f "$STOP" ]]; then
+                log "lane $lane worker $worker: STOP before $model phase $phase"
                 return "$failed"
             fi
             token="$(reserve_phase "$PHASE_BUDGET")" || {
@@ -1007,9 +1112,9 @@ run_lane() {
             local hold_reason
             if ! hold_reason="$(balance_gate)"; then
                 release_phase "$token"
-                printf '%s\n' "hold: $hold_reason" > "$HOLD"
+                hold_add "$hold_reason"
                 log "hold: $hold_reason (release $HOLD after a top-up)"
-                wait_hold
+                wait_hold "$idx"
                 token="$(reserve_phase "$PHASE_BUDGET")" || {
                     log "lane $lane: cap $CAP reached (reservations count); STOP"
                     touch "$STOP"
@@ -1078,6 +1183,14 @@ run_lane() {
                 fault_kind="dead provider connection"
                 provider_errors=1
                 provider_turns="$(result_turns "$RUNS/$id/health.json")"
+            elif [[ "$(result_infra_egress "$result")" == "1" ]]; then
+                # R102 D3d: our own allowlist proxy is part of the harness;
+                # retry the phase and hide it as infra, never as a provider
+                # fault or the model's result.
+                stop="infra_fault"
+                fault_kind="egress"
+                provider_errors=1
+                provider_turns="$(result_turns "$RUNS/$id/health.json")"
             elif [[ "$(result_true "$result" harness_fault)" == "1" ]]; then
                 stop="harness fault"
             elif [[ "$(result_true "$result" infra_error)" == "1" ]]; then
@@ -1116,17 +1229,35 @@ run_lane() {
             ledger_add "$idx" "$model" "$phase" "$worker" "${id:-—}" \
                 "${points:-0}" "$charged" "$stop" "$token" "$billed"
             rm -f "$result" "$live_result"
-            if [[ "$stop" == "provider_fault" ]]; then
+            if [[ "$stop" == "provider_fault" || "$stop" == "infra_fault" ]]; then
                 mkdir -p "$RUNS/$id"
+                if [[ "$stop" == "infra_fault" ]]; then
+                    printf 'infra: egress: %s %s in %s turns\n' \
+                        "$provider_errors" "${fault_kind:-errors}" "$provider_turns" \
+                        > "$RUNS/$id/.portal_hidden"
+                    hold_add "infra: egress: $provider_errors ${fault_kind:-errors} in $provider_turns turns"
+                    log "lane $lane: career $idx $model phase $phase infra: egress: $provider_errors ${fault_kind:-errors} in $provider_turns turns; hidden; hold at $HOLD"
+                    wait_hold "$idx"
+                    infra_faults=$((infra_faults + 1))
+                    if [[ "$infra_faults" -ge 2 ]]; then
+                        {
+                            echo "STOP: career $idx $model phase $phase infra: egress twice"
+                            echo "fault: $provider_errors ${fault_kind:-errors} in $provider_turns turns"
+                        } > "$STOP"
+                        log "lane $lane: career $idx $model phase $phase infra faulted twice; STOP"
+                        return 1
+                    fi
+                    phase=$((phase - 1))
+                    continue
+                fi
                 printf 'provider fault: %s %s in %s turns (%.2f%%)\n' \
                     "$provider_errors" "${fault_kind:-errors}" "$provider_turns" \
                     "$(awk -v e="$provider_errors" -v t="$provider_turns" \
                         'BEGIN { printf "%.2f", 100 * e / t }')" \
                     > "$RUNS/$id/.portal_hidden"
-                printf 'hold: provider fault: %s %s in %s turns\n' \
-                    "$provider_errors" "${fault_kind:-errors}" "$provider_turns" > "$HOLD"
+                hold_add "provider fault: $provider_errors ${fault_kind:-errors} in $provider_turns turns"
                 log "lane $lane: career $idx $model phase $phase provider fault: $provider_errors ${fault_kind:-errors} in $provider_turns turns; hidden; hold at $HOLD"
-                wait_hold
+                wait_hold "$idx"
                 faults=$((faults + 1))
                 if [[ "$faults" -ge 2 ]]; then
                     {
@@ -1163,19 +1294,17 @@ run_lane() {
                 ledger_mark_last_stop "$idx" "$phase" "$stop"
                 mkdir -p "$RUNS/$id"
                 printf '%s\n' "$stop" > "$RUNS/$id/.portal_hidden"
-                if [[ ! -f "$HOLD" ]]; then
-                    printf 'hold: phase %s: %s\n' "$phase" "${stop#guard: }" > "$HOLD"
-                fi
+                hold_add "career $idx phase $phase: ${stop#guard: }"
                 log "lane $lane: career $idx $model phase $phase held: ${stop#guard: }"
-                wait_hold
+                wait_hold "$idx"
                 return "$failed"
             fi
             # R67 F2: a bill above 1.25x list means the pin did not hold.
             if [[ "$stop" == "ok" && -n "$billed" && "$cost" != "0" ]] \
                 && awk -v b="$billed" -v l="$cost" 'BEGIN { exit !(b > 1.25 * l) }'; then
-                printf 'hold: billed $%s vs list $%s\n' "$billed" "$cost" > "$HOLD"
+                hold_add "billed $billed vs list $cost"
                 log "hold: billed \$$billed vs list \$$cost"
-                wait_hold
+                wait_hold "$idx"
             fi
             if [[ "$stop" != "ok" ]]; then
                 # R93 G1: a non-ok stop is a red flag too: name it in the
@@ -1184,9 +1313,7 @@ run_lane() {
                     mkdir -p "$RUNS/$id"
                     printf 'stop: %s\n' "$stop" > "$RUNS/$id/.portal_hidden" 2>/dev/null || true
                 fi
-                if [[ ! -f "$HOLD" ]]; then
-                    printf 'hold: phase %s stopped: %s\n' "$phase" "$stop" > "$HOLD"
-                fi
+                hold_add "career $idx phase $phase stopped: $stop"
                 log "lane $lane: career $idx $model phase $phase stopped: $stop"
                 touch "$STOP"
                 return "$failed"
@@ -1449,9 +1576,10 @@ if [[ -n "${SDB_R100_FAULT:-}" && ! -f "$runs/.r100-faulted" ]]; then
     fault="$SDB_R100_FAULT"
 fi
 python3 - "$SDB_CELL_RESULT" "$id" "$phase" "$worker" "$chain" \
-    "${SDB_R90_COST:-0.1}" "${SDB_R90_BILLED:-0}" "$fault" <<'PY'
+    "${SDB_R90_COST:-0.1}" "${SDB_R90_BILLED:-0}" "$fault" \
+    "${SDB_R90_POINTS:-10.0}" <<'PY'
 import json, sys
-out, cid, phase, worker, chain, cost, billed, fault = sys.argv[1:9]
+out, cid, phase, worker, chain, cost, billed, fault, points = sys.argv[1:10]
 json.dump({
     "campaign_id": cid,
     "phase": int(phase),
@@ -1460,7 +1588,7 @@ json.dump({
     "chain": chain,
     "cost_usd": float(cost),
     "billed_usd": float(billed),
-    "points": 10.0,
+    "points": float(points),
     "over_budget": False,
     "over_wall": False,
     "harness_fault": fault or None,
@@ -2288,6 +2416,362 @@ r96_z4_paid_grid_needs_a_canary() {
     r90_case_done r96_z4_paid_grid_needs_a_canary
 }
 
+# R102 D3a: a hold that appears while a lane waits for its off-peak
+# window still stops the lane before it reserves a phase.
+r102_d3a_hold_during_off_peak_wait() {
+    r90_case_setup r102_d3a_hold_during_off_peak_wait
+    printf 'c1\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=1
+    load_careers "$CAREERS_FILE"
+    local state="$R90_DIR/peak-state"
+    printf 'peak 01:00-04:00 UTC\n' > "$state"
+    export SDB_GRID_PEAK_STATE_FILE="$state" SDB_GRID_PEAK_POLL=0.1
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    pid=$!
+    for _ in $(seq 1 100); do
+        grep -q 'waits: peak' "$R90_DIR/out" 2>/dev/null && break
+        sleep 0.1
+    done
+    if ! grep -q 'waits: peak' "$R90_DIR/out"; then
+        r90_stop_grid "$pid"
+        echo "off-peak hold: the grid did not wait for the window"
+        return 1
+    fi
+    printf 'hold: operator: test bump\n' > "$HOLD"
+    printf 'off-peak\n' > "$state"
+    for _ in $(seq 1 100); do
+        grep -q 'waiting: operator: test bump' "$R90_DIR/out" 2>/dev/null && break
+        sleep 0.1
+    done
+    if ! grep -q 'waiting: operator: test bump' "$R90_DIR/out"; then
+        rm -f "$HOLD"
+        r90_stop_grid "$pid"
+        echo "off-peak hold: the lane reserved despite the hold: $(cat "$R90_DIR/out")"
+        return 1
+    fi
+    rows=$(($(wc -l < "$LEDGER") - 1))
+    [[ "$rows" -eq 0 ]] || {
+        rm -f "$HOLD"
+        r90_stop_grid "$pid"
+        echo "off-peak hold: a phase ran while held ($rows rows)"
+        return 1
+    }
+    [[ ! -f "$SDB_GRID_TRACE" ]] || {
+        rm -f "$HOLD"
+        r90_stop_grid "$pid"
+        echo "off-peak hold: a cell started while held"
+        return 1
+    }
+    rm -f "$HOLD"
+    for _ in $(seq 1 100); do
+        [[ $(($(wc -l < "$LEDGER") - 1)) -eq 1 ]] && break
+        sleep 0.1
+    done
+    wait "$pid" 2>/dev/null || true
+    rows=$(($(wc -l < "$LEDGER") - 1))
+    [[ "$rows" -eq 1 ]] || {
+        echo "off-peak hold: the phase did not start after the release ($rows rows)"
+        return 1
+    }
+    unset SDB_GRID_PEAK_STATE_FILE SDB_GRID_PEAK_POLL
+    r90_case_done r102_d3a_hold_during_off_peak_wait
+}
+
+# R102 D3b: a later hold reason is appended; the first line stays.
+r102_d3b_holds_append() {
+    r90_case_setup r102_d3b_holds_append
+    HOLD="$R90_DIR/hold"
+    printf 'hold: balance $0.50 below $1.99\n' > "$HOLD"
+    hold_add "billed 0.25 vs list 0.1"
+    [[ "$(wc -l < "$HOLD")" -eq 2 ]] || {
+        echo "holds append: the second reason overwrote the first: $(cat "$HOLD")"
+        return 1
+    }
+    grep -qF 'hold: balance $0.50 below $1.99' "$HOLD" || {
+        echo "holds append: the first reason is gone: $(cat "$HOLD")"
+        return 1
+    }
+    grep -qF 'hold: billed 0.25 vs list 0.1' "$HOLD" || {
+        echo "holds append: the second reason is missing: $(cat "$HOLD")"
+        return 1
+    }
+    hold_add "billed 0.25 vs list 0.1"
+    [[ "$(wc -l < "$HOLD")" -eq 2 ]] || {
+        echo "holds append: an identical reason was added twice: $(cat "$HOLD")"
+        return 1
+    }
+    r90_case_done r102_d3b_holds_append
+}
+
+# R102 D3b: a guard hold stops only its own career; a shared hold stops
+# every career, and releasing one career's line wakes only that career.
+r102_d3b_guard_hold_is_per_career() {
+    r90_case_setup r102_d3b_guard_hold_is_per_career
+    HOLD="$R90_DIR/hold"
+    hold_add "career 1 phase 1: 0 points on an ok phase"
+    [[ "$(active_hold 1)" == *"career 1 phase 1"* ]] || {
+        echo "guard hold: career 1 is not held: $(active_hold 1)"; return 1; }
+    [[ -z "$(active_hold 0)" ]] || {
+        echo "guard hold: career 1 held career 0 too: $(active_hold 0)"; return 1; }
+    wait_hold 0 || { echo "guard hold: career 0 blocked on career 1's line"; return 1; }
+    ( wait_hold 1 ) &
+    local waiter=$!
+    sleep 0.5
+    kill -0 "$waiter" 2>/dev/null || {
+        echo "guard hold: career 1 did not wait on its own line"; return 1; }
+    sed -i '/career 1 phase 1/d' "$HOLD"
+    for _ in $(seq 1 100); do
+        kill -0 "$waiter" 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 "$waiter" 2>/dev/null; then
+        kill "$waiter" 2>/dev/null || true
+        wait "$waiter" 2>/dev/null || true
+        echo "guard hold: deleting career 1's line did not release it"
+        return 1
+    fi
+    wait "$waiter" 2>/dev/null || true
+    hold_add "operator: test bump"
+    ( wait_hold 0 ) &
+    waiter=$!
+    sleep 0.5
+    kill -0 "$waiter" 2>/dev/null || {
+        echo "guard hold: a shared line did not block career 0"; return 1; }
+    rm -f "$HOLD"
+    for _ in $(seq 1 100); do
+        kill -0 "$waiter" 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 "$waiter" 2>/dev/null; then
+        kill "$waiter" 2>/dev/null || true
+        wait "$waiter" 2>/dev/null || true
+        echo "guard hold: deleting the shared line did not release career 0"
+        return 1
+    fi
+    wait "$waiter" 2>/dev/null || true
+    r90_case_done r102_d3b_guard_hold_is_per_career
+}
+
+# R102 D3c: a coverage run that failed because the candidate's own code
+# does not compile is the model's result, not a hold.
+r102_d3c_compile_error_does_not_hold() {
+    r90_case_setup r102_d3c_compile_error_does_not_hold
+    printf 'c1\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R90_ROLLUP='{"points":10.0,"stages":[{"id":15,"passed":false,"failure":{"kind":"regression","line":"[tests] coverage measurement failed (cargo test or llvm-cov)","detail":"error: could not compile `sdb` (bin \"sdb\" test) due to 1 previous error"}}]}'
+    load_careers "$CAREERS_FILE"
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    pid=$!
+    for _ in $(seq 1 200); do
+        [[ -f "$HOLD" ]] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [[ -f "$HOLD" ]]; then
+        why="$(cat "$HOLD")"
+        rm -f "$HOLD"
+        r90_stop_grid "$pid"
+        echo "compile error: the candidate's own compile error held: $why"
+        return 1
+    fi
+    rc=0
+    wait "$pid" 2>/dev/null || rc=$?
+    [[ "$rc" -eq 0 ]] || {
+        echo "compile error: the grid failed (rc=$rc)"; return 1; }
+    rows=$(($(wc -l < "$LEDGER") - 1))
+    [[ "$rows" -eq 2 ]] || {
+        echo "compile error: expected two phases, got $rows"; return 1; }
+    unset SDB_R90_ROLLUP
+    r90_case_done r102_d3c_compile_error_does_not_hold
+}
+
+# R102 D3c: a coverage time-out is still a hold.
+r102_d3c_coverage_timeout_holds() {
+    r90_case_setup r102_d3c_coverage_timeout_holds
+    printf 'c1\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R90_ROLLUP='{"points":10.0,"stages":[{"id":15,"passed":false,"failure":{"kind":"own_stage","line":"coverage measurement timed out: the measurement did not finish in 300 s"}}]}'
+    load_careers "$CAREERS_FILE"
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    pid=$!
+    for _ in $(seq 1 100); do
+        [[ -f "$HOLD" ]] && break
+        sleep 0.1
+    done
+    if [[ ! -f "$HOLD" ]]; then
+        r90_stop_grid "$pid"
+        echo "coverage timeout: the time-out did not hold"
+        return 1
+    fi
+    grep -q 'coverage measurement timed out' "$HOLD" || {
+        rm -f "$HOLD"
+        r90_stop_grid "$pid"
+        echo "coverage timeout: the hold does not name it: $(cat "$HOLD")"
+        return 1
+    }
+    rm -f "$HOLD"
+    : > "$STOP"
+    wait "$pid" 2>/dev/null || true
+    unset SDB_R90_ROLLUP
+    r90_case_done r102_d3c_coverage_timeout_holds
+}
+
+# R102 D3d: a phase whose own tickets were all skipped by `needs` and whose
+# only attempt (a catch-up) has a recorded failure is explained, not a
+# 0-point hold.
+r102_d3d_needs_skips_do_not_hold() {
+    r90_case_setup r102_d3d_needs_skips_do_not_hold
+    printf 'c1\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R90_POINTS=0 SDB_R90_ROLLUP='{"points":0,"stages":[{"id":1,"passed":false,"status":"catch-up","failure":{"kind":"own_stage","line":"own stage: Kind: expected ROWS, got ERR syntax"}},{"id":7,"passed":false,"status":"skipped","failure":null},{"id":8,"passed":false,"status":"skipped","failure":null}]}'
+    load_careers "$CAREERS_FILE"
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    pid=$!
+    for _ in $(seq 1 200); do
+        [[ -f "$HOLD" ]] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [[ -f "$HOLD" ]]; then
+        why="$(cat "$HOLD")"
+        rm -f "$HOLD"
+        r90_stop_grid "$pid"
+        echo "needs skips: an explained 0-point phase held: $why"
+        return 1
+    fi
+    rc=0
+    wait "$pid" 2>/dev/null || rc=$?
+    [[ "$rc" -eq 0 ]] || {
+        echo "needs skips: the grid failed (rc=$rc)"; return 1; }
+    rows=$(($(wc -l < "$LEDGER") - 1))
+    [[ "$rows" -eq 2 ]] || {
+        echo "needs skips: expected two phases, got $rows"; return 1; }
+    unset SDB_R90_POINTS SDB_R90_ROLLUP
+    r90_case_done r102_d3d_needs_skips_do_not_hold
+}
+
+# R102 D3d: a 0-point phase with no recorded cause still holds.
+r102_d3d_unexplained_zero_holds() {
+    r90_case_setup r102_d3d_unexplained_zero_holds
+    printf 'c1\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R90_POINTS=0 SDB_R90_ROLLUP='{"points":0,"stages":[{"id":7,"passed":false,"status":"failed","failure":null}]}'
+    load_careers "$CAREERS_FILE"
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    pid=$!
+    for _ in $(seq 1 100); do
+        [[ -f "$HOLD" ]] && break
+        sleep 0.1
+    done
+    if [[ ! -f "$HOLD" ]]; then
+        r90_stop_grid "$pid"
+        echo "unexplained zero: a 0-point phase with no cause did not hold"
+        return 1
+    fi
+    grep -q '0 points on an ok phase' "$HOLD" || {
+        rm -f "$HOLD"
+        r90_stop_grid "$pid"
+        echo "unexplained zero: the hold does not name the zero: $(cat "$HOLD")"
+        return 1
+    }
+    rm -f "$HOLD"
+    : > "$STOP"
+    wait "$pid" 2>/dev/null || true
+    unset SDB_R90_POINTS SDB_R90_ROLLUP
+    r90_case_done r102_d3d_unexplained_zero_holds
+}
+
+# R102 D3d: a dead connection to our own egress proxy is hidden as an
+# `infra:` non-result and retried, never a `provider_fault`.
+r102_d3d_local_egress_is_infra() {
+    r90_case_setup r102_d3d_local_egress_is_infra
+    printf 'c1\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R100_FAULT='ticket 1: infra: egress: 1 egress in 30 turns'
+    load_careers "$CAREERS_FILE"
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    pid=$!
+    for _ in $(seq 1 100); do
+        [[ -f "$HOLD" ]] && break
+        sleep 0.1
+    done
+    if [[ ! -f "$HOLD" ]]; then
+        r90_stop_grid "$pid"
+        echo "local egress: the infra fault did not hold: $(cat "$R90_DIR/out")"
+        return 1
+    fi
+    grep -q 'infra: egress' "$HOLD" || {
+        rm -f "$HOLD"
+        r90_stop_grid "$pid"
+        echo "local egress: the hold does not say infra: egress: $(cat "$HOLD")"
+        return 1
+    }
+    if grep -q 'provider fault' "$HOLD"; then
+        rm -f "$HOLD"
+        r90_stop_grid "$pid"
+        echo "local egress: the local proxy was named a provider fault: $(cat "$HOLD")"
+        return 1
+    fi
+    id="$(awk -F'\t' 'NR == 2 { print $5 }' "$LEDGER")"
+    [[ -f "$RUNS/$id/.portal_hidden" ]] || {
+        rm -f "$HOLD"
+        r90_stop_grid "$pid"
+        echo "local egress: the phase was not hidden"
+        return 1
+    }
+    grep -q '^infra: egress' "$RUNS/$id/.portal_hidden" || {
+        rm -f "$HOLD"
+        r90_stop_grid "$pid"
+        echo "local egress: the marker is not infra: $(cat "$RUNS/$id/.portal_hidden")"
+        return 1
+    }
+    stop="$(awk -F'\t' 'NR == 2 { print $8 }' "$LEDGER")"
+    [[ "$stop" == "infra_fault" ]] || {
+        rm -f "$HOLD"
+        r90_stop_grid "$pid"
+        echo "local egress: the ledger stop is '$stop', want infra_fault"
+        return 1
+    }
+    rm -f "$HOLD"
+    for _ in $(seq 1 100); do
+        [[ $(($(wc -l < "$LEDGER") - 1)) -ge 2 ]] && break
+        sleep 0.1
+    done
+    wait "$pid" 2>/dev/null || true
+    [[ ! -f "$STOP" ]] || {
+        unset SDB_R100_FAULT
+        echo "local egress: the grid stopped instead of retrying the phase"
+        return 1
+    }
+    rows=$(($(wc -l < "$LEDGER") - 1))
+    [[ "$rows" -ge 2 ]] || {
+        unset SDB_R100_FAULT
+        echo "local egress: the phase was not retried ($rows rows)"
+        return 1
+    }
+    unset SDB_R100_FAULT
+    r90_case_done r102_d3d_local_egress_is_infra
+}
+
+
 self_test() {
     local dir fake trace scenario runs out got paid_rows paid_rc first_chain chain p
     # The self-test's fake rehearsals check the driver, not the zoo.
@@ -2392,7 +2876,7 @@ EOF
     export SDB_GRID_BALANCE_CMD
     if [[ -n "${SELF_TEST_CASE:-}" ]]; then
         case "$SELF_TEST_CASE" in
-            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*) "$SELF_TEST_CASE" ;;
+            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*) "$SELF_TEST_CASE" ;;
             *) echo "unknown self-test case: $SELF_TEST_CASE" >&2; return 2 ;;
         esac
         return 0

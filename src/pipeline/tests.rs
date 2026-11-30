@@ -5934,3 +5934,31 @@ fn r100_b1_proxy_gone_not_graded() {
         "{harness:?}"
     );
 }
+
+/// R102 D3d: a dead connection to our own egress proxy is an infrastructure
+/// fault with the `infra: egress` marker the grid retries on; the provider's
+/// own dead connection stays a provider fault.
+#[test]
+fn r102_d3d_local_egress_is_infra_not_provider() {
+    let local = anyhow::Error::new(crate::sandbox::omp::OmpProviderFaultError {
+        reason: "the local egress proxy failed after 2 resumes".to_string(),
+        partial_stats: Default::default(),
+        started: true,
+        local_egress: true,
+    });
+    let (billing, provider, harness) = agent_error_end_for_test(&local);
+    assert!(billing.is_none());
+    assert!(provider.is_none(), "the local proxy is not the provider");
+    let harness = harness.expect("an infrastructure fault");
+    assert!(harness.starts_with("infra: egress: "), "{harness}");
+
+    let provider_side = anyhow::Error::new(crate::sandbox::omp::OmpProviderFaultError {
+        reason: "provider transport failed after 2 resumes".to_string(),
+        partial_stats: Default::default(),
+        started: true,
+        local_egress: false,
+    });
+    let (_, provider, harness) = agent_error_end_for_test(&provider_side);
+    assert!(provider.is_some());
+    assert!(harness.is_none());
+}

@@ -576,6 +576,9 @@ pub struct OmpProviderFaultError {
     pub reason: String,
     pub partial_stats: OmpSessionStats,
     pub started: bool,
+    /// R102 D3d: the dead connection was to our own egress allowlist proxy
+    /// (`egress-proxy`), not the provider. That is an infrastructure fault.
+    pub local_egress: bool,
 }
 
 impl std::fmt::Display for OmpProviderFaultError {

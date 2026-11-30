@@ -1587,12 +1587,20 @@ fn insensitive_suite_error(stage: u32, narrow: bool) -> String {
 fn agent_error_end(e: &anyhow::Error) -> AgentErrorEnd {
     use crate::sandbox::omp::{OmpBillingError, OmpExecutionError, OmpProviderFaultError};
     if let Some(pf) = e.downcast_ref::<OmpProviderFaultError>() {
+        // R102 D3d: a dead connection to our own egress proxy is
+        // infrastructure; the grid hides it with an `infra:` marker and
+        // retries the phase (D2), never as a provider fault.
+        let (provider_fault, harness_fault) = if pf.local_egress {
+            (None, Some(format!("infra: egress: {}", pf.reason)))
+        } else {
+            (Some(pf.reason.clone()), None)
+        };
         return AgentErrorEnd {
             partial: pf.partial_stats.clone(),
             started: pf.started,
             billing: None,
-            provider_fault: Some(pf.reason.clone()),
-            harness_fault: None,
+            provider_fault,
+            harness_fault,
         };
     }
     if let Some(be) = e.downcast_ref::<OmpBillingError>() {
