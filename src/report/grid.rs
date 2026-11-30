@@ -381,15 +381,11 @@ fn merge_stage_records(cells: &[&RawCell], spec: Option<&CampaignSpec>) -> Vec<S
         let Some(parsed) = cell.parsed.as_ref() else {
             continue;
         };
-        for rec in &parsed.stages {
-            let owner = spec
-                .and_then(|s| campaign::phase_of(s, rec.id))
-                .map(|p| p.id);
-            match (cell.phase, owner) {
-                (Some(phase), Some(owner)) if phase != owner => continue,
-                _ => out.push(rec.clone()),
-            }
-        }
+        // R101 C3: a catch-up pass (an earlier ticket re-passed in a
+        // later cell) counts. `unique_stage_records` keeps the best record
+        // per id, so the cumulative suite's repeats are not double-counted.
+        let _ = spec;
+        out.extend(parsed.stages.iter().cloned());
     }
     out
 }
@@ -1364,16 +1360,11 @@ fn summary_cards(
     // max_by on points; the best points per dollar is each model's
     // median pts/$ across its careers.
     let top = groups.first();
+    // R101 C3: the card and the row use one formula: the median career's
+    // points per dollar (not the median of the careers' ratios).
     let best_ppd = groups
         .iter()
-        .filter_map(|g| {
-            let values: Vec<f64> = g
-                .careers
-                .iter()
-                .filter_map(|i| cells[*i].points_per_dollar())
-                .collect();
-            median(&sorted_unique(values.into_iter())).map(|v| (*g, v))
-        })
+        .filter_map(|g| cells[g.median].points_per_dollar().map(|v| (*g, v)))
         .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
     let cheapest = ranked
         .iter()
@@ -1602,7 +1593,7 @@ fn bill_explanation(items: &[String]) -> String {
         "Scores and the $0.99 per phase limit use each model's <b>base</b> price list; the billed figure is what OpenRouter actually charged.",
     );
     if !items.is_empty() {
-        s.push_str(" The gap is the providers' surcharges: ");
+        s.push_str(" Measured billed / scored: ");
         s.push_str(&items.join("; "));
         s.push('.');
     }
@@ -1846,6 +1837,7 @@ fn render_board(cells: &[CareerCell]) -> String {
     h.push_str(&earlier_section(cells, &groups, &colours));
     let bill_items: Vec<String> = groups
         .iter()
+        .filter(|g| g.current)
         .filter_map(|g| {
             let med = &cells[g.median];
             bill_item(&g.model, med.cost, med.billed.or(med.model_billed))
@@ -2195,8 +2187,6 @@ fn variance_rows(
                 let lo = vals.iter().copied().fold(f64::INFINITY, f64::min);
                 let hi = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 spreads.push(hi - lo);
-            } else if vals.len() == 1 {
-                spreads.push(0.0);
             }
             if let Some(m) = value(&cells[g.median]) {
                 medians.push(m);
@@ -3046,8 +3036,20 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             .collect::<String>();
         ticket_rows.push_str(&format!("<tr>{}{cells}</tr>", model_cell(model, &colours)));
     }
+    // R101 C4: the regression sentence is computed, never asserted.
+    let any_ranked = cells.iter().any(|c| c.finished && c.key.current_rules);
+    let regression_note = if cells
+        .iter()
+        .any(|c| c.regression_free < c.tickets_passed() as u32)
+    {
+        "Some careers recorded a regression; the rate is per model in the table."
+    } else if !any_ranked {
+        "No ranked career yet."
+    } else {
+        "No ranked career recorded a regression: every passed ticket stayed green, so each model's rate is 100.0%."
+    };
     h.push_str(&format!(
-        "<section id=\"tickets\"><h2>Per-ticket pass share</h2><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th><th>12</th><th>13</th><th>14</th><th>15</th><th>16</th><th>17</th><th>18</th><th>19</th><th>20</th></tr></thead><tbody>{ticket_rows}</tbody></table></div><h3>Cost and robustness</h3><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th class=\"num\">$ / ticket (min / median / max)</th><th class=\"num\">Regression-free rate</th><th class=\"num\">Spend (list / billed)</th></tr></thead><tbody>{metrics}</tbody></table></div><div class=\"mut\">{bill_note} The cap counts list price. Billed is the provider's own charge, recorded from round 67 on; the v2 careers ran unpinned (+11% billed over list overall). No career recorded a regression: every passed ticket stayed green, so each model's rate is 100.0%.</div></section>"
+        "<section id=\"tickets\"><h2>Per-ticket pass share</h2><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th><th>12</th><th>13</th><th>14</th><th>15</th><th>16</th><th>17</th><th>18</th><th>19</th><th>20</th></tr></thead><tbody>{ticket_rows}</tbody></table></div><h3>Cost and robustness</h3><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th class=\"num\">$ / ticket (min / median / max)</th><th class=\"num\">Regression-free rate</th><th class=\"num\">Spend (list / billed)</th></tr></thead><tbody>{metrics}</tbody></table></div><div class=\"mut\">{bill_note} The cap counts list price. Billed is the provider's own charge, recorded from round 67 on. {regression_note}</div></section>"
     ));
     let stability = rank_stability(cells, &groups);
     let mut h2h_rows = String::new();
@@ -4099,6 +4101,98 @@ mod tests {
         assert_eq!(cs.len(), 1, "the retry career is missing: {cs:?}");
         assert!(cs[0].finished, "the retry is not a complete career: {cs:?}");
         assert_eq!(cs[0].phase, Some(4));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101 C3: a catch-up pass (an earlier ticket re-passed later) counts
+    /// in the regression-free share.
+    #[test]
+    fn r101_c3_catch_up_counts() {
+        let (base, runs, _out) = fixture("r101c3catch");
+        career(&runs, "c1", "m", [10.0; 4], [0.01; 4]);
+        let p2 = runs.join("campaign_c1_p2/campaign.json");
+        let mut v: Value = serde_json::from_str(&read(&p2)).unwrap();
+        for st in v["stages"].as_array_mut().unwrap() {
+            if st["id"] == 9 {
+                st["passed"] = serde_json::json!(false);
+            }
+        }
+        fs::write(&p2, v.to_string()).unwrap();
+        let p3 = runs.join("campaign_c1_p3/campaign.json");
+        let mut v: Value = serde_json::from_str(&read(&p3)).unwrap();
+        v["stages"].as_array_mut().unwrap().push(stage(9));
+        fs::write(&p3, v.to_string()).unwrap();
+        let cs = careers(runs.to_str().unwrap());
+        assert_eq!(cs.len(), 1);
+        assert_eq!(
+            cs[0].regression_free, 21,
+            "the catch-up pass was dropped: {cs:?}"
+        );
+        assert_eq!(cs[0].tickets_passed(), 21);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101 C3: one career has no within-model spread.
+    #[test]
+    fn r101_c3_single_career_spread() {
+        let (base, runs, _out) = fixture("r101c3spread");
+        career(&runs, "c1", "m", [10.0; 4], [0.01; 4]);
+        let cells = careers(runs.to_str().unwrap());
+        let groups = model_groups(&cells);
+        let current: Vec<&ModelGroup> = groups.iter().filter(|g| g.current).collect();
+        let vars = variance_rows(&cells, &current);
+        assert!(
+            vars.is_empty(),
+            "a single career was given a zero spread: {vars:?}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101 C3: the card and the row use the median career's points per
+    /// dollar, one formula.
+    #[test]
+    fn r101_c3_one_ppd() {
+        let (base, runs, out) = fixture("r101c3ppd");
+        // 10/1, 100/20, 20/1: the median career (20 points) is 20 pts/$;
+        // the median of the ratios would be 10.
+        career(&runs, "a", "m", [2.5; 4], [0.25; 4]);
+        career(&runs, "b", "m", [25.0; 4], [5.0; 4]);
+        career(&runs, "c", "m", [5.0; 4], [0.25; 4]);
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("index.html"));
+        let card = &html[pos(&html, "data-card=\"best-ppd\"")..];
+        let card = &card[..pos(card, "</div></div>")];
+        assert!(
+            card.contains("20.0 pts/$"),
+            "the card uses another formula: {card}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R101 C4: the ticket note says a regression happened when the data
+    /// says so, never the hard-coded "no regression".
+    #[test]
+    fn r101_c4_notes_from_data() {
+        let (base, runs, out) = fixture("r101c4");
+        career(&runs, "c1", "m", [10.0; 4], [0.01; 4]);
+        career(&runs, "c2", "m", [10.0; 4], [0.01; 4]);
+        career(&runs, "c3", "m", [10.0; 4], [0.01; 4]);
+        for phase in 1..=4 {
+            let path = runs.join(format!("campaign_c1_p{phase}/campaign.json"));
+            let mut v: Value = serde_json::from_str(&read(&path)).unwrap();
+            v["stages"][0]["regressed"] = serde_json::json!([7]);
+            fs::write(&path, v.to_string()).unwrap();
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("results.html"));
+        assert!(
+            html.contains("Some careers recorded a regression"),
+            "the computed regression note is missing: {html}"
+        );
+        assert!(
+            !html.contains("No ranked career recorded a regression"),
+            "the hard-coded note survived: {html}"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
