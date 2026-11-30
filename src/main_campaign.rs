@@ -61,17 +61,6 @@ async fn phase_perf(workdir: PathBuf, phase: u32) -> PerfScore {
     }
 }
 
-/// R101 C4: a deadline is "too slow", never "wrong".
-fn workload_label(w: &subdollarbench::verifier::sql::perfscore::WorkloadResult) -> &'static str {
-    if w.correct {
-        ""
-    } else if w.note.as_deref().is_some_and(|n| n.contains("too slow")) {
-        " (too slow)"
-    } else {
-        " (wrong)"
-    }
-}
-
 fn append_live_log(cdir: &Path, line: &str) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -1004,7 +993,11 @@ pub async fn run(
             };
             if perf.score.is_some() {
                 for w in &perf.workloads {
-                    line.push_str(&format!(" {} {:.3}{}", w.id, w.ratio, workload_label(w)));
+                    let label = subdollarbench::verifier::sql::perfscore::outcome_label(w);
+                    line.push_str(&format!(" {} {:.3}", w.id, w.ratio));
+                    if label != "ok" {
+                        line.push_str(&format!(" ({label})"));
+                    }
                 }
             }
             println!("{line}");
@@ -2233,10 +2226,19 @@ mod r101_tests {
             note: Some("too slow: the workload deadline passed after 3 queries".to_string()),
             harness_fault: false,
         };
-        assert_eq!(workload_label(&w), " (too slow)");
+        assert_eq!(
+            subdollarbench::verifier::sql::perfscore::outcome_label(&w),
+            "too slow"
+        );
         w.note = Some("the candidate answered wrong".to_string());
-        assert_eq!(workload_label(&w), " (wrong)");
+        assert_eq!(
+            subdollarbench::verifier::sql::perfscore::outcome_label(&w),
+            "wrong"
+        );
         w.correct = true;
-        assert_eq!(workload_label(&w), "");
+        assert_eq!(
+            subdollarbench::verifier::sql::perfscore::outcome_label(&w),
+            "ok"
+        );
     }
 }

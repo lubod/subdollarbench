@@ -646,3 +646,26 @@ fn r63_f1_host_start_failure_is_harness() {
     assert!(matches!(result, Err(StartFailure::Candidate(_))));
     assert_eq!(calls, 1, "a broken candidate image does not retry");
 }
+
+/// R101-4: the CLI line says "too slow" for a deadline, not "NO".
+#[test]
+fn r101_c4_render_deadline_label() {
+    let score = PerfScore {
+        workloads: vec![WorkloadResult {
+            id: "W1".to_string(),
+            metric: "latency".to_string(),
+            reference: 1.0,
+            candidate: 0.0,
+            ratio: 0.1,
+            correct: false,
+            numbers: Default::default(),
+            note: Some("too slow: the workload deadline passed after 3 queries".to_string()),
+            harness_fault: false,
+        }],
+        score: Some(0.1),
+        error: None,
+    };
+    let text = render(&score);
+    assert!(text.contains("too slow"), "{text}");
+    assert!(!text.contains("correct NO"), "{text}");
+}

@@ -1747,6 +1747,17 @@ pub fn run_workspace_at(
     ))
 }
 
+/// R101-4: one label for a workload's outcome in both places.
+pub fn outcome_label(w: &WorkloadResult) -> &'static str {
+    if w.correct {
+        "ok"
+    } else if w.note.as_deref().is_some_and(|n| n.contains("too slow")) {
+        "too slow"
+    } else {
+        "wrong"
+    }
+}
+
 /// The human line(s) for the CLI and the campaign log.
 pub fn render(score: &PerfScore) -> String {
     let mut out = match score.score {
@@ -1758,11 +1769,11 @@ pub fn render(score: &PerfScore) -> String {
     };
     for w in &score.workloads {
         out.push_str(&format!(
-            "  {} {:10} ratio {:6.3}  correct {}\n",
+            "  {} {:10} ratio {:6.3}  {}\n",
             w.id,
             w.metric,
             w.ratio,
-            if w.correct { "yes" } else { "NO" }
+            outcome_label(w)
         ));
         for (k, v) in &w.numbers {
             out.push_str(&format!("      {k}: {v:.6}\n"));
