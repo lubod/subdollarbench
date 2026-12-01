@@ -3137,6 +3137,8 @@ fn r100_b1_transport_driver() {
             .downcast_ref::<OmpProviderFaultError>()
             .unwrap_or_else(|| panic!("{name}: not a provider fault: {err}"));
         assert!(fault.started, "{name}");
+        // R102 D3d: only the DNS failure names our own egress proxy.
+        assert_eq!(fault.local_egress, name == "transport_dead", "{name}");
         assert_eq!((retries, runs.as_str()), (2, "3"), "{name}");
     }
 
@@ -3195,6 +3197,7 @@ fn r100_b1_dead_session_is_fault() {
         reason: "provider transport failed after 2 resumes".to_string(),
         partial_stats: Default::default(),
         started: true,
+        local_egress: false,
     });
     let (billing, provider_fault, _) = crate::pipeline::agent_error_end_for_test(&err);
     assert!(billing.is_none());

@@ -1013,7 +1013,7 @@ impl LeaderboardManager {
             // Mark trial subruns hidden so run lists show the consolidated parent
             let trial_runs_dir = crate::report::RunArchiver::resolve_runs_dir();
             for sub in subrun_results {
-                let _ = crate::report::portal::set_hidden(&trial_runs_dir, &sub.id, true);
+                let _ = crate::report::portal::set_hidden(&trial_runs_dir, &sub.id, true, None);
             }
 
             // Select the best scored trial (highest pass rate, then highest

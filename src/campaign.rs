@@ -801,6 +801,32 @@ pub fn phase_of(spec: &CampaignSpec, stage: u32) -> Option<&PhaseSpec> {
     spec.phases.iter().find(|p| p.stages.contains(&stage))
 }
 
+/// R102-6: the `.portal_hidden` text of a non-result. Only the marker's
+/// own words count: `provider fault` or `infra:` at the start of the first
+/// line, or `infra:` at the start of a `reason:` line. A `guard:` line
+/// carries the candidate's failure text, so it never frees a chain, and a
+/// candidate that prints `infra:` elsewhere in its output does not either.
+fn marker_frees_chain(text: &str) -> bool {
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or("").trim_start();
+    if first.starts_with("guard:") || first.starts_with("stop: guard:") {
+        return false;
+    }
+    if first.starts_with("provider fault") || first.starts_with("infra:") {
+        return true;
+    }
+    for line in lines {
+        let Some(reason) = line.trim_start().strip_prefix("reason:") else {
+            continue;
+        };
+        let reason = reason.trim_start();
+        if reason.starts_with("infra:") || reason.starts_with("provider fault") {
+            return true;
+        }
+    }
+    false
+}
+
 /// R1: any cell that names `chain_id` in `chain_from` uses up the chain.
 /// This counts running, cancelled, crashed and unfinished cells; only a
 /// harness-faulted cell (a non-result) is ignored. It reads the rollup when
@@ -844,11 +870,13 @@ pub fn chain_already_used(runs_dir: &std::path::Path, chain_id: &str) -> Option<
         }
         // R90 M3: a cell the grid hid as a provider fault or killed on a
         // live fault is a non-result too, so its phase can be rerun on the
-        // same chain. The marker alone is not enough: a comparison cell is
-        // hidden with a plain "hidden" note (R79 F4) and a genuine result
-        // still uses its chain.
-        let provider_hidden = std::fs::read_to_string(e.path().join(".portal_hidden"))
-            .map(|t| t.contains("provider fault"))
+        // same chain. R102 D2/R102-6: an `infra:` marker (a killed phase,
+        // a dead egress proxy) is a non-result as well, but the marker
+        // must say so at its start (or on its `reason:` line); a guard
+        // marker carries the candidate's failure text and never frees a
+        // chain.
+        let fault_hidden = std::fs::read_to_string(e.path().join(".portal_hidden"))
+            .map(|t| marker_frees_chain(&t))
             .unwrap_or(false);
         let live_stopped = e.path().join(".live_stop").is_file();
         let faulted = rollup
@@ -866,7 +894,7 @@ pub fn chain_already_used(runs_dir: &std::path::Path, chain_id: &str) -> Option<
                 .and_then(|s| s.pointer("/rollup/harness_fault"))
                 .filter(|v| !v.is_null())
                 .is_some()
-            || provider_hidden
+            || fault_hidden
             || live_stopped;
         if faulted {
             continue;
@@ -3964,20 +3992,10 @@ pub fn git_commit_stage(
     title: &str,
     verdict: &str,
 ) -> Result<(String, String)> {
+    // R102-1: every call runs in the sandbox image; the workspace's
+    // `.git` is untrusted and must never run host programs.
     let git = |args: &[&str]| -> Result<String> {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(workdir)
-            .output()
-            .with_context(|| format!("run git {:?} in {}", args, workdir.display()))?;
-        if !out.status.success() {
-            bail!(
-                "git {:?} failed: {}",
-                args,
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+        crate::hostgit::run_in(workdir, args).map_err(|e| anyhow::anyhow!(e))
     };
     if !workdir.join(".git").is_dir() {
         git(&["init", "-q"])?;
@@ -3986,8 +4004,7 @@ pub fn git_commit_stage(
     // FEEDBACK_REPORT.md is deleted around every attempt, and the ignore
     // entry keeps a legacy copy from being re-added or resurrected by a
     // rollback. Rewriting keeps workspaces created before this rule in step.
-    let ignore = workdir.join(".gitignore");
-    let mut text = std::fs::read_to_string(&ignore).unwrap_or_default();
+    let mut text = crate::workspace::read_owned(workdir, ".gitignore").unwrap_or_default();
     for line in [
         "target/",
         "node_modules/",
@@ -4010,7 +4027,7 @@ pub fn git_commit_stage(
             text.push('\n');
         }
     }
-    std::fs::write(&ignore, &text)?;
+    crate::workspace::write_owned(workdir, ".gitignore", &text, None)?;
     // A copy tracked before this rule leaves the index now.
     git(&[
         "rm",
@@ -4021,8 +4038,9 @@ pub fn git_commit_stage(
     ])?;
     git(&["add", "-A"])?;
     let msg = format!("stage {stage}: {title} [{verdict}]");
-    let commit = std::process::Command::new("git")
-        .args([
+    crate::hostgit::run_in(
+        workdir,
+        &[
             "-c",
             "user.name=subdollarbench",
             "-c",
@@ -4032,16 +4050,9 @@ pub fn git_commit_stage(
             "--allow-empty",
             "-m",
             &msg,
-        ])
-        .current_dir(workdir)
-        .output()
-        .context("run git commit")?;
-    if !commit.status.success() {
-        bail!(
-            "git commit failed: {}",
-            String::from_utf8_lossy(&commit.stderr).trim()
-        );
-    }
+        ],
+    )
+    .map_err(|e| anyhow::anyhow!("git commit failed: {e}"))?;
     let hash = git(&["rev-parse", "--short", "HEAD"])?.trim().to_string();
     let stat = git(&["show", "--stat", "--format=%h %s", "HEAD"])?;
     Ok((hash, stat))
@@ -4099,18 +4110,18 @@ fn copy_dir_inner(src: &Path, dst: &Path, include_git: bool) -> Result<()> {
 
 /// Full patch of the latest stage commit (evidence for review).
 pub fn git_head_patch(workdir: &Path) -> Result<String> {
-    let out = std::process::Command::new("git")
-        .args(["format-patch", "-1", "--stdout", "HEAD"])
-        .current_dir(workdir)
-        .output()
-        .context("run git format-patch")?;
-    if !out.status.success() {
-        bail!(
-            "git format-patch failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    crate::hostgit::run_in(
+        workdir,
+        &[
+            "format-patch",
+            "-1",
+            "--stdout",
+            "--no-ext-diff",
+            "--no-textconv",
+            "HEAD",
+        ],
+    )
+    .map_err(|e| anyhow::anyhow!("git format-patch failed: {e}"))
 }
 
 #[cfg(test)]

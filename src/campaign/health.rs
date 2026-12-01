@@ -270,6 +270,21 @@ pub fn health_from_live_log(text: &str) -> PhaseHealth {
             ref_refused_in_block = false;
             continue;
         }
+        // R102 D5: grading is not a turn. A turn left open when the agent
+        // stopped (no [TELEMETRY]) ends at the grading start, not at the
+        // next session's clock or the log's end, so a long verification is
+        // never counted as a slow turn.
+        if line.contains("[GRADING] start") {
+            judge_open_turn(
+                &mut h,
+                turn_start.take(),
+                clock(line).or(last_event),
+                has_response,
+                has_tool,
+                &mut deltas,
+            );
+            continue;
+        }
         // R79-1: the opencode step's end judges the turn and its time.
         if line.contains("[TELEMETRY] turn=") {
             if let Some(start) = turn_start.take() {
@@ -297,15 +312,23 @@ pub fn health_from_live_log(text: &str) -> PhaseHealth {
             ref_refused_in_block = false;
             continue;
         }
+        let lower_line = line.to_ascii_lowercase();
+        let json_error =
+            line.contains("\"type\":\"error\"") || line.contains("\"type\": \"error\"");
         if line.contains("provider stream ended with an error")
             || line.contains("Upstream error from")
             // R100 B1: a transport failure is a provider tool error too.
-            || line.to_ascii_lowercase().contains("transport:")
-            || line.to_ascii_lowercase().contains("socket connection was closed")
-            || (line.contains("\"type\":\"error\"")
+            || lower_line.contains("transport:")
+            || lower_line.contains("socket connection was closed")
+            // R102 D5: a structured error event names its class even when
+            // the message has no "transport:" text (getaddrinfo, a dead
+            // egress proxy). One line is one error, whatever else it says.
+            || (json_error
                 && (line.contains("provider.stream")
                     || line.contains("stream broke")
-                    || line.contains("stream ended")))
+                    || line.contains("stream ended")
+                    || line.contains("\"provider.transport\"")
+                    || line.contains("\"provider.internal\"")))
         {
             h.tool_errors += 1;
         }

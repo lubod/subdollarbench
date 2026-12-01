@@ -10,7 +10,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODEL="${1:-${SDB_CANARY_MODEL:-openrouter/thinkingmachines/inkling-small:free}}"
 WORKER="${SDB_CANARY_WORKER:-7}"
+# R102 D4: the canary checks what the paid grid uses, so its default is
+# the grid's harness (opencode), not omp.
+HARNESS="${SDB_CANARY_HARNESS:-opencode}"
 RUNS="${SDB_RUNS_DIR:-$ROOT/runs}"
+IMAGE="$(docker image inspect subdollar-sandbox --format '{{.Id}}' 2>/dev/null || true)"
+IMAGE="${IMAGE:-unknown}"
+HEALTH="unknown"
 FULL="$(cd "$ROOT" && scripts/flake-bar.sh --key)"
 if [[ -n "${SDB_CANARY_DIR:-}" ]]; then
     OUT_DIR="$SDB_CANARY_DIR"
@@ -26,7 +32,10 @@ write_record() {
         echo "commit:  $(cd "$ROOT" && git rev-parse HEAD)"
         echo "key:     $FULL"
         echo "model:   $MODEL"
+        echo "harness: $HARNESS"
+        echo "image:   $IMAGE"
         echo "points:  ${1:-0}"
+        echo "health:  $HEALTH"
         echo "time:    $(date -u +%FT%TZ)"
         echo "RESULT: $2"
     } > "$RECORD"
@@ -38,7 +47,7 @@ trap 'rm -f "$RESULT"' EXIT
 log "free-model phase: $MODEL on worker $WORKER (key $FULL)"
 set +e
 SDB_CELL_SMOKE=1 SDB_CELL_PHASE=1 SDB_CELL_WORKER="$WORKER" \
-SDB_CELL_HARNESS="${SDB_CANARY_HARNESS:-omp}" SDB_CELL_RESULT="$RESULT" \
+SDB_CELL_HARNESS="$HARNESS" SDB_CELL_RESULT="$RESULT" \
 SDB_RUNS_DIR="$RUNS" "$ROOT/scripts/sql-cell.sh" "$MODEL" 0.50 480
 rc=$?
 set -e
@@ -62,6 +71,22 @@ print(
 )
 PY
 )"
+if [[ -n "$id" && -f "$RUNS/$id/health.json" ]]; then
+    HEALTH="$(python3 - "$RUNS/$id/health.json" <<'PY'
+import json, sys
+try:
+    h = json.load(open(sys.argv[1]))
+except Exception:
+    print("unknown")
+    raise SystemExit(0)
+print("turns=%d errors=%d empty=%d" % (
+    int(h.get("turns") or 0),
+    int(h.get("tool_errors") or 0),
+    int(h.get("empty_responses") or 0),
+))
+PY
+)"
+fi
 reason=""
 awk -v p="$points" 'BEGIN { exit !(p > 0) }' || reason="no points"
 [[ "$complete" == "1" ]] || reason="${reason:+$reason; }phase not complete"

@@ -64,7 +64,12 @@ pub fn status_pill_class(status: &str) -> &'static str {
     }
 }
 
-pub fn set_hidden(runs_dir: &Path, run_id: &str, hidden: bool) -> anyhow::Result<bool> {
+pub fn set_hidden(
+    runs_dir: &Path,
+    run_id: &str,
+    hidden: bool,
+    reason: Option<&str>,
+) -> anyhow::Result<bool> {
     let clean = clean_id(run_id).ok_or_else(|| anyhow::anyhow!("invalid run id"))?;
     let dir = runs_dir.join(&clean);
     if !dir.join("manifest.json").exists() {
@@ -72,7 +77,22 @@ pub fn set_hidden(runs_dir: &Path, run_id: &str, hidden: bool) -> anyhow::Result
     }
     let flag = dir.join(PORTAL_HIDDEN_FILE);
     if hidden {
-        std::fs::write(&flag, "hidden\n")?;
+        // R102 D2: a reason makes the marker self-describing (`infra: …`
+        // frees a chain). No reason keeps the old exact "hidden" note, so
+        // a comparison hide still claims its chain.
+        let reason = reason
+            .map(|r| r.trim().chars().take(500).collect::<String>())
+            .filter(|r| !r.is_empty());
+        match reason {
+            Some(r) => std::fs::write(
+                &flag,
+                format!(
+                    "hidden {}\nreason: {r}\n",
+                    Utc::now().format("%Y-%m-%d %H:%M UTC")
+                ),
+            )?,
+            None => std::fs::write(&flag, "hidden\n")?,
+        }
     } else {
         let _ = std::fs::remove_file(&flag);
     }
@@ -2546,7 +2566,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(set_hidden(&runs_dir, "hidden_run_1", true).unwrap());
+        assert!(set_hidden(&runs_dir, "hidden_run_1", true, None).unwrap());
         assert!(is_hidden(&runs_dir, "hidden_run_1"));
         let summary = PortalExporter::export(
             runs_dir.to_str().unwrap(),
@@ -3505,9 +3525,9 @@ mod tests {
         cov_write_run(&runs, "flag_run", "completed", 100.0);
         // Hidden on/off.
         assert!(!is_hidden(&runs, "flag_run"));
-        assert!(set_hidden(&runs, "flag_run", true).unwrap());
+        assert!(set_hidden(&runs, "flag_run", true, None).unwrap());
         assert!(is_hidden(&runs, "flag_run"));
-        assert!(!set_hidden(&runs, "flag_run", false).unwrap());
+        assert!(!set_hidden(&runs, "flag_run", false, None).unwrap());
         assert!(!is_hidden(&runs, "flag_run"));
         // Poisoned on/off, independent of hidden.
         assert!(!is_poisoned(&runs, "flag_run"));
@@ -3519,8 +3539,8 @@ mod tests {
         assert!(is_hidden(&runs, ""));
         assert!(!is_poisoned(&runs, ""));
         assert!(is_hidden(&runs, "."));
-        assert!(set_hidden(&runs, "", true).is_err());
-        assert!(set_hidden(&runs, "ghost", true).is_err());
+        assert!(set_hidden(&runs, "", true, None).is_err());
+        assert!(set_hidden(&runs, "ghost", true, None).is_err());
         assert!(set_poisoned(&runs, "", true).is_err());
         assert!(set_poisoned(&runs, "ghost", true).is_err());
         // Path-ish ids resolve to their final component.

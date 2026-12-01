@@ -4875,6 +4875,46 @@ fn r87_f2_no_backwards_day() {
     );
 }
 
+/// R102 D5: grading is not a turn; a 40-minute stall is. The 60-minute
+/// verification between the agent's last turn and the repair session is
+/// closed at the [GRADING] start marker.
+#[test]
+fn r102_d5_turn_secs_excludes_grading() {
+    let log = "\
+[09:00:00] [BENCH-POLICY] active maxTurns=100
+[09:00:00] [LIVE] Agent initialized
+[09:00:00] [LIVE] Turn 1 started
+[09:40:00] [RESPONSE] the fix is in
+[09:40:00] [GRADING] start
+[10:40:00] [GRADING] end
+[10:41:00] [LIVE] Agent initialized
+[10:41:00] [LIVE] Turn 1 started
+[10:42:00] [RESPONSE] the verdict
+[10:42:00] [TELEMETRY] turn=1 max_turns=100 spent=0.000000 tokens=1
+";
+    let h = health_from_live_log(log);
+    assert_eq!(h.turns, 2, "{h:?}");
+    assert!(
+        (h.turn_secs_max - 2400.0).abs() < 1e-9,
+        "a 40-minute stall is a turn, the 60-minute grading is not: {h:?}"
+    );
+}
+
+/// R102 D5: a JSON transport error event is a tool error even when its
+/// message has no "transport:" text, and one line counts once.
+#[test]
+fn r102_d5_transport_errors_counted() {
+    let log = "\
+[09:00:00] [LOG] {\"type\":\"error\",\"error\":{\"type\":\"provider.transport\",\"message\":\"getaddrinfo ETIMEOUT egress-proxy\"}}
+[09:00:01] [LOG] {\"type\":\"error\",\"error\":{\"type\":\"provider.internal\",\"message\":\"upstream 502\"}}
+[09:00:02] [LOG] {\"type\":\"error\",\"error\":{\"type\":\"unknown\",\"message\":\"Transport: The socket connection was closed unexpectedly\"}}
+[09:00:03] [LOG] {\"type\":\"error\",\"error\":{\"type\":\"provider.internal\",\"message\":\"Transport: upstream reset\"}}
+[09:00:04] [RESPONSE] provider.transport is the JSON class; this prose is not an error
+";
+    let h = health_from_live_log(log);
+    assert_eq!(h.tool_errors, 4, "{h:?}");
+}
+
 /// R79-2: the local stub's captured opencode lines. The stub answered
 /// 429-then-200, 429-always, 402 and a broken stream; the counters read
 /// what opencode actually printed.
@@ -5294,6 +5334,86 @@ fn r93_g5_balance_rechecked_on_release() {
     r90_grid_case("r93_g5_balance_rechecked_on_release");
 }
 
+/// R102 D3a: a hold that arrives during the off-peak wait still wins.
+#[test]
+fn r102_d3a_hold_during_off_peak_wait() {
+    r90_grid_case("r102_d3a_hold_during_off_peak_wait");
+}
+
+/// R102 D3b: hold reasons append, and a guard line stops only its career.
+#[test]
+fn r102_d3b_holds_append() {
+    r90_grid_case("r102_d3b_holds_append");
+}
+
+#[test]
+fn r102_d3b_guard_hold_is_per_career() {
+    r90_grid_case("r102_d3b_guard_hold_is_per_career");
+}
+
+/// R102-2/R102-3: the hold file's line shapes and careers.
+#[test]
+fn r102_d3b_hold_line_shapes() {
+    r90_grid_case("r102_d3b_hold_line_shapes");
+}
+
+/// R102-4: a hold released in peak hours rechecks the window.
+#[test]
+fn r102_d3a_hold_release_rechecks_the_window() {
+    r90_grid_case("r102_d3a_hold_release_rechecks_the_window");
+}
+
+/// R102-5: a fault-kind catch-up and an own-ticket failure do not explain
+/// a 0-point phase.
+#[test]
+fn r102_d3d_fault_kind_holds() {
+    r90_grid_case("r102_d3d_fault_kind_holds");
+}
+
+#[test]
+fn r102_d3d_own_ticket_failure_holds() {
+    r90_grid_case("r102_d3d_own_ticket_failure_holds");
+}
+
+/// R102 D3c/D3d: the guard explains a candidate compile error and a
+/// needs-only zero, and still holds a time-out, an unexplained zero and
+/// a local egress fault (as `infra:`, retried).
+#[test]
+fn r102_d3c_compile_error_does_not_hold() {
+    r90_grid_case("r102_d3c_compile_error_does_not_hold");
+}
+
+#[test]
+fn r102_d3c_coverage_timeout_holds() {
+    r90_grid_case("r102_d3c_coverage_timeout_holds");
+}
+
+#[test]
+fn r102_d3d_needs_skips_do_not_hold() {
+    r90_grid_case("r102_d3d_needs_skips_do_not_hold");
+}
+
+#[test]
+fn r102_d3d_unexplained_zero_holds() {
+    r90_grid_case("r102_d3d_unexplained_zero_holds");
+}
+
+#[test]
+fn r102_d3d_local_egress_is_infra() {
+    r90_grid_case("r102_d3d_local_egress_is_infra");
+}
+
+/// R102 D4: the canary must be healthy and from the grid's harness.
+#[test]
+fn r102_d4_canary_requires_the_grid_harness() {
+    r90_grid_case("r102_d4_canary_requires_the_grid_harness");
+}
+
+#[test]
+fn r102_d4_canary_requires_health() {
+    r90_grid_case("r102_d4_canary_requires_health");
+}
+
 /// R90 M3: the chain exemption needs the fault's reason: a provider-fault
 /// hide and a live stop free the chain; an operator/comparison "hidden"
 /// note does not (a genuine result still uses its chain).
@@ -5337,6 +5457,93 @@ fn r90_m3_hidden_fault_markers_do_not_use_the_chain() {
     assert_eq!(
         chain_already_used(&runs, "campaign_root").as_deref(),
         Some("campaign_plain")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R102 D2: a phase hidden with an `infra:` marker (a killed phase, a dead
+/// egress proxy) is a non-result and frees its chain; a plain hidden
+/// comparison still claims it, so a genuine result is never re-run.
+#[test]
+fn r102_d2_infra_marker_frees_chain() {
+    let dir = std::env::temp_dir().join(format!("sdb-r102-infra-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let runs = dir.join("runs");
+    let make = |name: &str| {
+        let d = runs.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("status.json"),
+            serde_json::json!({
+                "state": "done",
+                "chain_from": "campaign_root",
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    make("campaign_infra");
+    make("campaign_comparison");
+    crate::report::portal::set_campaign_flag(
+        &runs,
+        "campaign_infra",
+        crate::report::portal::PORTAL_HIDDEN_FILE,
+        true,
+        Some("infra: killed before its result"),
+    )
+    .unwrap();
+    let marker = std::fs::read_to_string(runs.join("campaign_infra/.portal_hidden")).unwrap();
+    assert!(marker.contains("infra:"), "{marker}");
+    std::fs::write(runs.join("campaign_comparison/.portal_hidden"), "hidden\n").unwrap();
+    assert_eq!(
+        chain_already_used(&runs, "campaign_root").as_deref(),
+        Some("campaign_comparison"),
+        "the infra marker must not claim the chain"
+    );
+    std::fs::remove_dir_all(runs.join("campaign_comparison")).unwrap();
+    assert_eq!(
+        chain_already_used(&runs, "campaign_root"),
+        None,
+        "the infra-hidden phase must free its chain"
+    );
+
+    // R102-6: only the marker's own words free a chain. A guard marker
+    // carries the candidate's failure text, and a `reason:` that merely
+    // mentions `infra:` later in its text does not.
+    make("campaign_guard");
+    std::fs::write(
+        runs.join("campaign_guard/.portal_hidden"),
+        "guard: stage 1: candidate said infra: and provider fault\n",
+    )
+    .unwrap();
+    assert_eq!(
+        chain_already_used(&runs, "campaign_root").as_deref(),
+        Some("campaign_guard"),
+        "a guard marker must not free a genuine chain"
+    );
+    std::fs::remove_dir_all(runs.join("campaign_guard")).unwrap();
+    make("campaign_reason_text");
+    std::fs::write(
+        runs.join("campaign_reason_text/.portal_hidden"),
+        "hidden 2026-11-30 12:00 UTC\nreason: the guard said infra: later\n",
+    )
+    .unwrap();
+    assert_eq!(
+        chain_already_used(&runs, "campaign_root").as_deref(),
+        Some("campaign_reason_text"),
+        "a reason that only mentions infra: later must not free the chain"
+    );
+    std::fs::remove_dir_all(runs.join("campaign_reason_text")).unwrap();
+    make("campaign_reason_infra");
+    std::fs::write(
+        runs.join("campaign_reason_infra/.portal_hidden"),
+        "hidden 2026-11-30 12:00 UTC\nreason: infra: killed before its result\n",
+    )
+    .unwrap();
+    assert_eq!(
+        chain_already_used(&runs, "campaign_root"),
+        None,
+        "an infra: reason at the start of the reason line frees the chain"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

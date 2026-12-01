@@ -669,3 +669,43 @@ fn r101_c4_render_deadline_label() {
     assert!(text.contains("too slow"), "{text}");
     assert!(!text.contains("correct NO"), "{text}");
 }
+
+/// R102 D5: a client that cannot connect must still meet the barrier. With
+/// the old `connect(...)?`, the main thread waits for a party that never
+/// arrives, holding the grading lock forever.
+#[test]
+fn r102_d5_perf_barrier_no_hang() {
+    let closed = || {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        addr
+    };
+    let per_run = Duration::from_secs(5);
+
+    let addr = closed();
+    let cfg = PerfConfig::small_for_tests();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = w4_side(&addr.to_string(), "t", 4, 0, &cfg, None);
+        let _ = tx.send(r.is_err());
+    });
+    assert_eq!(
+        rx.recv_timeout(per_run),
+        Ok(true),
+        "w4_side hung after every client failed to connect"
+    );
+
+    let addr = closed();
+    let cfg = PerfConfig::small_for_tests();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = w5_side(&addr.to_string(), "t", 0, &cfg);
+        let _ = tx.send(r.is_err());
+    });
+    assert_eq!(
+        rx.recv_timeout(per_run),
+        Ok(true),
+        "w5_side hung after every client failed to connect"
+    );
+}

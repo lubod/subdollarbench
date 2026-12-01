@@ -136,9 +136,8 @@ impl EnvironmentInfo {
         }
         // Same no-su discipline: run git in-process with the repo as cwd.
         let repo = crate::config::get_repo_root();
-        match Command::new("git")
+        match crate::hostgit::command_in(&repo)
             .args(["rev-parse", "--short", "HEAD"])
-            .current_dir(&repo)
             .output()
         {
             Ok(o) => {
@@ -159,9 +158,8 @@ impl EnvironmentInfo {
             return out;
         }
         let repo = crate::config::get_repo_root();
-        match Command::new("git")
+        match crate::hostgit::command_in(&repo)
             .args(["rev-parse", "--abbrev-ref", "HEAD"])
-            .current_dir(&repo)
             .output()
         {
             Ok(o) => {

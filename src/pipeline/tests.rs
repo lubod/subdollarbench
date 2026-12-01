@@ -849,7 +849,7 @@ fn test_git_in_success_and_failure() {
     fs::create_dir_all(&dir).unwrap();
     // Not a repo: the failure must name the git args for diagnosis.
     let err = git_in(&dir, &["rev-parse", "HEAD"]).unwrap_err();
-    assert!(err.contains("rev-parse"), "{err}");
+    assert!(err.to_string().contains("rev-parse"), "{err}");
     let init = std::process::Command::new("git")
         .args(["init", "-q"])
         .current_dir(&dir)
@@ -5859,6 +5859,142 @@ const R100_LIB: &str = "pub fn base() -> i32 { 1 }\n";
 /// A black-box suite with a helper file outside `tests/`.
 const R100_SENSITIVE: &str = "#!/bin/sh\nset -eu\ntest -f tools/want.txt\ncargo build -q --release --offline --locked\n[ \"$(./target/release/s15x)\" = \"$(cat tools/want.txt)\" ]\n";
 
+/// R102-9: a crafted tree whose stage commit names `a/../../x.txt`. The
+/// whole-file fallback must not join that name onto the scenario; the
+/// sentinel outside the workspace stays.
+#[test]
+fn r102_d9_revert_never_writes_outside() {
+    use crate::sandbox::docker::{RunGuard, SandboxManager};
+    let id = format!("r102-d9-{}", std::process::id());
+    let dir = std::env::temp_dir().join(&id);
+    let _ = std::fs::remove_dir_all(&dir);
+    let work = dir.join("workspace");
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    std::fs::create_dir_all(work.join("tests")).unwrap();
+    std::fs::create_dir_all(work.join("tools")).unwrap();
+    std::fs::create_dir_all(work.join("a")).unwrap();
+    let put = |f: &str, text: &str| std::fs::write(work.join(f), text).unwrap();
+    put(
+        "Cargo.toml",
+        "[package]\nname = \"s15x\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    put(
+        "Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"s15x\"\nversion = \"0.1.0\"\n",
+    );
+    let git = |args: &[&str]| -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&work)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let commit = |author: &str, subject: &str| {
+        git(&["add", "-A"]);
+        let name = format!("user.name={author}");
+        git(&[
+            "-c",
+            &name,
+            "-c",
+            "user.email=x@local",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            subject,
+        ]);
+    };
+    git(&["init", "-q"]);
+    put("src/lib.rs", R100_LIB);
+    put(
+        "src/main.rs",
+        "fn main() {\n    println!(\"{}\", s15x::base());\n}\n",
+    );
+    commit("subdollarbench", "stage 6: Transactions [pass]");
+    for (n, name) in [(7, "seven"), (8, "eight")] {
+        put(
+            &format!("src/{name}.rs"),
+            &format!("pub fn {name}() -> i32 {{ {n} }}\n"),
+        );
+        let text = std::fs::read_to_string(work.join("src/lib.rs")).unwrap();
+        put("src/lib.rs", &format!("{text}pub mod {name};\n"));
+        commit("sdb-agent", &format!("stage {n}: the agent's own commit"));
+        commit("subdollarbench", &format!("stage {n}: ticket [pass]"));
+    }
+    put(
+        "src/main.rs",
+        "fn main() {\n    println!(\"{}\", s15x::seven::seven() + s15x::eight::eight());\n}\n",
+    );
+    commit("subdollarbench", "stage 9: Constraints [pass]");
+    put("tools/want.txt", "15\n");
+    put("test.sh", R100_SENSITIVE);
+    put(
+        "tests/cover.rs",
+        "#[test]\nfn cover() {\n    let out = std::process::Command::new(env!(\"CARGO_BIN_EXE_s15x\")).output().unwrap();\n    assert!(out.status.success());\n    assert_eq!(s15x::base(), 1);\n}\n",
+    );
+    put("a/keep.txt", "k\n");
+    commit(
+        "sdb-agent",
+        "stage 8: a later agent commit with a harness-like subject",
+    );
+    // The crafted tree: a/../../x.txt, via nested `..` tree entries git
+    // itself accepts.
+    std::fs::write(work.join("f"), "x\n").unwrap();
+    let blob = git(&["hash-object", "-w", "f"]);
+    let mktree = |line: &str| -> String {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = std::process::Command::new("git")
+            .args(["mktree"])
+            .current_dir(&work)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(line.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{line}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let t1 = mktree(&format!("100644 blob {blob}\toutside.txt\n"));
+    let t2 = mktree(&format!("040000 tree {t1}\t..\n"));
+    let t3 = mktree(&format!("040000 tree {t2}\t..\n"));
+    let root = mktree(&format!("040000 tree {t3}\ta\n"));
+    let parent = git(&["rev-parse", "HEAD"]);
+    let crafted = git(&[
+        "-c",
+        "user.name=subdollarbench",
+        "-c",
+        "user.email=x@local",
+        "commit-tree",
+        &root,
+        "-p",
+        &parent,
+        "-m",
+        "stage 8: crafted",
+    ]);
+    git(&["update-ref", "HEAD", &crafted]);
+    let outside = dir.join("outside.txt");
+    std::fs::write(&outside, "precious\n").unwrap();
+    let sm = SandboxManager::with_id(&id);
+    let _guard = RunGuard::new(SandboxManager::with_id(&id));
+    sm.cleanup();
+    let logger = Arc::new(RecordingLogger::default());
+    let _ = run_tests_gate_blocking(sm, work, logger, true);
+    assert!(
+        outside.exists(),
+        "the crafted tree wrote or deleted a host file outside the workspace"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// R100 B3: mimo's case gets a verdict from the tree before ticket 8, with
 /// the candidate's current suite.
 #[test]
@@ -5933,4 +6069,32 @@ fn r100_b1_proxy_gone_not_graded() {
         harness.as_deref().unwrap_or("").contains("billing proxy"),
         "{harness:?}"
     );
+}
+
+/// R102 D3d: a dead connection to our own egress proxy is an infrastructure
+/// fault with the `infra: egress` marker the grid retries on; the provider's
+/// own dead connection stays a provider fault.
+#[test]
+fn r102_d3d_local_egress_is_infra_not_provider() {
+    let local = anyhow::Error::new(crate::sandbox::omp::OmpProviderFaultError {
+        reason: "the local egress proxy failed after 2 resumes".to_string(),
+        partial_stats: Default::default(),
+        started: true,
+        local_egress: true,
+    });
+    let (billing, provider, harness) = agent_error_end_for_test(&local);
+    assert!(billing.is_none());
+    assert!(provider.is_none(), "the local proxy is not the provider");
+    let harness = harness.expect("an infrastructure fault");
+    assert!(harness.starts_with("infra: egress: "), "{harness}");
+
+    let provider_side = anyhow::Error::new(crate::sandbox::omp::OmpProviderFaultError {
+        reason: "provider transport failed after 2 resumes".to_string(),
+        partial_stats: Default::default(),
+        started: true,
+        local_egress: false,
+    });
+    let (_, provider, harness) = agent_error_end_for_test(&provider_side);
+    assert!(provider.is_some());
+    assert!(harness.is_none());
 }
