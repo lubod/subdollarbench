@@ -5435,6 +5435,11 @@ fn r103_e5_faults_are_never_scores() {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(out.status.success(), "{name} failed:\n{text}");
+        // R103-8: a name that matches nothing runs 0 tests and exits 0.
+        assert!(
+            text.contains("1 passed"),
+            "{name} matched no test (running 0 tests):\n{text}"
+        );
     }
     r90_grid_case("r103_e5_killed_phases_are_faults");
 }
