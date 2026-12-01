@@ -125,7 +125,7 @@ def regrade_cell(cell_dir, pass_no):
         "--smoke",
         "--wall-min", "0",
         "--timeout-min", "60",
-        "--budget", "1.0",
+        "--budget-usd", "1.0",
     ]
     proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
     if proc.returncode != 0:

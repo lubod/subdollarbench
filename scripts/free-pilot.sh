@@ -141,7 +141,7 @@ def cell_cmd(phase, seed):
         "--model", model,
         "--effort", "low",
         "--harness", "opencode",
-        "--budget", "0.98",
+        "--budget-usd", "0.98",
         "--wall-min", "480",
         "--timeout-min", "120",
         "--worker", str(worker),
