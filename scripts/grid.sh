@@ -671,6 +671,26 @@ PY
     return 0
 }
 
+# R103 E4: a paid grid refuses while the verdict audit has an open
+# harness/unclear finding for the current rules version. The self-test
+# sets SDB_GRID_VERDICT_AUDIT_CMD to a fake audit.
+verdict_gate() {
+    local out rules
+    if [[ -n "${SDB_GRID_VERDICT_AUDIT_CMD:-}" ]]; then
+        if ! out="$("$SDB_GRID_VERDICT_AUDIT_CMD" 2>&1)"; then
+            log "preflight: the verdict audit has open harness/unclear findings: ${out:-audit failed}"
+            return 1
+        fi
+        return 0
+    fi
+    rules="$(sed -n 's/.*RULES_VERSION: &str = "\([^"]*\)".*/\1/p' "$ROOT/src/report/rules.rs" | head -1)"
+    if ! out="$("$ROOT/scripts/verdict-audit.sh" --check --rules "$rules" 2>&1)"; then
+        log "preflight: open verdicts for rules $rules: ${out:-audit failed}"
+        return 1
+    fi
+    return 0
+}
+
 # R68 F3: a paid grid needs a fresh PASS model-check record for every
 # career's model, made on the current sandbox image digest.
 model_check_gate() {
@@ -1437,6 +1457,13 @@ run_grid() {
         else
             canary_gate || return 1
         fi
+    fi
+    # R103 E4: the verdict audit gates a paid grid. A self-test with
+    # SDB_GRID_VERDICT_TEST=1 exercises it despite the skipped preflight.
+    if [[ "$REHEARSAL" != "1" && "$DRY_RUN" != "1" ]] \
+        && { [[ "${SDB_GRID_SKIP_PREFLIGHT:-0}" != "1" ]] \
+             || [[ "${SDB_GRID_VERDICT_TEST:-0}" == "1" ]]; }; then
+        verdict_gate || return 1
     fi
     # R54-1: a paid grid may not resume from a rehearsal/smoke row: its
     # phase 2+ would chain from the reference workspace and spend on a
@@ -3097,6 +3124,37 @@ r102_d3d_own_ticket_failure_holds() {
     r90_case_done r102_d3d_own_ticket_failure_holds
 }
 
+# R103 E4: an open harness/unclear verdict refuses a paid grid.
+r103_e4_open_verdict_blocks_grid() {
+    r90_case_setup r103_e4_open_verdict_blocks_grid
+    printf 'c1\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=1
+    load_careers "$CAREERS_FILE"
+    export SDB_GRID_VERDICT_TEST=1
+    audit="$R90_DIR/audit.sh"
+    printf '#!/bin/sh\necho "campaign_x stage 8: harness"\nexit 1\n' > "$audit"
+    chmod +x "$audit"
+    export SDB_GRID_VERDICT_AUDIT_CMD="$audit"
+    rc=0
+    run_grid >"$R90_DIR/out" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 ]] || {
+        echo "verdict gate: a paid grid started with an open verdict"; return 1; }
+    grep -q 'verdict audit' "$R90_DIR/out" || {
+        echo "verdict gate: the refusal does not name the audit: $(cat "$R90_DIR/out")"
+        return 1; }
+    [[ $(($(wc -l < "$LEDGER") - 1)) -eq 0 ]] || {
+        echo "verdict gate: a phase ran with an open verdict"; return 1; }
+    printf '#!/bin/sh\nexit 0\n' > "$audit"
+    run_grid
+    [[ $(($(wc -l < "$LEDGER") - 1)) -eq 1 ]] || {
+        echo "verdict gate: a clean audit did not let the grid run"; return 1; }
+    unset SDB_GRID_VERDICT_TEST SDB_GRID_VERDICT_AUDIT_CMD
+    r90_case_done r103_e4_open_verdict_blocks_grid
+}
+
 self_test() {
     local dir fake trace scenario runs out got paid_rows paid_rc first_chain chain p
     # The self-test's fake rehearsals check the driver, not the zoo.
@@ -3201,7 +3259,7 @@ EOF
     export SDB_GRID_BALANCE_CMD
     if [[ -n "${SELF_TEST_CASE:-}" ]]; then
         case "$SELF_TEST_CASE" in
-            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*) "$SELF_TEST_CASE" ;;
+            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*|r103_*) "$SELF_TEST_CASE" ;;
             *) echo "unknown self-test case: $SELF_TEST_CASE" >&2; return 2 ;;
         esac
         return 0

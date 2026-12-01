@@ -5414,6 +5414,34 @@ fn r102_d4_canary_requires_health() {
     r90_grid_case("r102_d4_canary_requires_health");
 }
 
+/// R103 E4: the verdict audit flags the .53 comma-join, HAVING, ticket
+/// 15 and transport cases as harness or unclear.
+#[test]
+fn r103_e4_audit_flags_known_cases() {
+    let root = crate::config::get_repo_root();
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/verdict-audit.sh"))
+        .arg("--self-test")
+        .output()
+        .expect("run scripts/verdict-audit.sh --self-test");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("comma-join and HAVING cases are harness"),
+        "{text}"
+    );
+}
+
+/// R103 E4: an open verdict refuses a paid grid.
+#[test]
+fn r103_e4_grid_refuses_open_verdict() {
+    r90_grid_case("r103_e4_open_verdict_blocks_grid");
+}
+
 /// R103 E3: the free pilot's quota self-test stops and resumes a phase.
 #[test]
 fn r103_e3_free_pilot_self_test() {
