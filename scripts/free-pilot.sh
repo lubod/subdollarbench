@@ -6,7 +6,7 @@
 #          [--runs-dir DIR] [--dry-run] [--self-test]
 #
 # Phases 2-4 are seeded from the named finished career's previous phase
-# workspace, so a free model exercises tickets 7-20. Every cell is a
+# cell, so a free model exercises tickets 7-20. Every cell is a
 # smoke cell (never ranked), opencode, and the daily free quota is
 # respected: a phase starts with at least 900 requests left today, a
 # running phase is stopped at 25 and resumed after the reset. The phase's
@@ -120,7 +120,7 @@ def wait_for_quota():
 
 
 def seed_workspaces():
-    """The strong career's phase cells, phase -> workspace."""
+    """The strong career's phase cells, phase -> cell."""
     if not seed_career:
         return {}
     cell = os.path.join(runs_dir, seed_career)
