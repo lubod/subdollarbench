@@ -4154,6 +4154,84 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// R103 E3: the free pilot's phase 4 starts from the seed career's
+    /// phase-3 workspace with --smoke, and the Board never ranks a smoke
+    /// career.
+    #[test]
+    fn r103_e3_seeded_phase_not_ranked() {
+        let (base, runs, out) = fixture("r103e3");
+        // The named finished career: a seed workspace at each phase.
+        career(
+            &runs,
+            "seed",
+            "seed-model",
+            [10.0, 12.0, 17.0, 26.0],
+            [0.01; 4],
+        );
+        for p in 1..=3 {
+            fs::create_dir_all(runs.join(format!("campaign_seed_p{p}")).join("workspace")).unwrap();
+        }
+        let script = crate::config::get_repo_root().join("scripts/free-pilot.sh");
+        let dry = std::process::Command::new("bash")
+            .arg(&script)
+            .args([
+                "--seed-career",
+                "campaign_seed_p4",
+                "--model",
+                "free/model",
+                "--phases",
+                "4",
+                "--runs-dir",
+                runs.to_str().unwrap(),
+                "--dry-run",
+            ])
+            .output()
+            .expect("run free-pilot.sh --dry-run");
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&dry.stdout),
+            String::from_utf8_lossy(&dry.stderr)
+        );
+        assert!(dry.status.success(), "{text}");
+        let seed = runs.join("campaign_seed_p3").join("workspace");
+        assert!(
+            text.contains(seed.to_str().unwrap()),
+            "phase 4 did not start from the seed workspace: {text}"
+        );
+        assert!(
+            text.contains("--smoke"),
+            "the free cell is not a smoke cell: {text}"
+        );
+        // The free model's smoke career is never ranked.
+        career(&runs, "free", "free-model", [10.0; 4], [0.01; 4]);
+        for p in 1..=4 {
+            let c = runs.join(format!("campaign_free_p{p}/campaign.json"));
+            let mut v: Value = serde_json::from_str(&fs::read_to_string(&c).unwrap()).unwrap();
+            v["smoke"] = serde_json::json!(true);
+            fs::write(&c, v.to_string()).unwrap();
+            let st = runs.join(format!("campaign_free_p{p}/status.json"));
+            let mut sv: Value = serde_json::from_str(&fs::read_to_string(&st).unwrap()).unwrap();
+            sv["smoke"] = serde_json::json!(true);
+            sv["rollup"]["smoke"] = serde_json::json!(true);
+            fs::write(&st, sv.to_string()).unwrap();
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let grid: Value =
+            serde_json::from_str(&fs::read_to_string(out.join("grid.json")).unwrap()).unwrap();
+        if let Some(ranked) = grid["ranked_models"].as_array() {
+            assert!(
+                !ranked.iter().any(|m| m.as_str() == Some("free-model")),
+                "a smoke career was ranked: {grid}"
+            );
+        }
+        assert_eq!(
+            grid["model_careers"]["free-model"].as_u64().unwrap_or(0),
+            0,
+            "a smoke career counted as a finished career: {grid}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn r44_f1_dropped_phase_career_is_not_published() {
         let (base, runs, out) = fixture("r44dropped");

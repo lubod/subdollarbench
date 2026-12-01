@@ -5414,6 +5414,24 @@ fn r102_d4_canary_requires_health() {
     r90_grid_case("r102_d4_canary_requires_health");
 }
 
+/// R103 E3: the free pilot's quota self-test stops and resumes a phase.
+#[test]
+fn r103_e3_free_pilot_self_test() {
+    let root = crate::config::get_repo_root();
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/free-pilot.sh"))
+        .arg("--self-test")
+        .output()
+        .expect("run scripts/free-pilot.sh --self-test");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("resumes from the killed workspace"), "{text}");
+}
+
 /// R103 E2: the regrade self-test names a changed verdict and its repro.
 #[test]
 fn r103_e2_regrade_self_test() {

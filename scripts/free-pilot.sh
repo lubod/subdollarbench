@@ -1,0 +1,327 @@
+#!/usr/bin/env bash
+# R103 E3: a seeded free-model pilot.
+#
+# Usage: scripts/free-pilot.sh --seed-career <final phase cell> \
+#          --model <free model> [--phases 1-4] [--worker N] \
+#          [--runs-dir DIR] [--dry-run] [--self-test]
+#
+# Phases 2-4 are seeded from the named finished career's previous phase
+# workspace, so a free model exercises tickets 7-20. Every cell is a
+# smoke cell (never ranked), opencode, and the daily free quota is
+# respected: a phase starts with at least 900 requests left today, a
+# running phase is stopped at 25 and resumed after the reset. The phase's
+# health must be clean and the free canary record healthy.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec python3 - "$ROOT" "$@" <<'PY'
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = sys.argv[1]
+args = sys.argv[2:]
+seed_career = ""
+model = ""
+phases = [1, 2, 3, 4]
+worker = 8
+runs_dir = os.path.join(ROOT, "runs")
+dry_run = False
+do_self_test = False
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "--seed-career":
+        seed_career = args[i + 1]; i += 2
+    elif a == "--model":
+        model = args[i + 1]; i += 2
+    elif a == "--phases":
+        lo, _, hi = args[i + 1].partition("-")
+        phases = list(range(int(lo), int(hi or lo) + 1)); i += 2
+    elif a == "--worker":
+        worker = int(args[i + 1]); i += 2
+    elif a == "--runs-dir":
+        runs_dir = args[i + 1]; i += 2
+    elif a == "--dry-run":
+        dry_run = True; i += 1
+    elif a == "--self-test":
+        do_self_test = True; i += 1
+    else:
+        print(f"[free-pilot] unknown argument: {a}", file=sys.stderr)
+        raise SystemExit(2)
+
+START_MIN = int(os.environ.get("FREE_START_MIN", "900"))
+STOP_AT = int(os.environ.get("FREE_STOP_AT", "25"))
+POLL = float(os.environ.get("SDB_FREE_QUOTA_POLL", "60"))
+BIN = os.environ.get("SDB_FREE_BIN", os.path.join(ROOT, "target", "release", "subdollarbench"))
+CELL = os.environ.get("SDB_FREE_CELL_CMD", "")
+
+
+def log(msg):
+    print(f"[free-pilot {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}] {msg}", flush=True)
+
+
+def remaining():
+    cmd = os.environ.get("SDB_FREE_QUOTA_CMD")
+    if cmd:
+        try:
+            return int(subprocess.check_output(cmd, shell=True, text=True).strip())
+        except Exception:
+            return None
+    key = ""
+    try:
+        for line in open(os.path.join(ROOT, ".env")):
+            if line.startswith("OPENROUTER_API_KEY="):
+                key = line.split("=", 1)[1].strip().strip('"').strip("'")
+                break
+    except OSError:
+        pass
+    if not key:
+        return None
+    try:
+        import urllib.request
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/key",
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        data = json.load(urllib.request.urlopen(req, timeout=20))
+        return int(data["data"]["free_model_daily_requests"]["remaining"])
+    except Exception:
+        return None
+
+
+def reset_at():
+    now = int(time.time())
+    return (now // 86400 + 1) * 86400 + 300
+
+
+def wait_for_quota():
+    while True:
+        r = remaining()
+        r = 0 if r is None else r
+        if r >= START_MIN:
+            log(f"quota ok: {r} free requests left today")
+            return
+        wait = max(1, reset_at() - int(time.time()))
+        log(f"only {r} free requests left; waiting {wait}s for the reset")
+        time.sleep(wait if not dry_run else 0)
+
+
+def seed_workspaces():
+    """The strong career's phase cells, phase -> workspace."""
+    if not seed_career:
+        return {}
+    cell = os.path.join(runs_dir, seed_career)
+    try:
+        rollup = json.load(open(os.path.join(cell, "campaign.json")))
+    except Exception:
+        raise SystemExit(f"[free-pilot] no seed career at {cell}")
+    cells = (rollup.get("career") or {}).get("cells") or []
+    out = {}
+    for cid in cells:
+        c = os.path.join(runs_dir, cid)
+        try:
+            r = json.load(open(os.path.join(c, "campaign.json")))
+        except Exception:
+            continue
+        p = r.get("phase")
+        if p is not None and os.path.isdir(os.path.join(c, "workspace")):
+            out[int(p)] = os.path.join(c, "workspace")
+    return out
+
+
+def cell_cmd(phase, seed):
+    cmd = [
+        BIN, "campaign", "run",
+        "--name", "sdb-sql",
+        "--model", model,
+        "--effort", "low",
+        "--harness", "opencode",
+        "--budget", "0.98",
+        "--wall-min", "480",
+        "--timeout-min", "120",
+        "--worker", str(worker),
+        "--smoke",
+        "--phase", str(phase),
+    ]
+    if seed:
+        cmd += ["--workspace", seed]
+    return cmd
+
+
+def find_campaign(tmp):
+    cells = [os.path.join(tmp, n) for n in os.listdir(tmp)
+             if n.startswith("campaign_") and
+             os.path.isfile(os.path.join(tmp, n, "campaign.json"))]
+    cells.sort(key=os.path.getmtime)
+    return cells[-1] if cells else None
+
+
+def health_fault(cell):
+    try:
+        r = json.load(open(os.path.join(cell, "campaign.json")))
+    except Exception:
+        return ""
+    h = r.get("health") or {}
+    turns = int(h.get("turns") or 0)
+    errors = int(h.get("tool_errors") or 0)
+    empty = int(h.get("empty_responses") or 0)
+    if turns >= 20 and errors >= 5 and 100.0 * errors / turns > 2:
+        return f"{errors} tool errors in {turns} turns"
+    if turns >= 20 and empty >= 5 and 100.0 * empty / turns > 5:
+        return f"{empty} empty responses in {turns} turns"
+    return ""
+
+
+def canary_ok():
+    key = subprocess.check_output(
+        ["bash", os.path.join(ROOT, "scripts", "flake-bar.sh"), "--key"],
+        text=True).strip()
+    path = os.path.join(
+        subprocess.check_output(
+            ["git", "-C", ROOT, "rev-parse", "--path-format=absolute",
+             "--git-common-dir"], text=True).strip(), "sdb-gates",
+        f"canary-{key}.txt")
+    try:
+        text = open(path).read()
+    except OSError:
+        return False, f"no free canary for key {key}"
+    if "RESULT: PASS" not in text:
+        return False, f"the free canary for {key} is not a PASS"
+    if "harness: opencode" not in text:
+        return False, "the free canary is not from opencode"
+    import re
+    m = re.search(r"^health:\s*turns=(\d+)\s+errors=(\d+)\s+empty=(\d+)", text, re.M)
+    if not m:
+        return False, "the free canary has no health numbers"
+    turns, errors, empty = (int(x) for x in m.groups())
+    if turns >= 20 and (errors >= 5 and 100.0 * errors / turns > 2):
+        return False, f"the free canary is unhealthy ({errors} errors in {turns} turns)"
+    if turns >= 20 and empty >= 5 and 100.0 * empty / turns > 5:
+        return False, f"the free canary is unhealthy ({empty} empty in {turns} turns)"
+    return True, ""
+
+
+def run_phase(phase, seed):
+    tmp = tempfile.mkdtemp(prefix=f"sdb-free-p{phase}-")
+    env = os.environ.copy()
+    env["SDB_RUNS_DIR"] = tmp
+    env["SDB_CAMPAIGN_TEST_WORKER_MAX"] = "99"
+    cmd = cell_cmd(phase, seed)
+    if CELL:
+        cmd = CELL.split() + [str(phase), seed or ""]
+    if dry_run:
+        print("[free-pilot] phase %d: %s" % (phase, " ".join(cmd)), flush=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+        return True, ""
+    log(f"phase {phase} start (seed {seed or 'none'})")
+    proc = subprocess.Popen(cmd, env=env)
+    stopped = False
+    while proc.poll() is None:
+        time.sleep(POLL)
+        r = remaining()
+        if r is not None and r <= STOP_AT:
+            log(f"phase {phase}: {r} free requests left; stopping the cell")
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            stopped = True
+            break
+    rc = proc.wait()
+    cell = find_campaign(tmp)
+    if stopped:
+        # Resume after the reset from the killed cell's workspace.
+        partial = os.path.join(cell, "workspace") if cell else ""
+        wait_for_quota()
+        resumed = run_phase(phase, partial) if partial else (False, "no partial workspace")
+        if not (resumed[0] if isinstance(resumed, tuple) else resumed):
+            shutil.rmtree(tmp, ignore_errors=True)
+            return False, "the resumed phase failed"
+        shutil.rmtree(tmp, ignore_errors=True)
+        return True, ""
+    if rc != 0:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return False, f"the cell exited {rc}"
+    fault = health_fault(cell) if cell else ""
+    shutil.rmtree(tmp, ignore_errors=True)
+    if fault:
+        return False, f"health: {fault}"
+    return True, ""
+
+
+def self_test():
+    global CELL, POLL, model, remaining
+    root = tempfile.mkdtemp(prefix="sdb-free-self-")
+    quota = os.path.join(root, "quota.txt")
+    starts = os.path.join(root, "starts.txt")
+    # start 1000, poll 10 (stop), resume 1000, poll 1000.
+    open(quota, "w").write("1000\n10\n1000\n1000\n")
+    cell = os.path.join(root, "cell.sh")
+    open(cell, "w").write(
+        "#!/bin/sh\n"
+        "echo \"$1 $2\" >> \"$STARTS\"\n"
+        "d=\"$SDB_RUNS_DIR/campaign_fake_$1\"\n"
+        "mkdir -p \"$d/workspace\"\n"
+        "printf '{\\\"smoke\\\":true,\\\"health\\\":{\\\"turns\\\":10}}' > \"$d/campaign.json\"\n"
+        "exec sleep 30\n"
+    )
+    os.chmod(cell, 0o755)
+    os.environ["STARTS"] = starts
+    os.environ["SDB_FREE_QUOTA_CMD"] = (
+        f"sh -c 'v=$(sed -n 1p {quota}); sed -i 1d {quota}; echo $v'"
+    )
+    CELL = cell
+    POLL = 0.2
+    model = "free/test"
+    ok, why = run_phase(1, None)
+    if not ok:
+        print(f"[self-test] the stop/resume failed: {why}", file=sys.stderr)
+        return 1
+    lines = open(starts).read().splitlines() if os.path.isfile(starts) else []
+    if len(lines) != 2:
+        print(f"[self-test] expected two starts (one resume), got {lines}", file=sys.stderr)
+        return 1
+    if not lines[0].endswith(" "):
+        print(f"[self-test] the first start should have no seed: {lines[0]}", file=sys.stderr)
+        return 1
+    if "campaign_fake_1/workspace" not in lines[1]:
+        print(f"[self-test] the resume did not seed from the killed workspace: {lines[1]}", file=sys.stderr)
+        return 1
+    shutil.rmtree(root, ignore_errors=True)
+    print("[self-test] the quota waits below 900, stops at 25 and resumes from the killed workspace")
+    return 0
+
+
+if do_self_test:
+    raise SystemExit(self_test())
+
+if not model:
+    print("usage: free-pilot.sh --seed-career CELL --model FREE [--phases 1-4] "
+          "[--dry-run] [--self-test]", file=sys.stderr)
+    raise SystemExit(2)
+if not dry_run:
+    ok, why = canary_ok()
+    if not ok:
+        log(f"refusing: {why}")
+        raise SystemExit(1)
+seeds = seed_workspaces()
+for phase in phases:
+    seed = seeds.get(phase - 1) if phase > 1 else None
+    if phase > 1 and not seed:
+        log(f"phase {phase}: the seed career has no phase {phase - 1} workspace")
+        raise SystemExit(1)
+    if not dry_run:
+        wait_for_quota()
+    good, why = run_phase(phase, seed)
+    if not good:
+        log(f"phase {phase} failed: {why}")
+        raise SystemExit(1)
+    log(f"phase {phase} done")
+log("the free pilot is done")
+PY
