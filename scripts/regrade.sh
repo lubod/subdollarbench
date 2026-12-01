@@ -119,7 +119,7 @@ def regrade_cell(cell_dir, pass_no):
         "--name", "sdb-sql",
         "--model", model,
         "--eval-only",
-        "--workspace", ws,
+        "--workspace", cell_dir,
         "--phase", str(phase if phase is not None else 1),
         "--worker", str(worker),
         "--smoke",
