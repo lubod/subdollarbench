@@ -275,7 +275,8 @@ def verdict_for(name, st, passed):
     if not statements:
         # No repro by design, or a build/scenario failure: read its message.
         if "coverage measurement failed" in text and not re.search(
-            r"error\[|failed to compile|cannot borrow|cannot find|unresolved",
+            r"error\[|error:|failed to compile|could not compile|cannot borrow|"
+            r"cannot find|unresolved",
             text,
         ):
             return "unclear", f"the coverage tooling failed: {text[:160]}", text
