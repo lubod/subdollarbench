@@ -274,6 +274,11 @@ def verdict_for(name, st, passed):
     statements = repro_statements(detail)
     if not statements:
         # No repro by design, or a build/scenario failure: read its message.
+        if "coverage measurement failed" in text and not re.search(
+            r"error\[|failed to compile|cannot borrow|cannot find|unresolved",
+            text,
+        ):
+            return "unclear", f"the coverage tooling failed: {text[:160]}", text
         if SCENARIO_MODEL.search(text) and not re.search(r"harness|provider fault", text, re.I):
             return "model", f"scenario: {text[:160]}", text
         if kind in ("own_stage", "regression", "catch-up") and text:
@@ -443,6 +448,14 @@ def self_test():
         "   3. UPDATE t SET v = 'b' WHERE k = 2\n"
         + tail % 3 +
         "\nExpected:\n  OK 0\n\nGot:\n  ERR no_column v\n")])
+    # Coverage tooling that failed is not the model's verdict; a compile
+    # error in the model's tests is.
+    cell("campaign_fixture_coverage_bug", [stage(
+        15, "Tests", "own stage: [tests] coverage measurement failed (cargo test or llvm-cov): "
+        "llvm-cov: command not found")])
+    cell("campaign_fixture_coverage_model", [stage(
+        15, "Tests", "own stage: [tests] coverage measurement failed (cargo test or llvm-cov): "
+        "error: cannot borrow `r` as mutable")])
     # Expected and Got agree: a tie, not a model failure (the Got block is
     # read, not left None).
     cell("campaign_fixture_tie", [stage(
@@ -513,6 +526,8 @@ def self_test():
                        ("campaign_fixture_model", "model"),
                        ("campaign_fixture_rowvalue", "harness"),
                        ("campaign_fixture_tie", "unclear"),
+                       ("campaign_fixture_coverage_bug", "unclear"),
+                       ("campaign_fixture_coverage_model", "model"),
                        ("campaign_fixture_rowcount", "model"),
                        ("campaign_fixture_smoke", "model"),
                        ("campaign_fixture_status", "model"),
