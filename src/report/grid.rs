@@ -4193,10 +4193,10 @@ mod tests {
             String::from_utf8_lossy(&dry.stderr)
         );
         assert!(dry.status.success(), "{text}");
-        let seed = runs.join("campaign_seed_p3").join("workspace");
+        let seed = runs.join("campaign_seed_p3");
         assert!(
             text.contains(seed.to_str().unwrap()),
-            "phase 4 did not start from the seed workspace: {text}"
+            "phase 4 did not start from the seed cell: {text}"
         );
         assert!(
             text.contains("--smoke"),

@@ -59,6 +59,14 @@ STOP_AT = int(os.environ.get("FREE_STOP_AT", "25"))
 POLL = float(os.environ.get("SDB_FREE_QUOTA_POLL", "60"))
 BIN = os.environ.get("SDB_FREE_BIN", os.path.join(ROOT, "target", "release", "subdollarbench"))
 CELL = os.environ.get("SDB_FREE_CELL_CMD", "")
+# R103-6: every cell's runs stay on disk, under the (real-disk) runs
+# directory, so step 5 can audit them.
+RUN_ROOT = os.environ.get(
+    "SDB_FREE_RUN_ROOT",
+    os.path.join(runs_dir, "free-pilot",
+                 model.replace("/", "_").replace(":", "_") if model else "model",
+                 time.strftime("%Y%m%d_%H%M%S", time.gmtime())),
+)
 
 
 def log(msg):
@@ -130,7 +138,7 @@ def seed_workspaces():
             continue
         p = r.get("phase")
         if p is not None and os.path.isdir(os.path.join(c, "workspace")):
-            out[int(p)] = os.path.join(c, "workspace")
+            out[int(p)] = c
     return out
 
 
@@ -206,58 +214,65 @@ def canary_ok():
     return True, ""
 
 
-def run_phase(phase, seed):
-    tmp = tempfile.mkdtemp(prefix=f"sdb-free-p{phase}-")
-    env = os.environ.copy()
-    env["SDB_RUNS_DIR"] = tmp
-    env["SDB_CAMPAIGN_TEST_WORKER_MAX"] = "99"
+def run_phase(phase, seed, attempt=0):
+    run_dir = os.path.join(RUN_ROOT, f"phase-{phase}-{attempt}")
     cmd = cell_cmd(phase, seed)
     if CELL:
         cmd = CELL.split() + [str(phase), seed or ""]
     if dry_run:
-        print("[free-pilot] phase %d: %s" % (phase, " ".join(cmd)), flush=True)
-        shutil.rmtree(tmp, ignore_errors=True)
+        print("[free-pilot] phase %d: %s (runs %s)"
+              % (phase, " ".join(cmd), run_dir), flush=True)
         return True, ""
-    log(f"phase {phase} start (seed {seed or 'none'})")
-    proc = subprocess.Popen(cmd, env=env)
+    os.makedirs(run_dir, exist_ok=True)
+    env = os.environ.copy()
+    env["SDB_RUNS_DIR"] = run_dir
+    env["SDB_CAMPAIGN_TEST_WORKER_MAX"] = "99"
+    log(f"phase {phase} start (seed {seed or 'none'}, runs {run_dir})")
+    # R103-6: the cell's whole process group is stopped, not its first
+    # process; the run dir stays for the audit.
+    proc = subprocess.Popen(cmd, env=env, start_new_session=True)
     stopped = False
     while proc.poll() is None:
         time.sleep(POLL)
         r = remaining()
         if r is not None and r <= STOP_AT:
             log(f"phase {phase}: {r} free requests left; stopping the cell")
-            proc.send_signal(signal.SIGTERM)
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
             try:
                 proc.wait(timeout=120)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
             stopped = True
             break
     rc = proc.wait()
-    cell = find_campaign(tmp)
+    cell = find_campaign(run_dir)
+    log(f"phase {phase} evidence: {run_dir}")
     if stopped:
-        # Resume after the reset from the killed cell's workspace.
-        partial = os.path.join(cell, "workspace") if cell else ""
+        # Resume after the reset from the killed cell's own directory (its
+        # workspace, store and status are the phase's partial state).
         wait_for_quota()
-        resumed = run_phase(phase, partial) if partial else (False, "no partial workspace")
+        resumed = run_phase(phase, cell or "", attempt + 1) if cell else (
+            False, "no partial cell")
         if not (resumed[0] if isinstance(resumed, tuple) else resumed):
-            shutil.rmtree(tmp, ignore_errors=True)
             return False, "the resumed phase failed"
-        shutil.rmtree(tmp, ignore_errors=True)
         return True, ""
     if rc != 0:
-        shutil.rmtree(tmp, ignore_errors=True)
         return False, f"the cell exited {rc}"
     fault = health_fault(cell) if cell else ""
-    shutil.rmtree(tmp, ignore_errors=True)
     if fault:
         return False, f"health: {fault}"
     return True, ""
 
-
 def self_test():
-    global CELL, POLL, model, remaining
+    global CELL, POLL, model, remaining, RUN_ROOT
     root = tempfile.mkdtemp(prefix="sdb-free-self-")
+    RUN_ROOT = os.path.join(root, "runs")
     quota = os.path.join(root, "quota.txt")
     starts = os.path.join(root, "starts.txt")
     # start 1000, poll 10 (stop), resume 1000, poll 1000.
@@ -269,7 +284,7 @@ def self_test():
         "d=\"$SDB_RUNS_DIR/campaign_fake_$1\"\n"
         "mkdir -p \"$d/workspace\"\n"
         "printf '{\\\"smoke\\\":true,\\\"health\\\":{\\\"turns\\\":10}}' > \"$d/campaign.json\"\n"
-        "exec sleep 30\n"
+        "exec sleep 2\n"
     )
     os.chmod(cell, 0o755)
     os.environ["STARTS"] = starts
@@ -290,11 +305,11 @@ def self_test():
     if not lines[0].endswith(" "):
         print(f"[self-test] the first start should have no seed: {lines[0]}", file=sys.stderr)
         return 1
-    if "campaign_fake_1/workspace" not in lines[1]:
-        print(f"[self-test] the resume did not seed from the killed workspace: {lines[1]}", file=sys.stderr)
+    if "campaign_fake_1" not in lines[1] or "/workspace" in lines[1]:
+        print(f"[self-test] the resume did not seed from the killed cell: {lines[1]}", file=sys.stderr)
         return 1
     shutil.rmtree(root, ignore_errors=True)
-    print("[self-test] the quota waits below 900, stops at 25 and resumes from the killed workspace")
+    print("[self-test] the quota waits below 900, stops at 25 and resumes from the killed cell")
     return 0
 
 
