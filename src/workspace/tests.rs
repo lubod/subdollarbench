@@ -109,7 +109,16 @@ fn r102_d14_session_extraction_stays_inside() {
     assert!(std::fs::read_to_string(wd.join("src/ok.sh"))
         .unwrap()
         .contains("planted"));
-    for bad in ["../x", "/tmp/x", "a/../../x", "", ".", ".GIT/x", "a/.git/x"] {
+    for bad in [
+        "../x",
+        "/tmp/x",
+        "a/../../x",
+        "",
+        ".",
+        ".GIT/x",
+        "a/.git/x",
+        "src/",
+    ] {
         assert!(write_inside(&wd, bad, "x").is_err(), "{bad:?}");
     }
     let _ = std::fs::remove_dir_all(&base);
@@ -146,6 +155,54 @@ fn r102_d14_fifo_does_not_block() {
         "b\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R102-17: the scans that run on every finished attempt never open a FIFO
+/// or follow a link (two self-links make an exponential walk; a link to a
+/// host file would be listed or published).
+#[test]
+fn r102_d17_scans_ignore_links_and_fifos() {
+    let base = tmp_dir("scan");
+    let (wd, host) = (base.join("wd"), base.join("host"));
+    std::fs::create_dir_all(wd.join("src")).unwrap();
+    std::fs::create_dir_all(&host).unwrap();
+    std::fs::write(host.join("secret.go"), "package main\n").unwrap();
+    std::fs::write(wd.join("src/main.rs"), "fn main() {}\n").unwrap();
+    symlink(&wd, wd.join("loop1")).unwrap();
+    symlink(&wd, wd.join("loop2")).unwrap();
+    symlink(&host, wd.join("host")).unwrap();
+    symlink(host.join("secret.go"), wd.join("link.go")).unwrap();
+    assert!(std::process::Command::new("mkfifo")
+        .args([wd.join("pipe"), wd.join("src/x.rs"), wd.join(".gitignore")])
+        .status()
+        .unwrap()
+        .success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let d = wd.clone();
+    std::thread::spawn(move || {
+        let files: Vec<String> = crate::report::archive::RunArchiver::scan_workspace_files(&d)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        let lang = crate::report::leaderboard::LeaderboardManager::detect_language(&d);
+        let hits = crate::report::canary::scan_workspace_for_canary(&d).len();
+        let tests = crate::pipeline::src_holds_tests_for_test(&d.join("src"));
+        let _ = tx.send((files, lang, hits, tests, read_owned(&d, ".gitignore")));
+    });
+    let got = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("a scan hung on a FIFO or a link loop");
+    assert_eq!(
+        got,
+        (
+            vec!["src/main.rs".to_string()],
+            "Rust".to_string(),
+            0,
+            false,
+            None
+        )
+    );
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// R102-10: every harness write of these names goes through the helper.

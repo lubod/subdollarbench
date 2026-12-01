@@ -11,7 +11,7 @@
 //! - reading one of these files treats a link as absent (the candidate
 //!   cannot feed the harness a host file's text).
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path};
 
@@ -58,6 +58,9 @@ pub fn write_inside(dir: &Path, rel: &str, text: &str) -> std::io::Result<()> {
             format!("workspace path {rel:?}: {why}"),
         )
     };
+    if rel.ends_with('/') {
+        return Err(refuse("a directory"));
+    }
     let mut parts = Vec::new();
     for c in Path::new(rel).components() {
         match c {
@@ -127,11 +130,17 @@ pub fn read_owned(dir: &Path, name: &str) -> Option<String> {
         return None;
     }
     let path = dir.join(name);
-    let meta = std::fs::symlink_metadata(&path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+        .ok()?;
+    if !f.metadata().ok()?.is_file() {
         return None;
     }
-    std::fs::read_to_string(path).ok()
+    let mut text = String::new();
+    f.read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 fn plain_name(name: &str) -> std::io::Result<()> {
