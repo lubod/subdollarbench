@@ -256,45 +256,62 @@ release_phase() {
     return 0
 }
 
-# R102 D3b: one hold file, one reason per line. Appending keeps every
-# lane's reason visible instead of letting a later one overwrite it. A
-# career-scoped line (`hold: career N ...`) stops only that career; the
-# operator releases it by deleting that line, and a shared line still
-# stops every lane.
+# R102 D3b/R102-3: one hold file, one reason per line. Appending keeps
+# every lane's reason visible instead of letting a later one overwrite it.
+# A line `hold: career N ...` stops only that career; every other
+# non-empty line is shared, including one without the `hold: ` prefix (the
+# operator's `gap` in a hand-written line). A bare `touch` leaves an empty
+# file, which holds every lane too.
 hold_add() {
     local line="hold: $*"
     [[ -f "$HOLD" ]] && grep -Fxq -- "$line" "$HOLD" && return 0
     printf '%s\n' "$line" >> "$HOLD"
 }
 
-# The first hold line that applies to a career: a shared line, or this
-# career's own line. No career (empty) means any line.
+# The log label of a hold line: strip the optional prefix; a synthetic
+# `hold` marks an empty file.
+hold_label() {
+    local line="$1"
+    if [[ "$line" == "hold" ]]; then
+        printf '(the hold file is empty)'
+    else
+        printf '%s' "${line#hold: }"
+    fi
+}
+
+# The first hold line that applies to a career: a shared line or this
+# career's own line. No career (empty) means any line. Returns 1 when the
+# file has no applicable line; R102-2: callers must not let that status
+# escape under `set -e`.
 active_hold() {
     local career="${1:-}" line
     [[ -f "$HOLD" ]] || return 1
-    if [[ -z "$career" ]]; then
-        line="$(grep -m1 '^hold: ' "$HOLD" 2>/dev/null)" || return 1
-    else
-        line="$(awk -v c="$career" '
-            /^hold: / {
-                rest = substr($0, 7)
-                if (rest !~ /^career [0-9]+ /) { print; exit }
-                split(rest, a, " ")
-                if (a[2] == c) { print; exit }
-            }' "$HOLD")"
-        # awk exits 0 with no output; the line itself is the match.
-        [[ -n "$line" ]] || return 1
+    if [[ ! -s "$HOLD" ]]; then
+        # The operator's `touch`: an empty file is a hold for every lane.
+        printf 'hold\n'
+        return 0
     fi
-    printf '%s\n' "$line"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -z "$line" ]] && continue
+        if [[ "$line" =~ ^hold:[[:space:]]+career[[:space:]]+([0-9]+)([[:space:]]|$) ]]; then
+            [[ -z "$career" || "${BASH_REMATCH[1]}" == "$career" ]] || continue
+        fi
+        printf '%s\n' "$line"
+        return 0
+    done < "$HOLD"
+    return 1
 }
 
 wait_hold() {
     local career="${1:-}" why
     while [[ -f "$HOLD" ]]; do
-        why="$(active_hold "$career")"
-        [[ -n "$why" ]] || return 0
-        log "hold at $HOLD; waiting: ${why#hold: }"
-        while [[ -f "$HOLD" ]] && active_hold "$career" >/dev/null; do sleep 2; done
+        # R102-2: another career's line is not this lane's hold; the
+        # non-zero status must not exit the lane under `set -e`.
+        why="$(active_hold "$career")" || return 0
+        log "hold at $HOLD; waiting: $(hold_label "$why")"
+        while [[ -f "$HOLD" ]] && active_hold "$career" >/dev/null 2>&1; do
+            sleep 2
+        done
         log "hold released"
         # R93 G5: a balance hold rechecks on release; a top-up that did not
         # land re-holds instead of starting a paid phase.
@@ -1027,28 +1044,34 @@ for st in r.get("stages") or []:
             raise SystemExit(0)
 
 
+# R102-5: "fully explained by needs skips" means every stage of the phase
+# was skipped by `needs`, and the only attempted stages were catch-ups of
+# earlier tickets whose failure is the candidate's own. A passed stage in a
+# 0-point phase is a grader bug, an own-ticket failure is the model's
+# result, and a catch-up recorded as a fault/harness kind is not explained.
+CANDIDATE_FAILURE_KINDS = {
+    "no_start", "regression", "late_check", "own_stage", "agent", "agent_crash",
+}
+
+
 def zero_explained(stages):
-    # R102 D3d: a 0-point phase is explained when every stage that did not
-    # pass has a recorded cause: a `needs` skip, or a failure line that
-    # names the result (the model's own or a fault). All stages passing
-    # with 0 points, or a failed stage with no cause, is still a red flag.
     if not stages:
         return False
-    non_passed = [s for s in stages if not s.get("passed")]
-    if not non_passed:
-        return False
-    for st in non_passed:
-        if st.get("status") == "skipped":
+    skipped = 0
+    for st in stages:
+        if st.get("passed"):
+            return False
+        status = st.get("status") or ""
+        if status == "skipped":
+            skipped += 1
             continue
+        if status != "catch-up":
+            return False
         f = st.get("failure")
-        if isinstance(f, str) and f.strip():
-            continue
-        if isinstance(f, dict) and (
-            str(f.get("line") or "").strip() or str(f.get("detail") or "").strip()
-        ):
-            continue
-        return False
-    return True
+        kind = f.get("kind") if isinstance(f, dict) else None
+        if kind not in CANDIDATE_FAILURE_KINDS:
+            return False
+    return skipped > 0
 
 try:
     h = json.load(open(dir + "/health.json"))
@@ -1120,21 +1143,33 @@ run_lane() {
                 log "lane $lane worker $worker: STOP before $model phase $phase"
                 return "$failed"
             fi
-            wait_hold "$idx"
-            if ! wait_off_peak "$model" "$phase"; then
-                return "$failed"
-            fi
-            # R102 D3a: a hold or a STOP that arrived during the off-peak
-            # wait must still win before this lane reserves a phase.
-            if [[ -f "$STOP" ]]; then
-                log "lane $lane worker $worker: STOP after $model's off-peak wait"
-                return "$failed"
-            fi
-            wait_hold "$idx"
-            if [[ -f "$STOP" ]]; then
-                log "lane $lane worker $worker: STOP before $model phase $phase"
-                return "$failed"
-            fi
+            # R102 D3a/R102-4: a hold or a window change can arrive at any
+            # point; repeat until the lane has no applicable hold and is
+            # off-peak, with neither changing while the other was checked.
+            while true; do
+                if [[ -f "$STOP" ]]; then
+                    log "lane $lane worker $worker: STOP before $model phase $phase"
+                    return "$failed"
+                fi
+                wait_hold "$idx"
+                if ! wait_off_peak "$model" "$phase"; then
+                    return "$failed"
+                fi
+                # A hold that arrived during the window wait wins; after
+                # its release the window may have moved back to peak, so
+                # check both again before reserving.
+                if [[ -f "$HOLD" ]] && active_hold "$idx" >/dev/null 2>&1; then
+                    continue
+                fi
+                if [[ -f "$STOP" ]]; then
+                    log "lane $lane worker $worker: STOP after $model's off-peak wait"
+                    return "$failed"
+                fi
+                if [[ "$(grid_peak_state "$model")" != "off-peak" ]]; then
+                    continue
+                fi
+                break
+            done
             token="$(reserve_phase "$PHASE_BUDGET")" || {
                 log "lane $lane: cap $CAP reached (reservations count); STOP"
                 touch "$STOP"
@@ -2554,6 +2589,9 @@ r102_d3b_guard_hold_is_per_career() {
     kill -0 "$waiter" 2>/dev/null || {
         echo "guard hold: career 1 did not wait on its own line"; return 1; }
     sed -i '/career 1 phase 1/d' "$HOLD"
+    # An empty file is the operator's `touch` and holds every lane; deleting
+    # the last line therefore removes the file.
+    [[ -s "$HOLD" ]] || rm -f "$HOLD"
     for _ in $(seq 1 100); do
         kill -0 "$waiter" 2>/dev/null || break
         sleep 0.1
@@ -2873,6 +2911,172 @@ r102_d4_canary_requires_health() {
     [[ $(($(wc -l < "$LEDGER") - 1)) -eq 1 ]] || {
         echo "canary health: the healthy canary did not run"; return 1; }
     r90_case_done r102_d4_canary_requires_health
+}
+
+# R102-2/R102-3: the operator's `gap` is an empty file or a line without
+# the `hold: ` prefix; another career's line must not stop this lane, and
+# never exits it under `set -e`.
+r102_d3b_hold_line_shapes() {
+    r90_case_setup r102_d3b_hold_line_shapes
+    HOLD="$R90_DIR/hold"
+    # Another career's line: this lane continues, with a zero status under
+    # set -e (the R102-2 exit bug).
+    printf 'hold: career 1 phase 1: 0 points\n' > "$HOLD"
+    if ! ( set -e; wait_hold 0 ); then
+        echo "hold shapes: another career's line exited the lane"; return 1
+    fi
+    # A held line: start the lane under set -e and prove it waits, then
+    # release it.
+    held() {
+        local label="$1"
+        ( set -e; wait_hold 0 ) &
+        local pid=$!
+        sleep 0.5
+        if ! kill -0 "$pid" 2>/dev/null; then
+            rm -f "$HOLD"
+            wait "$pid" 2>/dev/null || true
+            echo "hold shapes: '$label' did not hold"
+            return 1
+        fi
+        rm -f "$HOLD"
+        for _ in $(seq 1 40); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.1
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            echo "hold shapes: '$label' did not release"
+            return 1
+        fi
+        wait "$pid" 2>/dev/null || true
+    }
+    : > "$HOLD"
+    held "an empty file" || return 1
+    printf 'gap for lunch\n' > "$HOLD"
+    held "a line without the hold: prefix" || return 1
+    printf 'hold: operator gap\n' > "$HOLD"
+    held "a shared hold" || return 1
+    printf 'hold: career 0 phase 1: 0 points\n' > "$HOLD"
+    held "this career's own hold" || return 1
+    r90_case_done r102_d3b_hold_line_shapes
+}
+
+# R102-4: releasing a hold during peak hours must not start the phase;
+# the lane rechecks the window after the hold and waits again.
+r102_d3a_hold_release_rechecks_the_window() {
+    r90_case_setup r102_d3a_hold_release_rechecks_the_window
+    printf 'c1\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=1
+    load_careers "$CAREERS_FILE"
+    local state="$R90_DIR/peak-state"
+    printf 'peak 01:00-04:00 UTC\n' > "$state"
+    export SDB_GRID_PEAK_STATE_FILE="$state" SDB_GRID_PEAK_POLL=0.1
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    pid=$!
+    for _ in $(seq 1 100); do
+        grep -q 'waits: peak' "$R90_DIR/out" 2>/dev/null && break
+        sleep 0.1
+    done
+    if ! grep -q 'waits: peak' "$R90_DIR/out"; then
+        r90_stop_grid "$pid"
+        echo "window recheck: the grid did not wait for the window"
+        return 1
+    fi
+    printf 'hold: operator: test bump\n' > "$HOLD"
+    printf 'off-peak\n' > "$state"
+    for _ in $(seq 1 100); do
+        grep -q 'waiting: operator: test bump' "$R90_DIR/out" 2>/dev/null && break
+        sleep 0.1
+    done
+    if ! grep -q 'waiting: operator: test bump' "$R90_DIR/out"; then
+        rm -f "$HOLD"
+        r90_stop_grid "$pid"
+        echo "window recheck: the lane did not wait on the hold"
+        return 1
+    fi
+    # The window moves back to peak while the hold is still held; the
+    # release must not start the phase.
+    printf 'peak 01:00-04:00 UTC\n' > "$state"
+    rm -f "$HOLD"
+    sleep 0.6
+    if [[ -f "$SDB_GRID_TRACE" ]] || [[ $(($(wc -l < "$LEDGER") - 1)) -ne 0 ]]; then
+        r90_stop_grid "$pid"
+        echo "window recheck: a phase started at peak after the release"
+        return 1
+    fi
+    # The next off-peak opens it.
+    printf 'off-peak\n' > "$state"
+    for _ in $(seq 1 100); do
+        [[ $(($(wc -l < "$LEDGER") - 1)) -eq 1 ]] && break
+        sleep 0.1
+    done
+    wait "$pid" 2>/dev/null || true
+    [[ $(($(wc -l < "$LEDGER") - 1)) -eq 1 ]] || {
+        echo "window recheck: the phase did not start off-peak"; return 1; }
+    unset SDB_GRID_PEAK_STATE_FILE SDB_GRID_PEAK_POLL
+    r90_case_done r102_d3a_hold_release_rechecks_the_window
+}
+
+# R102-5: a catch-up recorded as a fault/harness kind does not explain a
+# 0-point phase; the guard holds it.
+r102_d3d_fault_kind_holds() {
+    r90_case_setup r102_d3d_fault_kind_holds
+    printf 'c1\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R90_POINTS=0 SDB_R90_ROLLUP='{"points":0,"stages":[{"id":1,"passed":false,"status":"catch-up","failure":{"kind":"fault","line":"harness or provider fault"}},{"id":7,"passed":false,"status":"skipped","failure":null}]}'
+    load_careers "$CAREERS_FILE"
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    pid=$!
+    for _ in $(seq 1 100); do
+        [[ -f "$HOLD" ]] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [[ ! -f "$HOLD" ]]; then
+        r90_stop_grid "$pid"
+        echo "fault kind: a fault-kind catch-up did not hold"
+        return 1
+    fi
+    rm -f "$HOLD"
+    r90_stop_grid "$pid"
+    unset SDB_R90_POINTS SDB_R90_ROLLUP
+    r90_case_done r102_d3d_fault_kind_holds
+}
+
+# R102-5: an own-ticket failure (not a catch-up) is not explained by the
+# phase's other `needs` skips; the guard holds it.
+r102_d3d_own_ticket_failure_holds() {
+    r90_case_setup r102_d3d_own_ticket_failure_holds
+    printf 'c1\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R90_POINTS=0 SDB_R90_ROLLUP='{"points":0,"stages":[{"id":7,"passed":false,"status":"failed","failure":{"kind":"own_stage","line":"ticket 7: wrong answer"}},{"id":8,"passed":false,"status":"skipped","failure":null}]}'
+    load_careers "$CAREERS_FILE"
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    pid=$!
+    for _ in $(seq 1 100); do
+        [[ -f "$HOLD" ]] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [[ ! -f "$HOLD" ]]; then
+        r90_stop_grid "$pid"
+        echo "own ticket: an own-ticket failure with a skip did not hold"
+        return 1
+    fi
+    rm -f "$HOLD"
+    r90_stop_grid "$pid"
+    unset SDB_R90_POINTS SDB_R90_ROLLUP
+    r90_case_done r102_d3d_own_ticket_failure_holds
 }
 
 self_test() {

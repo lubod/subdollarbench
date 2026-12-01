@@ -1,87 +1,168 @@
-//! R102 D1: every host-side git call on a candidate's workspace.
+//! R102 D1: where git may run.
 //!
-//! A workspace's `.git` is writable by the candidate, so its config is
-//! untrusted: `core.hooksPath`, `core.fsmonitor`, `commit.gpgSign`, a
-//! filter driver named by `.gitattributes` or `.git/info/attributes` and
-//! an attributes file named by `core.attributesFile` would run host
-//! programs. The workspace is a plain directory and git runs on the host
-//! (the sandbox needs no git), so the hardening lives here, once, and
-//! every product git call goes through it.
+//! Two kinds of repository exist:
+//! - the harness's own repository (the checkout this binary runs from),
+//!   which is trusted; `command_in` builds a plain `git` command for it
+//!   with the shell's config isolated;
+//! - a candidate's workspace, whose `.git` is writable by the candidate
+//!   and whose config is therefore untrusted. Hooks, `core.fsmonitor`,
+//!   `core.worktree`, filters, merge drivers, signing programs and
+//!   promisor remotes can all run programs or touch paths outside the
+//!   workspace. A host-side `git` with extra `-c` flags is not a boundary:
+//!   `--attr-source` does not cover `.git/info/attributes` or a
+//!   `commondir`, a filter name can contain `=`, and `core.worktree` is
+//!   not a config key a flag can override.
 //!
-//! What this does:
-//! - hooks are disabled with `core.hooksPath=/dev/null`;
-//! - `core.fsmonitor` and signing are off;
-//! - `--attr-source=<empty tree>` makes git ignore the worktree's
-//!   `.gitattributes` entirely (the pattern matching itself is not ours to
-//!   trust), and `core.attributesFile=/dev/null` removes the global file;
-//! - `.git/info/attributes` is per-repository, not per-worktree, so
-//!   `--attr-source` still reads it; every `filter=<name>` named there is
-//!   neutralized with an empty `process` and `cat` clean/smudge drivers;
-//! - system and global config (which can set every key above) are off.
+//! So every workspace git call runs in the sandbox image instead
+//! (`run_in`, `run_status_in`): no network, only the workspace (and an
+//! optional read-only file, the patch) mounted, the image's own user, a
+//! hard time-out. The container is the boundary; a hook or filter that
+//! runs there has the container's filesystem, not the host's. Its output
+//! is untrusted text: the harness only writes it into the workspace or
+//! compares it as data, never executes it.
 //!
-//! Command-specific flags still matter: a diff that may run an external
-//! driver needs `--no-ext-diff`/`--no-textconv` at the call site (see
-//! `campaign::git_head_patch` and the pipeline's diffs).
+//! The harness's own repository keeps `command_in` (used by the
+//! environment probe): no candidate controls it.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The empty tree for a SHA-1 repository (`git mktree </dev/null`).
 const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// The empty tree for a SHA-256 repository.
 const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
+/// One workspace git call's hard cap. A malicious promisor or filter can
+/// hang inside the container; past this, the container is killed.
+pub const GIT_TIMEOUT_SECS: u64 = 60;
+/// The run image. It has git, and the harness already requires it.
+const SANDBOX_IMAGE: &str = "subdollar-sandbox";
 
-/// A `git` command in `dir` with the workspace's config neutralized.
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// A `git` command for the **harness's own** repository (never a
+/// candidate workspace), with the shell's own config isolated.
 pub fn command_in(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(dir);
-    // System and global config can name hooks, fsmonitors, filters and
-    // attribute files; neither may reach a workspace command.
+    // The harness repo is trusted, but an operator's global config must
+    // not decide what the environment probe reads.
     cmd.env("GIT_CONFIG_NOSYSTEM", "1");
     cmd.env("GIT_CONFIG_GLOBAL", "/dev/null");
-    cmd.env("GIT_ATTR_NOSYSTEM", "1");
-    // `--attr-source` is a global option and must precede the subcommand.
     cmd.args(["--attr-source", empty_tree(dir)]);
     for (key, value) in [
         ("core.hooksPath", "/dev/null"),
         ("core.fsmonitor", "false"),
-        ("core.attributesFile", "/dev/null"),
         ("commit.gpgSign", "false"),
         ("core.pager", "cat"),
-        // A fresh repo is SHA-1; the empty-tree constant above matches.
-        ("init.defaultObjectFormat", "sha1"),
     ] {
         cmd.args(["-c", &format!("{key}={value}")]);
-    }
-    for name in attribute_filters(dir) {
-        // An empty process disables the driver; clean/smudge are the
-        // harmless fallback for the filter protocol.
-        cmd.args(["-c", &format!("filter.{name}.process=")]);
-        cmd.args(["-c", &format!("filter.{name}.clean=cat")]);
-        cmd.args(["-c", &format!("filter.{name}.smudge=cat")]);
     }
     cmd
 }
 
-/// Run git in `dir` and return its stdout, with the same error shape the
-/// pipeline's `git_in` used.
-pub fn run_in(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = command_in(dir)
-        .args(args)
-        .output()
-        .map_err(|e| format!("git {args:?}: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+/// One workspace git call's captured result. A non-zero `status` is a
+/// normal git failure (a missing object, a rejected patch); only a docker
+/// or time-out failure is an `Err`.
+#[derive(Debug, Clone)]
+pub struct GitOutput {
+    pub success: bool,
+    pub status: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
 }
 
-/// Run git in `dir` and return the raw output (status included).
-pub fn output_in(dir: &Path, args: &[&str]) -> std::io::Result<Output> {
-    command_in(dir).args(args).output()
+/// Run git in `dir` **inside the sandbox image** and return stdout, with
+/// the pipeline's historical error shape. `dir` is the only host path
+/// mounted; `extra` (the patch) is mounted read-only at `/sdb-extra`.
+pub fn run_in(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = run_status_in(dir, args, None)?;
+    if out.timed_out {
+        return Err(format!(
+            "git {args:?} timed out after {GIT_TIMEOUT_SECS}s in the sandbox"
+        ));
+    }
+    if !out.success {
+        return Err(format!("git {args:?} failed: {}", out.stderr.trim()));
+    }
+    Ok(out.stdout)
+}
+
+/// Run git in `dir` in the sandbox and return the raw outcome (status
+/// included). `extra`, when given, is mounted read-only at `/sdb-extra`
+/// and the caller's args may name it.
+pub fn run_status_in(dir: &Path, args: &[&str], extra: Option<&Path>) -> Result<GitOutput, String> {
+    let canonical = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        dir.canonicalize().unwrap_or_else(|_| {
+            std::env::current_dir()
+                .map(|c| c.join(dir))
+                .unwrap_or_else(|_| dir.to_path_buf())
+        })
+    };
+    let name = format!(
+        "subdollar-git-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let _ = Command::new("docker").args(["rm", "-f", &name]).output();
+    let mount = format!("{}:/workspace", canonical.display());
+    let cap = (GIT_TIMEOUT_SECS + 10).to_string();
+    let mut cmd = Command::new("timeout");
+    cmd.args([
+        "-k",
+        "5",
+        &cap,
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        &name,
+        "--network",
+        "none",
+        "--memory=2g",
+        "--cpus=2.0",
+        "--pids-limit=256",
+        "-v",
+        &mount,
+        "-w",
+        "/workspace",
+    ]);
+    if let Some(extra) = extra {
+        let extra = if extra.is_absolute() {
+            extra.to_path_buf()
+        } else {
+            extra
+                .canonicalize()
+                .map_err(|e| format!("sandbox git: cannot resolve {}: {e}", extra.display()))?
+        };
+        cmd.args(["-v", &format!("{}:/sdb-extra:ro", extra.display())]);
+    }
+    cmd.args([
+        SANDBOX_IMAGE,
+        "git",
+        "-C",
+        "/workspace",
+        "-c",
+        "safe.directory=/workspace",
+    ]);
+    cmd.args(args);
+    let output = cmd
+        .output()
+        .map_err(|e| format!("sandbox git: cannot run docker: {e}"))?;
+    // A killed client must not leave the container behind; `--rm` handles
+    // the normal exit, this handles the timeout path.
+    let _ = Command::new("docker").args(["rm", "-f", &name]).output();
+    let status = output.status.code().unwrap_or(-1);
+    Ok(GitOutput {
+        success: output.status.success(),
+        status,
+        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+        timed_out: status == 124,
+    })
 }
 
 /// The repository directory behind `dir/.git`, following a worktree's
@@ -101,8 +182,8 @@ fn git_dir(dir: &Path) -> Option<PathBuf> {
     })
 }
 
-/// The object format decides the empty tree's hash. A candidate may have
-/// initialized its own SHA-256 repository; the default is SHA-1.
+/// The object format decides the empty tree's hash for the harness's own
+/// repository (a fresh repo is SHA-1).
 fn empty_tree(dir: &Path) -> &'static str {
     if let Some(gd) = git_dir(dir) {
         if let Ok(config) = std::fs::read_to_string(gd.join("config")) {
@@ -132,32 +213,6 @@ fn empty_tree(dir: &Path) -> &'static str {
         }
     }
     EMPTY_TREE_SHA1
-}
-
-/// Filter driver names activated by `.git/info/attributes`. Patterns are
-/// not evaluated: every named driver is neutralized, matching or not.
-fn attribute_filters(dir: &Path) -> Vec<String> {
-    let Some(gd) = git_dir(dir) else {
-        return Vec::new();
-    };
-    let Ok(text) = std::fs::read_to_string(gd.join("info/attributes")) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        for field in line.split_whitespace().skip(1) {
-            if let Some(name) = field.strip_prefix("filter=") {
-                if !name.is_empty() && !names.iter().any(|n| n == name) {
-                    names.push(name.to_string());
-                }
-            }
-        }
-    }
-    names
 }
 
 #[cfg(test)]

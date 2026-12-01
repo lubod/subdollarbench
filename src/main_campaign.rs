@@ -1095,16 +1095,14 @@ fn copy_store(src: &Path, dst: &Path) -> Result<()> {
 }
 
 async fn rollback_workspace(workdir: &Path, commit: &str) -> Result<()> {
+    // R102-1: `core.worktree` in the candidate's `.git` could point the
+    // reset/clean at host files; in the sandbox only the workspace mount
+    // is reachable.
     for args in [vec!["reset", "--hard", commit], vec!["clean", "-fd"]] {
-        let out = subdollarbench::hostgit::command_in(workdir)
-            .args(&args)
-            .output()
-            .with_context(|| format!("git {args:?} in {}", workdir.display()))?;
-        if !out.status.success() {
-            anyhow::bail!(
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
+        let out = subdollarbench::hostgit::run_status_in(workdir, &args, None)
+            .map_err(|e| anyhow::anyhow!("git {args:?} in {}: {e}", workdir.display()))?;
+        if !out.success {
+            anyhow::bail!("git {args:?} failed: {}", out.stderr.trim());
         }
     }
     Ok(())

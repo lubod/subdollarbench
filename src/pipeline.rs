@@ -1254,14 +1254,15 @@ fn run_tests_gate_blocking(
         }
         // The copy's files have fresh mtimes; refresh the index's stat
         // cache first or `--3way` mistakes a clean file for a dirty one.
-        let _ = crate::hostgit::command_in(&scenario)
-            .args(["update-index", "--refresh"])
-            .output();
-        let applied = crate::hostgit::command_in(&scenario)
-            .args(["apply", "-R", "--3way"])
-            .arg(&patch_path)
-            .output();
-        let narrow = matches!(applied, Ok(ref out) if out.status.success());
+        // R102-1: both run in the sandbox; the patch is the only extra
+        // mount.
+        let _ = crate::hostgit::run_status_in(&scenario, &["update-index", "--refresh"], None);
+        let applied = crate::hostgit::run_status_in(
+            &scenario,
+            &["apply", "-R", "--3way", "/sdb-extra"],
+            Some(&patch_path),
+        );
+        let narrow = matches!(applied, Ok(ref out) if out.success);
         if !narrow {
             // A partial/conflicted reverse is discarded; the fallback copy
             // restores whole files instead (and is logged as a fallback).

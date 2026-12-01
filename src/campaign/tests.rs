@@ -5351,6 +5351,30 @@ fn r102_d3b_guard_hold_is_per_career() {
     r90_grid_case("r102_d3b_guard_hold_is_per_career");
 }
 
+/// R102-2/R102-3: the hold file's line shapes and careers.
+#[test]
+fn r102_d3b_hold_line_shapes() {
+    r90_grid_case("r102_d3b_hold_line_shapes");
+}
+
+/// R102-4: a hold released in peak hours rechecks the window.
+#[test]
+fn r102_d3a_hold_release_rechecks_the_window() {
+    r90_grid_case("r102_d3a_hold_release_rechecks_the_window");
+}
+
+/// R102-5: a fault-kind catch-up and an own-ticket failure do not explain
+/// a 0-point phase.
+#[test]
+fn r102_d3d_fault_kind_holds() {
+    r90_grid_case("r102_d3d_fault_kind_holds");
+}
+
+#[test]
+fn r102_d3d_own_ticket_failure_holds() {
+    r90_grid_case("r102_d3d_own_ticket_failure_holds");
+}
+
 /// R102 D3c/D3d: the guard explains a candidate compile error and a
 /// needs-only zero, and still holds a time-out, an unexplained zero and
 /// a local egress fault (as `infra:`, retried).
@@ -5481,6 +5505,45 @@ fn r102_d2_infra_marker_frees_chain() {
         chain_already_used(&runs, "campaign_root"),
         None,
         "the infra-hidden phase must free its chain"
+    );
+
+    // R102-6: only the marker's own words free a chain. A guard marker
+    // carries the candidate's failure text, and a `reason:` that merely
+    // mentions `infra:` later in its text does not.
+    make("campaign_guard");
+    std::fs::write(
+        runs.join("campaign_guard/.portal_hidden"),
+        "guard: stage 1: candidate said infra: and provider fault\n",
+    )
+    .unwrap();
+    assert_eq!(
+        chain_already_used(&runs, "campaign_root").as_deref(),
+        Some("campaign_guard"),
+        "a guard marker must not free a genuine chain"
+    );
+    std::fs::remove_dir_all(runs.join("campaign_guard")).unwrap();
+    make("campaign_reason_text");
+    std::fs::write(
+        runs.join("campaign_reason_text/.portal_hidden"),
+        "hidden 2026-11-30 12:00 UTC\nreason: the guard said infra: later\n",
+    )
+    .unwrap();
+    assert_eq!(
+        chain_already_used(&runs, "campaign_root").as_deref(),
+        Some("campaign_reason_text"),
+        "a reason that only mentions infra: later must not free the chain"
+    );
+    std::fs::remove_dir_all(runs.join("campaign_reason_text")).unwrap();
+    make("campaign_reason_infra");
+    std::fs::write(
+        runs.join("campaign_reason_infra/.portal_hidden"),
+        "hidden 2026-11-30 12:00 UTC\nreason: infra: killed before its result\n",
+    )
+    .unwrap();
+    assert_eq!(
+        chain_already_used(&runs, "campaign_root"),
+        None,
+        "an infra: reason at the start of the reason line frees the chain"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
