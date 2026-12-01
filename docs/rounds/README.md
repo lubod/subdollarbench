@@ -100,5 +100,5 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [99](99.md) | Rules `.54`: the suite asks only what the contract says | merged |
 | [100](100.md) | Rules `.54`: a fault is not a score | merged |
 | [101](101.md) | The Board shows every finished career | merged |
-| [102](102.md) | The host and the grid: hooks, holds, restarts, canary | open |
+| [102](102.md) | The host and the grid: hooks, holds, restarts, canary | blockers |
 | [103](103.md) | Find grader bugs before paid runs | approved |
