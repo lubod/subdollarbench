@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# R103 E2: regrade saved careers on the current code.
+#
+# Usage: scripts/regrade.sh <campaign id...> [--runs-dir DIR] [--twice]
+#        [--worker N] [--bin PATH] [--keep]
+#        scripts/regrade.sh --self-test
+#
+# Each campaign id names a phase cell of a finished career. The script
+# takes the career's phase cells, seeds the phase's saved workspace (with
+# .git, for ticket 15) into an eval-only campaign run, and compares every
+# ticket's verdict with the recorded one. A changed verdict exits 1 and
+# names the ticket and its repro. --twice repeats the regrade and checks
+# the two passes agree.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec python3 - "$ROOT" "$@" <<'PY'
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = sys.argv[1]
+args = sys.argv[2:]
+ids = []
+runs_dir = os.path.join(ROOT, "runs")
+twice = False
+worker = 8
+bin_path = os.environ.get("SDB_REGRADE_BIN", os.path.join(ROOT, "target", "release", "subdollarbench"))
+keep = False
+self_test = False
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "--runs-dir":
+        runs_dir = args[i + 1]; i += 2
+    elif a == "--twice":
+        twice = True; i += 1
+    elif a == "--worker":
+        worker = int(args[i + 1]); i += 2
+    elif a == "--bin":
+        bin_path = args[i + 1]; i += 2
+    elif a == "--keep":
+        keep = True; i += 1
+    elif a == "--self-test":
+        self_test = True; i += 1
+    elif a.startswith("--"):
+        print(f"[regrade] unknown argument: {a}", file=sys.stderr)
+        raise SystemExit(2)
+    else:
+        ids.append(a); i += 1
+
+
+def load(path):
+    try:
+        return json.load(open(path))
+    except Exception:
+        return None
+
+
+def exit_code(diffs):
+    return 1 if diffs else 0
+
+
+def last_by_id(stages):
+    out = {}
+    for st in stages or []:
+        out[st.get("id")] = st
+    return out
+
+
+def compare_stages(saved, regraded):
+    a = last_by_id(saved)
+    b = last_by_id(regraded)
+    diffs = []
+    for sid in sorted(a, key=lambda x: (x is None, x)):
+        old = a[sid]
+        new = b.get(sid)
+        if new is None:
+            diffs.append({
+                "ticket": sid,
+                "title": old.get("title") or "",
+                "recorded": bool(old.get("passed")),
+                "regraded": None,
+                "repro": "(ticket not graded by the regrade)",
+            })
+            continue
+        if bool(old.get("passed")) != bool(new.get("passed")):
+            f = new.get("failure") or old.get("failure") or {}
+            repro = f.get("detail") or f.get("line") or "(no repro recorded)"
+            diffs.append({
+                "ticket": sid,
+                "title": old.get("title") or "",
+                "recorded": bool(old.get("passed")),
+                "regraded": bool(new.get("passed")),
+                "repro": repro.strip().replace("\n", " ")[:300],
+            })
+    return diffs
+
+
+def regrade_cell(cell_dir, pass_no):
+    """Run one saved phase cell through the eval-only pipeline."""
+    rollup = load(os.path.join(cell_dir, "campaign.json"))
+    if not rollup:
+        raise RuntimeError(f"{cell_dir}: no campaign.json")
+    phase = rollup.get("phase")
+    model = rollup.get("model") or "regrade"
+    ws = os.path.join(cell_dir, "workspace")
+    if not os.path.isdir(ws):
+        raise RuntimeError(f"{cell_dir}: no saved workspace")
+    tmp = tempfile.mkdtemp(prefix=f"sdb-regrade-p{phase}-{pass_no}-")
+    env = os.environ.copy()
+    env["SDB_RUNS_DIR"] = tmp
+    env["SDB_CAMPAIGN_TEST_WORKER_MAX"] = "99"
+    env["SDB_REGRADE_PASS"] = str(pass_no)
+    cmd = [
+        bin_path, "campaign", "run",
+        "--name", "sdb-sql",
+        "--model", model,
+        "--eval-only",
+        "--workspace", ws,
+        "--phase", str(phase if phase is not None else 1),
+        "--worker", str(worker),
+        "--smoke",
+        "--wall-min", "0",
+        "--timeout-min", "60",
+        "--budget", "1.0",
+    ]
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    if proc.returncode != 0:
+        tail = (proc.stdout + proc.stderr).strip().splitlines()[-8:]
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise RuntimeError(
+            f"eval-only regrade of {cell_dir} failed (rc {proc.returncode}):\n"
+            + "\n".join(tail)
+        )
+    regraded = None
+    line = None
+    for out in (proc.stdout, proc.stderr):
+        for l in out.splitlines():
+            if l.startswith("rollup:"):
+                line = l.split(":", 1)[1].strip()
+    if line and os.path.isfile(line):
+        regraded = load(line)
+    if regraded is None:
+        # The newest campaign cell the run wrote.
+        cells = [os.path.join(tmp, n) for n in os.listdir(tmp)
+                 if n.startswith("campaign_") and
+                 os.path.isfile(os.path.join(tmp, n, "campaign.json"))]
+        cells.sort(key=os.path.getmtime)
+        if cells:
+            regraded = load(os.path.join(cells[-1], "campaign.json"))
+    if keep:
+        print(f"[regrade] kept the eval-only run in {tmp}", file=sys.stderr)
+    else:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if not regraded:
+        raise RuntimeError(f"{cell_dir}: the eval-only run wrote no campaign.json")
+    return regraded
+
+
+def report(cell_dir, diffs, pass_no):
+    name = os.path.basename(cell_dir)
+    print(f"[regrade] {name} (pass {pass_no}): {len(diffs)} difference(s)")
+    for d in diffs:
+        print(f"  ticket {d['ticket']} ({d['title']}): recorded "
+              f"{'pass' if d['recorded'] else 'fail'}, regraded "
+              f"{'missing' if d['regraded'] is None else ('pass' if d['regraded'] else 'fail')}")
+        print(f"    repro: {d['repro']}")
+
+
+def career_cells(cell_dir, rollup):
+    cells = (rollup.get("career") or {}).get("cells") or []
+    out = []
+    for cid in cells or [os.path.basename(cell_dir)]:
+        c = os.path.join(runs_dir, cid)
+        if os.path.isdir(c):
+            out.append(c)
+    if not out:
+        out = [cell_dir]
+    return out
+
+
+def regrade_one(cell_dir):
+    rollup = load(os.path.join(cell_dir, "campaign.json"))
+    if not rollup:
+        raise RuntimeError(f"{cell_dir}: no campaign.json")
+    diffs_all = []
+    for cell in career_cells(cell_dir, rollup):
+        regraded = regrade_cell(cell, 1)
+        diffs = compare_stages(load(os.path.join(cell, "campaign.json")).get("stages"),
+                               regraded.get("stages"))
+        report(cell, diffs, 1)
+        diffs_all.extend(diffs)
+        if twice:
+            regraded2 = regrade_cell(cell, 2)
+            diffs2 = compare_stages(load(os.path.join(cell, "campaign.json")).get("stages"),
+                                    regraded2.get("stages"))
+            report(cell, diffs2, 2)
+            diffs_all.extend(diffs2)
+            if compare_stages(regraded.get("stages"), regraded2.get("stages")):
+                print(f"[regrade] {cell}: the two passes disagree", file=sys.stderr)
+                diffs_all.append({"ticket": "twice", "title": "", "recorded": False,
+                                  "regraded": False, "repro": "the two passes disagree"})
+    return diffs_all
+
+
+def self_test():
+    # A saved phase cell with two tickets; a fake regrade result.
+    root = tempfile.mkdtemp(prefix="sdb-regrade-self-")
+    runs = os.path.join(root, "runs")
+    cell = os.path.join(runs, "campaign_fake_phase1")
+    os.makedirs(os.path.join(cell, "workspace"))
+    saved = {
+        "phase": 1,
+        "model": "test/model",
+        "career": {"cells": ["campaign_fake_phase1"]},
+        "stages": [
+            {"id": 0, "title": "Genesis", "passed": True},
+            {"id": 1, "title": "Expressions", "passed": False,
+             "failure": {"line": "ticket 1: ERR syntax",
+                         "detail": "Minimal reproduction. Start from an empty database and send these statements in order, one per line:\n   1. CREATE TABLE t (a INTEGER, b TEXT)\n   2. SELECT b FROM t;"}},
+        ],
+    }
+    json.dump(saved, open(os.path.join(cell, "campaign.json"), "w"))
+    # Matching: no differences.
+    same = {"stages": [{"id": 0, "passed": True}, {"id": 1, "passed": False}]}
+    diffs = compare_stages(saved["stages"], same["stages"])
+    if diffs:
+        print("[self-test] a matching regrade reported differences", file=sys.stderr)
+        return 1
+    # A changed verdict: named, with the repro.
+    changed = {"stages": [{"id": 0, "passed": True}, {"id": 1, "passed": True}]}
+    diffs = compare_stages(saved["stages"], changed["stages"])
+    if not diffs or diffs[0]["ticket"] != 1:
+        print("[self-test] a changed verdict was not named", file=sys.stderr)
+        return 1
+    if exit_code(diffs) != 1 or exit_code([]) != 0:
+        print("[self-test] the exit code does not follow the verdicts", file=sys.stderr)
+        return 1
+    if "repro" not in diffs[0] or "CREATE TABLE" not in diffs[0]["repro"]:
+        print("[self-test] the changed verdict has no repro", file=sys.stderr)
+        return 1
+    # A missing ticket: named.
+    missing = {"stages": [{"id": 0, "passed": True}]}
+    diffs = compare_stages(saved["stages"], missing["stages"])
+    if not diffs or diffs[0]["regraded"] is not None:
+        print("[self-test] a missing ticket was not named", file=sys.stderr)
+        return 1
+    # The two-pass comparison sees a disagreement.
+    if not compare_stages(same["stages"], changed["stages"]):
+        print("[self-test] two disagreeing passes were not caught", file=sys.stderr)
+        return 1
+    shutil.rmtree(root, ignore_errors=True)
+    print("[self-test] regrade differences are named, with repro; the two passes are compared")
+    return 0
+
+
+if self_test:
+    raise SystemExit(self_test())
+
+if not ids:
+    print("usage: regrade.sh <campaign id...> [--runs-dir DIR] [--twice] "
+          "[--self-test]", file=sys.stderr)
+    raise SystemExit(2)
+
+failed = False
+try:
+    for cid in ids:
+        cell = cid if os.path.isdir(cid) else os.path.join(runs_dir, cid)
+        if not os.path.isdir(cell):
+            hits = [n for n in os.listdir(runs_dir)
+                    if n.startswith(cid) and
+                    os.path.isdir(os.path.join(runs_dir, n))]
+            if len(hits) != 1:
+                print(f"[regrade] no unique campaign for {cid}", file=sys.stderr)
+                raise SystemExit(2)
+            cell = os.path.join(runs_dir, hits[0])
+        if regrade_one(cell):
+            failed = True
+except RuntimeError as e:
+    print(f"[regrade] {e}", file=sys.stderr)
+    raise SystemExit(2)
+if failed:
+    raise SystemExit(1)
+print("[regrade] no verdict changed")
+
+PY

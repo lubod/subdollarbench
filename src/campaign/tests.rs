@@ -5414,6 +5414,24 @@ fn r102_d4_canary_requires_health() {
     r90_grid_case("r102_d4_canary_requires_health");
 }
 
+/// R103 E2: the regrade self-test names a changed verdict and its repro.
+#[test]
+fn r103_e2_regrade_self_test() {
+    let root = crate::config::get_repo_root();
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/regrade.sh"))
+        .arg("--self-test")
+        .output()
+        .expect("run scripts/regrade.sh --self-test");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("differences are named"), "{text}");
+}
+
 /// R90 M3: the chain exemption needs the fault's reason: a provider-fault
 /// hide and a live stop free the chain; an operator/comparison "hidden"
 /// note does not (a genuine result still uses its chain).

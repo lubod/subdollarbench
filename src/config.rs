@@ -140,8 +140,9 @@ pub enum CampaignAction {
         #[arg(long, default_value_t = false)]
         eval_only: bool,
         /// Seed the campaign workspace from this directory (contents copied,
-        /// .git excluded). Eval-only replays of archived candidates use this;
-        /// future brownfield campaigns will too.
+        /// .git excluded, except eval-only, which keeps the saved history
+        /// ticket 15's sensitivity check needs). Eval-only replays of
+        /// archived candidates use this; future brownfield campaigns will too.
         #[arg(long)]
         workspace: Option<String>,
         /// Career phase to run (P1); phases after 1 require --chain.

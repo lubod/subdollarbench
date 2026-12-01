@@ -740,8 +740,19 @@ pub async fn run(
         if !src.is_dir() {
             anyhow::bail!("--workspace {} is not a directory", src.display());
         }
-        copy_workspace(src, &workdir)?;
-        println!("workspace seeded from {}", src.display());
+        // R103 E2: a regrade replays a saved career's workspace; ticket
+        // 15's sensitivity check needs the stage commits, so an eval-only
+        // seed keeps `.git`. A normal seed stays source-only.
+        if eval_only {
+            copy_workspace_all(src, &workdir)?;
+            println!(
+                "workspace seeded from {} (eval-only: .git kept for ticket 15)",
+                src.display()
+            );
+        } else {
+            copy_workspace(src, &workdir)?;
+            println!("workspace seeded from {}", src.display());
+        }
     }
     if rehearsal && chain.is_none() && workspace.is_none() {
         // The real launch, no agent: the reference candidate passes the
