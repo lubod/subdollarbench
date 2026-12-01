@@ -443,6 +443,15 @@ def self_test():
         "   3. UPDATE t SET v = 'b' WHERE k = 2\n"
         + tail % 3 +
         "\nExpected:\n  OK 0\n\nGot:\n  ERR no_column v\n")])
+    # Expected and Got agree: a tie, not a model failure (the Got block is
+    # read, not left None).
+    cell("campaign_fixture_tie", [stage(
+        3, "Update", "the harness marked a tie",
+        "Minimal reproduction. Start from an empty database and send these statements in order, one per line:\n\n"
+        "   1. CREATE TABLE t (k INTEGER, v TEXT)\n"
+        "   2. UPDATE t SET v = 'b' WHERE k = 2\n"
+        + tail % 2 +
+        "\nExpected:\n  OK 0\n\nGot:\n  OK 0\n")])
     # The same row count but a different row: rows are compared, not counts.
     cell("campaign_fixture_rowvalue", [stage(
         2, "Sorting", "RowCount: expected 1 rows, got 1",
@@ -503,6 +512,7 @@ def self_test():
                        ("campaign_fixture_transport", "unclear"),
                        ("campaign_fixture_model", "model"),
                        ("campaign_fixture_rowvalue", "harness"),
+                       ("campaign_fixture_tie", "unclear"),
                        ("campaign_fixture_rowcount", "model"),
                        ("campaign_fixture_smoke", "model"),
                        ("campaign_fixture_status", "model"),
