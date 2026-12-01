@@ -5461,7 +5461,7 @@ fn r103_e4_audit_flags_known_cases() {
     );
     assert!(out.status.success(), "{text}");
     assert!(
-        text.contains("comma-join and HAVING cases are harness"),
+        text.contains("contract cases are harness") && text.contains("skipped/smoke/status cells"),
         "{text}"
     );
 }
@@ -5487,7 +5487,7 @@ fn r103_e3_free_pilot_self_test() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(out.status.success(), "{text}");
-    assert!(text.contains("resumes from the killed workspace"), "{text}");
+    assert!(text.contains("resumes from the killed cell"), "{text}");
 }
 
 /// R103 E2: the regrade self-test names a changed verdict and its repro.

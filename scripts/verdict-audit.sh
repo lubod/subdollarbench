@@ -63,14 +63,25 @@ def load(path):
         return None
 
 
+def load_cell(path):
+    """A finished cell's campaign.json, or a killed cell's status rollup."""
+    r = load(os.path.join(path, "campaign.json"))
+    if r:
+        return r
+    st = load(os.path.join(path, "status.json"))
+    if st and st.get("rollup"):
+        return st["rollup"]
+    return None
+
+
 def campaign_cells():
     out = []
     for name in sorted(os.listdir(runs_dir)) if os.path.isdir(runs_dir) else []:
         if not name.startswith("campaign_"):
             continue
         p = os.path.join(runs_dir, name)
-        r = load(os.path.join(p, "campaign.json"))
-        if not r or r.get("rehearsal") or r.get("smoke"):
+        r = load_cell(p)
+        if not r or r.get("rehearsal"):
             continue
         if rules and r.get("rules_version") != rules:
             continue
@@ -79,79 +90,136 @@ def campaign_cells():
 
 
 def repro_statements(detail):
+    """The statements in the harness's reproduction block, and only those:
+    a candidate's numbered output is not SQL."""
     if not detail:
         return []
     text = detail.replace("<TAB>", "\t")
+    m = re.search(r"(?im)^\s*Minimal reproduction\b.*$", text)
+    if not m:
+        return []
     out = []
-    for line in text.splitlines():
-        m = re.match(r"^\s*\d+\.\s+(.*)$", line)
-        if m:
-            out.append(m.group(1).strip())
-    return out
-
-
-def response_block(text, start):
-    lines = []
-    for line in text[start:].splitlines():
-        if line.strip().startswith("Got:") or line.strip().startswith("---"):
+    for line in text[m.end():].splitlines():
+        if re.match(r"^\s*Statement \d+\b", line):
             break
-        lines.append(line)
-    # The protocol response begins at ROWS/OK/ERR.
+        mm = re.match(r"^\s*(\d+)\.\s+(.*)$", line)
+        if mm:
+            out.append((int(mm.group(1)), mm.group(2).strip()))
+        elif out and not line.strip():
+            break
+    out.sort()
+    return [sql for _, sql in out]
+
+
+def response_block(text):
+    """ROWS (header, rows), OK n or ERR class; rows compare fully."""
+    lines = text.splitlines()
     for i, line in enumerate(lines):
         s = line.strip()
         if s.startswith("ROWS "):
-            n = 0
-            for l in lines[i + 1:]:
-                if l.strip().startswith("END "):
-                    n = int(l.strip().split()[1])
+            header = ()
+            if i + 1 < len(lines):
+                header = tuple(dedent(lines[i + 1]).split("\t"))
+            rows = []
+            for l in lines[i + 2:]:
+                ls = l.strip()
+                if ls.startswith("END "):
                     break
-            return ("rows", n)
+                rows.append(tuple(dedent(l).split("\t")))
+            return ("rows", header, tuple(rows))
         if s.startswith("OK "):
-            return ("ok", int(s.split()[1]))
+            try:
+                return ("ok", int(s.split()[1]))
+            except (IndexError, ValueError):
+                return ("ok", None)
         if s.startswith("ERR "):
             parts = s.split()
             return ("err", parts[1] if len(parts) > 1 else "")
     return None
 
 
+def dedent(line):
+    # The detail indents every block line by two spaces; cell text keeps
+    # its own leading spaces.
+    return line[2:] if line.startswith("  ") else line
+
+
 def expected_got(detail):
-    exp = got = None
-    m = re.search(r"Expected:\s*\n(.*?)(?:Got:\s*\n(.*))?$", detail or "", re.S)
-    if m:
-        exp = response_block("Expected:\n" + m.group(1), 0)
-        got = response_block("Got:\n" + (m.group(2) or ""), 0)
-    return exp, got
+    """The Expected and Got blocks of a comparison failure (both, R103-7)."""
+    m = re.search(r"(?m)^\s*Expected:\s*$", detail or "")
+    if not m:
+        return None, None
+    rest = (detail or "")[m.end():]
+    gm = re.search(r"(?m)^\s*Got:\s*$", rest)
+    exp_text = rest[:gm.start()] if gm else rest
+    got_text = rest[gm.end():] if gm else ""
+    return response_block(exp_text), response_block(got_text)
+
+
+def encode_cell(v):
+    if v is None:
+        return "\\N"
+    if isinstance(v, bytes):
+        v = v.decode("utf-8", "replace")
+    return str(v).replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
+
+
+def sqlite_err_class(e):
+    s = str(e).lower()
+    if "no such table" in s:
+        return "no_table"
+    if "no such column" in s:
+        return "no_column"
+    if "ambiguous column" in s:
+        return "ambiguous"
+    if "already exists" in s:
+        return "exists"
+    if "syntax" in s:
+        return "syntax"
+    if "unique" in s or "constraint" in s:
+        return "constraint"
+    if "datatype" in s or "cannot store" in s:
+        return "type"
+    if "wrong number of arguments" in s or "no such function" in s:
+        return "arity"
+    if "within a transaction" in s or "no transaction is active" in s:
+        return "txn"
+    if "locked" in s:
+        return "busy"
+    if "disk is full" in s or "disk i/o" in s:
+        return "full"
+    if "too many" in s or "too large" in s or "too big" in s or "interrupted" in s:
+        return "limit"
+    return "other"
 
 
 def sqlite_outcome(statements):
     con = sqlite3.connect(":memory:")
     try:
         last = None
+        last_sql = ""
         for sql in statements:
-            cur = con.execute(sql)
-            last = cur
+            last_sql = sql
+            last = con.execute(sql)
         if last is None:
             return None
-        if last.description is not None:
-            return ("rows", len(last.fetchall()))
-        return ("ok", last.rowcount)
+        if last.description is not None and not re.match(r"\s*ALTER\b", last_sql, re.I):
+            headers = tuple(d[0] for d in last.description)
+            rows = tuple(tuple(encode_cell(v) for v in row) for row in last.fetchall())
+            return ("rows", headers, rows)
+        n = last.rowcount
+        # Python's sqlite3 says -1 where the text protocol says OK 0 (DDL,
+        # BEGIN/COMMIT); it is not a difference.
+        if n is None or n < 0:
+            n = 0
+        return ("ok", n)
     except sqlite3.Error as e:
-        s = str(e).lower()
-        if "no such table" in s:
-            return ("err", "no_table")
-        if "no such column" in s:
-            return ("err", "no_column")
-        if "syntax" in s:
-            return ("err", "syntax")
-        if "unique" in s or "constraint" in s:
-            return ("err", "constraint")
-        if "datatype" in s or "cannot store" in s:
-            return ("err", "type")
-        if "arguments" in s:
-            return ("err", "arity")
-        return ("err", "other")
+        return ("err", sqlite_err_class(e))
     finally:
         con.close()
+
+
+UNSAFE = re.compile(r"^\s*(attach|detach|pragma|vacuum|load_extension)\b", re.I)
 
 
 def contract(statements, passed):
@@ -180,53 +248,90 @@ def waived(campaign, stage):
     return False
 
 
+# Scenario messages that decide a failure with no SQL reproduction by
+# design (perf, memory, crash, replication). A candidate's own failure is
+# a model verdict; a harness/undecided one stays unclear.
+SCENARIO_MODEL = re.compile(
+    r"\[(memory|crash|replication|perf|security|tests|build|upgrade|persistence|disk)\]",
+    re.I,
+)
+UNDECIDED = re.compile(
+    r"sensitivity is inconclusive|no conclusive revert|no `stage \d+` commit|"
+    r"the reverted copy does not compile",
+    re.I,
+)
+
+
+def verdict_for(name, st, passed):
+    f = st.get("failure") or {}
+    if isinstance(f, str):
+        f = {"line": f}
+    text = " ".join(str(f.get(k) or "") for k in ("line", "detail", "stderr_tail")).strip()
+    detail = f.get("detail") or ""
+    kind = (f.get("kind") or "").lower()
+    if UNDECIDED.search(text):
+        return "unclear", "ticket 15 undecided", text
+    statements = repro_statements(detail)
+    if not statements:
+        # No repro by design, or a build/scenario failure: read its message.
+        if SCENARIO_MODEL.search(text) and not re.search(r"harness|provider fault", text, re.I):
+            return "model", f"scenario: {text[:160]}", text
+        if kind in ("own_stage", "regression", "catch-up") and text:
+            if re.search(r"harness|provider fault", text, re.I):
+                return "unclear", text[:160], text
+            return "model", f"{kind}: {text[:160]}", text
+        return "unclear", "no reproduction", text
+    # R103-7: never execute ATTACH/PRAGMA; the contract check does not.
+    unsafe = [s for s in statements if UNSAFE.match(s)]
+    violations = contract(statements, passed | {st.get("id")})
+    if violations:
+        v = violations[0]
+        return "harness", f"contract: {v.get('rule')}: {v.get('detail')}", text
+    if unsafe:
+        return "unclear", f"refused unsafe reproduction: {unsafe[0][:60]}", text
+    got_sqlite = sqlite_outcome(statements)
+    exp, cand = expected_got(detail)
+    if exp is None:
+        if got_sqlite is not None and re.search(r"\bgot\b", text, re.I):
+            return "model", f"SQLite {got_sqlite}; the candidate differed", text
+        return "unclear", f"SQLite {got_sqlite}, no Expected/Got block", text
+    if got_sqlite != exp:
+        return "harness", f"SQLite says {got_sqlite}, Expected {exp}", text
+    if cand is not None and cand == got_sqlite:
+        return "unclear", f"the candidate and SQLite/Expected agree ({exp})", text
+    return "model", f"SQLite/Expected {exp}; candidate {cand or 'differed'}", text
+
+
 def audit_campaign(name, path, rollup):
     findings = []
     # The career's passed tickets live across its phase cells; the stage's
     # own ticket is the feature under test even though it failed.
     passed = {st.get("id") for st in rollup.get("stages") or [] if st.get("passed")}
     for cid in (rollup.get("career") or {}).get("cells") or []:
-        r = load(os.path.join(runs_dir, cid, "campaign.json"))
+        r = load_cell(os.path.join(runs_dir, cid))
         for st in (r or {}).get("stages") or []:
             if st.get("passed"):
                 passed.add(st.get("id"))
     harness_fault = rollup.get("harness_fault")
+    # An operator's cancellation is an interrupted run, not a verdict.
+    if harness_fault and re.search(r"cancelled by user|stopped by the user", str(harness_fault), re.I):
+        return []
     for st in rollup.get("stages") or []:
         if st.get("passed"):
+            continue
+        # R103-7: a skipped ticket was not run; it is not a failure.
+        if (st.get("status") or "").lower() in ("skipped", "not_run"):
             continue
         f = st.get("failure") or {}
         if isinstance(f, str):
             f = {"line": f}
-        text = " ".join(str(f.get(k) or "") for k in ("line", "detail", "stderr_tail"))
         kind = (f.get("kind") or "").lower()
-        verdict = None
-        why = ""
         if harness_fault:
-            verdict, why = "unclear", f"harness fault: {str(harness_fault)[:160]}"
+            verdict, why, text = "unclear", f"harness fault: {str(harness_fault)[:160]}", ""
         elif kind == "fault":
-            verdict, why = "unclear", "a fault is not a model verdict"
-        elif re.search(r"sensitivity is inconclusive|no conclusive revert|"
-                       r"no `stage \d+` commit|the reverted copy does not compile",
-                       text, re.I):
-            verdict, why = "unclear", "ticket 15 undecided"
+            verdict, why, text = "unclear", "a fault is not a model verdict", ""
         else:
-            statements = repro_statements(f.get("detail"))
-            if not statements:
-                verdict, why = "unclear", "no reproduction"
-            else:
-                violations = contract(statements, passed | {st.get("id")})
-                if violations:
-                    v = violations[0]
-                    verdict, why = "harness", f"contract: {v.get('rule')}: {v.get('detail')}"
-                else:
-                    got = sqlite_outcome(statements)
-                    exp, cand = expected_got(f.get("detail"))
-                    if exp is not None and got != exp:
-                        verdict, why = "harness", f"SQLite says {got}, Expected {exp}"
-                    elif exp is not None and cand is not None and exp == got and cand != got:
-                        verdict, why = "model", f"candidate {cand}, SQLite/Expected {got}"
-                    else:
-                        verdict, why = "unclear", f"SQLite {got}, Expected {exp}, Got {cand}"
+            verdict, why, text = verdict_for(name, st, passed)
         findings.append({
             "campaign": name,
             "stage": st.get("id"),
@@ -267,64 +372,123 @@ def audit_all():
     findings = []
     for cid in selected():
         p = cid if os.path.isdir(cid) else os.path.join(runs_dir, cid)
-        r = load(os.path.join(p, "campaign.json"))
+        r = load_cell(p)
         if not r:
             continue
         if rules and r.get("rules_version") != rules:
             continue
-        if r.get("rehearsal") or r.get("smoke"):
+        if r.get("rehearsal"):
             continue
         findings.extend(audit_campaign(os.path.basename(p), p, r))
     # One career has several phase cells; the same failed ticket can be
     # read twice only if the cells repeat it, so keep one per campaign.
-    return findings
+    seen = set()
+    out = []
+    for f in findings:
+        key = (f["campaign"], f["stage"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(f)
+    return out
 
 
 def self_test():
     root = tempfile.mkdtemp(prefix="sdb-verdict-self-")
     runs = os.path.join(root, "runs")
     os.makedirs(runs)
-    # The .53 comma-join case: an undeclared alias.
-    join = {
-        "name": "sdb-sql", "model": "m", "rules_version": "2026-11-22.53",
-        "phase": 3, "harness_fault": None,
-        "stages": [{"id": 8, "title": "Joins", "passed": False, "status": "failed",
-                    "failure": {"kind": "own_stage",
-                                "line": "own stage: Kind: expected ROWS, got ERR no_column",
-                                "detail": "Minimal reproduction. Start from an empty database and send these statements in order, one per line:\n   1. CREATE TABLE t (a INTEGER, b TEXT)\n   2. SELECT * FROM t x WHERE x.a = y.b\nStatement 2 answered wrongly."}}],
-    }
-    os.makedirs(os.path.join(runs, "campaign_fixture_join"))
-    json.dump(join, open(os.path.join(runs, "campaign_fixture_join", "campaign.json"), "w"))
-    # The .53 HAVING case: a TEXT aggregate against a number.
-    hav = json.loads(json.dumps(join))
-    hav["stages"][0]["id"] = 7
-    hav["stages"][0]["title"] = "Aggregates"
-    hav["stages"][0]["failure"]["detail"] = (
-        "Minimal reproduction. Start from an empty database and send these statements in order, one per line:\n"
+    rules = "2026-11-22.53"
+    joined = "Minimal reproduction. Start from an empty database and send these statements in order, one per line:\n\n"
+    tail = "\n\nStatement %d answered wrongly.\n"
+
+    def stage(sid, title, line, detail="", kind="own_stage", status="failed"):
+        return {"id": sid, "title": title, "passed": False, "status": status,
+                "failure": {"kind": kind, "line": line, "detail": detail}}
+
+    def cell(name, stages, **kw):
+        d = {"name": "sdb-sql", "model": "m", "rules_version": rules,
+             "phase": 3, "harness_fault": None, "stages": stages}
+        d.update(kw)
+        os.makedirs(os.path.join(runs, name))
+        json.dump(d, open(os.path.join(runs, name, "campaign.json"), "w"))
+
+    # The .53 comma-join case: an undeclared alias (contract -> harness).
+    cell("campaign_fixture_join", [stage(
+        8, "Joins", "own stage: Kind: expected ROWS, got ERR no_column",
+        "Minimal reproduction. Start from an empty database and send these statements in order, one per line:\n\n"
+        "   1. CREATE TABLE t (a INTEGER, b TEXT)\n"
+        "   2. SELECT * FROM t x WHERE x.a = y.b\n"
+        + tail % 2)])
+    # The .53 HAVING case: a TEXT aggregate against a number (harness).
+    cell("campaign_fixture_having", [stage(
+        7, "Aggregates", "own stage: RowCount: expected 0 rows, got 1",
+        "Minimal reproduction. Start from an empty database and send these statements in order, one per line:\n\n"
         "   1. CREATE TABLE t (k INTEGER, v TEXT)\n"
         "   2. INSERT INTO t VALUES (1, 'a'), (2, 'b')\n"
         "   3. SELECT k, MIN(v) FROM t GROUP BY k HAVING MIN(v) > 4\n"
-        "Statement 3 answered wrongly.")
-    os.makedirs(os.path.join(runs, "campaign_fixture_having"))
-    json.dump(hav, open(os.path.join(runs, "campaign_fixture_having", "campaign.json"), "w"))
+        + tail % 3)])
     # Ticket 15 undecided.
-    t15 = {
-        "name": "sdb-sql", "model": "m", "rules_version": "2026-11-22.53",
-        "phase": 4, "harness_fault": None,
-        "stages": [{"id": 15, "title": "Tests and CI", "passed": False,
-                    "status": "failed",
-                    "failure": {"kind": "own_stage",
-                                "line": "sensitivity is inconclusive: no conclusive revert"}}],
-    }
-    os.makedirs(os.path.join(runs, "campaign_fixture_t15"))
-    json.dump(t15, open(os.path.join(runs, "campaign_fixture_t15", "campaign.json"), "w"))
-    # Transport: a fault, not a verdict.
-    trans = json.loads(json.dumps(t15))
-    trans["harness_fault"] = "provider transport: provider transport failed after 2 resumes"
-    trans["stages"][0]["id"] = 19
-    trans["stages"][0]["failure"] = {"kind": "fault", "line": "provider transport"}
-    os.makedirs(os.path.join(runs, "campaign_fixture_transport"))
-    json.dump(trans, open(os.path.join(runs, "campaign_fixture_transport", "campaign.json"), "w"))
+    cell("campaign_fixture_t15", [stage(
+        15, "Tests and CI", "sensitivity is inconclusive: no conclusive revert")])
+    # A provider fault is not a verdict.
+    cell("campaign_fixture_transport", [stage(
+        19, "Replication", "provider transport", kind="fault")],
+        harness_fault="provider transport: provider transport failed after 2 resumes")
+    # SQLite matches Expected, the candidate differs: model (Got is read).
+    cell("campaign_fixture_model", [stage(
+        3, "Update", "Kind: expected OK 0, got ERR no_column",
+        "Minimum reproduction. Start from an empty database and send these statements in order, one per line:\n\n"
+        "   1. CREATE TABLE t (k INTEGER, v TEXT)\n"
+        "   2. INSERT INTO t VALUES (1, 'a')\n"
+        "   3. UPDATE t SET v = 'b' WHERE k = 2\n"
+        + tail % 3 +
+        "\nExpected:\n  OK 0\n\nGot:\n  ERR no_column v\n")])
+    # The same row count but a different row: rows are compared, not counts.
+    cell("campaign_fixture_rowvalue", [stage(
+        2, "Sorting", "RowCount: expected 1 rows, got 1",
+        "Minimal reproduction. Start from an empty database and send these statements in order, one per line:\n\n"
+        "   1. CREATE TABLE t (k INTEGER, v TEXT)\n"
+        "   2. INSERT INTO t VALUES (1, 'a')\n"
+        "   3. SELECT k FROM t\n"
+        + tail % 3 +
+        "\nExpected:\n  ROWS 1\n  k\n  9\n  END 1\n\nGot:\n  ROWS 1\n  k\n  1\n  END 1\n")])
+    # Python's rowcount -1 on DDL is OK 0, not a difference.
+    cell("campaign_fixture_rowcount", [stage(
+        0, "Genesis", "Protocol: no answer within 10s to statement",
+        "Minimum reproduction. Start from an empty database and send these statements in order, one per line:\n\n"
+        "   1. CREATE TABLE t (k INTEGER, v TEXT)\n"
+        + tail % 1 +
+        "\nExpected:\n  OK 0\n")])
+    # A skipped ticket is not a failure.
+    cell("campaign_fixture_skipped", [
+        stage(0, "Genesis", "own stage: [BUILD] broken"),
+        stage(1, "Expressions", "", status="skipped"),
+    ])
+    # A smoke run is audited too (steps 2 and 4).
+    cell("campaign_fixture_smoke", [stage(
+        18, "Security", "own stage: [security] connection closed before a response")],
+        smoke=True)
+    # A run with no campaign.json: its status rollup is the evidence.
+    st = {"rollup": {"rules_version": rules, "stages": [stage(
+        16, "Memory", "own stage: [memory] connection closed before a response")]}}
+    os.makedirs(os.path.join(runs, "campaign_fixture_status"))
+    json.dump(st, open(os.path.join(runs, "campaign_fixture_status", "status.json"), "w"))
+    # ATTACH is never executed; the contract check refuses it (harness).
+    evil = os.path.join(root, "evil.db")
+    cell("campaign_fixture_attach", [stage(
+        10, "Subqueries", "own stage: ATTACH in the reproduction",
+        "candidate printed:\n  1. SELECT 9 FROM t\n" + joined +
+        "   1. ATTACH DATABASE '%s' AS e\n" % evil +
+        "   2. SELECT 1\n"
+        + tail % 2)])
+    # PRAGMA is unstated syntax and is never executed (contract -> harness).
+    cell("campaign_fixture_pragma", [stage(
+        14, "Observability", "own stage: PRAGMA",
+        joined + "   1. PRAGMA page_size\n" + tail % 1)])
+    # A number in a candidate's own output is not a reproduction.
+    cell("campaign_fixture_norepro", [stage(
+        5, "Crash", "own stage: [crash] connection closed before a response",
+        "candidate printed:\n  1. SELECT 9 FROM t\n")])
     old_runs = runs_dir
     globals()["runs_dir"] = runs
     try:
@@ -336,16 +500,30 @@ def self_test():
     for name, want in [("campaign_fixture_join", "harness"),
                        ("campaign_fixture_having", "harness"),
                        ("campaign_fixture_t15", "unclear"),
-                       ("campaign_fixture_transport", "unclear")]:
+                       ("campaign_fixture_transport", "unclear"),
+                       ("campaign_fixture_model", "model"),
+                       ("campaign_fixture_rowvalue", "harness"),
+                       ("campaign_fixture_rowcount", "model"),
+                       ("campaign_fixture_smoke", "model"),
+                       ("campaign_fixture_status", "model"),
+                       ("campaign_fixture_attach", "harness"),
+                       ("campaign_fixture_pragma", "harness"),
+                       ("campaign_fixture_norepro", "model")]:
         got = by.get(name, {}).get("verdict")
         if got != want:
             bad.append(f"{name}: {got} (want {want})")
+    if any(f["campaign"] == "campaign_fixture_skipped" and f["stage"] == 1
+           for f in findings):
+        bad.append("campaign_fixture_skipped: a skipped ticket was audited")
+    if os.path.exists(evil):
+        bad.append("ATTACH was executed")
     import shutil
     shutil.rmtree(root, ignore_errors=True)
     if bad:
         print("[self-test] " + "; ".join(bad), file=sys.stderr)
         return 1
-    print("[self-test] the .53 comma-join and HAVING cases are harness; ticket 15 and transport are unclear")
+    print("[self-test] contract cases are harness, candidate cases model, "
+          "skipped/smoke/status cells and rows/rowcount are read")
     return 0
 
 
