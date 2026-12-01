@@ -782,18 +782,22 @@ fn revert_src_tree(workdir: &Path, commit: &str, scenario: &Path) -> Result<bool
     if git_in(workdir, &["cat-file", "-e", &format!("{commit}:src")]).is_err() {
         return Ok(false);
     }
-    let tar = scenario.join(".sdb-src.tar");
-    git_in(
+    // R102-1: the sandbox sees only the workspace mount, so the archive
+    // is written there (a workspace-relative path) and extracted on the
+    // host; the candidate cannot name a path outside its own tree.
+    let tar = workdir.join(".sdb-src.tar");
+    let _ = std::fs::remove_file(&tar);
+    let archive = git_in(
         workdir,
         &[
             "archive",
             "--format=tar",
             "-o",
-            &tar.to_string_lossy(),
+            ".sdb-src.tar",
             commit,
             "src",
         ],
-    )?;
+    );
     let out = std::process::Command::new("tar")
         .arg("-xf")
         .arg(&tar)
@@ -802,6 +806,7 @@ fn revert_src_tree(workdir: &Path, commit: &str, scenario: &Path) -> Result<bool
         .output()
         .map_err(|e| format!("tar: {e}"))?;
     let _ = std::fs::remove_file(&tar);
+    archive?;
     if !out.status.success() {
         return Err(format!("tar: {}", String::from_utf8_lossy(&out.stderr)));
     }
