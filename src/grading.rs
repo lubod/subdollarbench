@@ -78,11 +78,22 @@ pub fn lock_path() -> PathBuf {
 /// The bench host's two sets, only on a host with enough cores. A CI
 /// runner or a laptop leaves them empty (Docker then schedules freely);
 /// the operator sets the env overrides on a different big host.
+fn default_cpusets_for(cores: usize) -> Option<(String, String)> {
+    (cores >= 24).then(|| ("0-3,12-15".to_string(), "4-11,16-23".to_string()))
+}
+
+/// R102-7: a test binary runs its Docker tests in parallel, so pinning all
+/// of them to the live cell's eight cores starves the long proofs and
+/// flakes the gate. Tests schedule freely; the release binary (the one a
+/// cell runs) keeps the pinning.
 fn default_cpusets() -> Option<(String, String)> {
+    if cfg!(test) {
+        return None;
+    }
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(0);
-    (cores >= 24).then(|| ("0-3,12-15".to_string(), "4-11,16-23".to_string()))
+    default_cpusets_for(cores)
 }
 
 /// The cores graded containers are pinned to.
@@ -214,8 +225,6 @@ mod tests {
     /// argument is a separate `--cpuset-cpus <set>` pair.
     #[test]
     fn r48_f2_cpusets() {
-        let fast = fast_cpuset();
-        let slow = session_cpuset();
         let expand = |s: &str| -> std::collections::HashSet<u32> {
             let mut out = std::collections::HashSet::new();
             for part in s.split(',') {
@@ -229,26 +238,36 @@ mod tests {
             }
             out
         };
-        if !fast.is_empty() || !slow.is_empty() {
-            let f = expand(&fast);
-            let s = expand(&slow);
-            assert!(!f.is_empty() && !s.is_empty(), "one set is empty");
-            assert!(f.is_disjoint(&s), "fast {fast} and session {slow} overlap");
-        }
+        // R102-7: the defaults are a property of the production host; a
+        // test binary leaves the sets empty so parallel Docker tests do
+        // not fight over the live cell's eight cores.
+        let (fast, slow) = default_cpusets_for(24).expect("the 24-core defaults");
+        let f = expand(&fast);
+        let s = expand(&slow);
+        assert!(!f.is_empty() && !s.is_empty(), "one set is empty");
+        assert!(f.is_disjoint(&s), "fast {fast} and session {slow} overlap");
+        assert!(default_cpusets_for(8).is_none(), "a small host is unpinned");
+        assert!(
+            default_cpusets().is_none(),
+            "a test binary must not pin Docker to the live-cell cores"
+        );
         let args = crate::sandbox::docker::cpuset_args("0-3");
         assert_eq!(args, vec!["--cpuset-cpus".to_string(), "0-3".to_string()]);
         assert!(crate::sandbox::docker::cpuset_args("").is_empty());
         // R48-3: the agent's ref-sql carries the session set, not the
-        // grading set.
+        // grading set. A test binary's session set is empty (R102-7), so
+        // this checks the unpinned form; production is covered by the
+        // defaults above.
         let ref_args =
             crate::sandbox::docker::reference_sql_args("i", "ref", "net", "/src:/srv:ro", 5481);
-        if slow.is_empty() {
+        let slow_now = session_cpuset();
+        if slow_now.is_empty() {
             assert!(!ref_args.iter().any(|a| a == "--cpuset-cpus"));
         } else {
             assert!(
                 ref_args
                     .windows(2)
-                    .any(|w| w[0] == "--cpuset-cpus" && w[1] == slow),
+                    .any(|w| w[0] == "--cpuset-cpus" && w[1] == slow_now),
                 "ref-sql must use the session set: {ref_args:?}"
             );
         }
