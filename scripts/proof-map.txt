@@ -19,8 +19,6 @@ src/sandbox/** full
 src/verifier/mod.rs full
 src/verifier/compliance.rs full
 src/verifier/sql/mod.rs full
-# R103 E1: the contract checker is test-only; the fast set runs it.
-src/verifier/sql/contract.rs core
 src/verifier/sql/client.rs full
 src/verifier/sql/compare.rs full
 src/verifier/sql/driver.rs full
