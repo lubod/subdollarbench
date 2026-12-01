@@ -1665,6 +1665,7 @@ mod tests {
                 }
             }
         }
+        std::env::remove_var("SDB_CAMPAIGN_TEST_WORKER_MAX");
         drop(env);
     }
 
