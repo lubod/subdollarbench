@@ -29,7 +29,7 @@ twice = False
 worker = 8
 bin_path = os.environ.get("SDB_REGRADE_BIN", os.path.join(ROOT, "target", "release", "subdollarbench"))
 keep = False
-self_test = False
+do_self_test = False
 i = 0
 while i < len(args):
     a = args[i]
@@ -44,7 +44,7 @@ while i < len(args):
     elif a == "--keep":
         keep = True; i += 1
     elif a == "--self-test":
-        self_test = True; i += 1
+        do_self_test = True; i += 1
     elif a.startswith("--"):
         print(f"[regrade] unknown argument: {a}", file=sys.stderr)
         raise SystemExit(2)
@@ -257,7 +257,7 @@ def self_test():
     return 0
 
 
-if self_test:
+if do_self_test:
     raise SystemExit(self_test())
 
 if not ids:
