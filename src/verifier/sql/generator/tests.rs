@@ -1981,6 +1981,7 @@ fn r103_e1_contract_check_rejects_unstated() {
         ),
         ("SELECT s + 1 AS x FROM t", "type", "arithmetic"),
         ("INSERT INTO t VALUES (1, 2)", "type", "INSERT"),
+        ("CREATE TABLE r (x REAL, y TEXT)", "type", "REAL"),
     ];
     for (sql, rule, named) in cases {
         let stmts = vec![

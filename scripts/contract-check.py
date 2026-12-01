@@ -122,8 +122,9 @@ def top_level_commas(tokens):
 
 
 def column_type(def_tokens):
+    # Ticket 0 states INTEGER and TEXT; no REAL, INT or NUMERIC.
     for t in def_tokens[1:]:
-        if t[0] == "id" and t[1].lower() in ("integer", "int", "real", "text"):
+        if t[0] == "id" and t[1].lower() in ("integer", "text"):
             return t[1].lower()
     return None
 
@@ -156,7 +157,15 @@ def create_table(tokens, schema, passed):
         )
     cols = {}
     for d in columns:
-        cols[d[0][1].lower()] = column_type(d)
+        ty = column_type(d)
+        if ty is None:
+            word = next((t[1] for t in d[1:] if t[0] == "id"), "?")
+            raise Violation(
+                "type",
+                "column %s has type %s (ticket 0: INTEGER or TEXT)"
+                % (d[0][1], word),
+            )
+        cols[d[0][1].lower()] = ty
     if len(columns) != len(defs) and 9 not in passed:
         raise Violation("syntax", "a table constraint needs ticket 9", 9)
     for d in columns:
@@ -413,8 +422,8 @@ ALLOWED_KEYWORDS = {
     "add", "column", "rename", "to", "if", "not", "exists", "begin", "commit",
     "rollback", "explain", "show", "stats", "role", "lsn", "repl", "promote",
     "join", "inner", "left", "outer", "on", "using", "and", "or", "is", "null",
-    "in", "primary", "key", "default", "references", "check", "integer", "int",
-    "text", "real", "numeric", "as",
+    "in", "primary", "key", "default", "references", "check", "integer",
+    "text", "as",
 }
 # R103-4: functions the ticket texts state. CASE, SUBSTR, CAST, LIKE, UNION
 # and PRAGMA are not among them.
