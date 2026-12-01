@@ -270,7 +270,7 @@ def run_phase(phase, seed, attempt=0):
     return True, ""
 
 def self_test():
-    global CELL, POLL, model, remaining, RUN_ROOT
+    global CELL, POLL, model, remaining, RUN_ROOT, seed_career, runs_dir
     root = tempfile.mkdtemp(prefix="sdb-free-self-")
     RUN_ROOT = os.path.join(root, "runs")
     quota = os.path.join(root, "quota.txt")
@@ -287,6 +287,21 @@ def self_test():
         "exec sleep 2\n"
     )
     os.chmod(cell, 0o755)
+    # R103-5: a seed is the whole cell (workspace, store, sentinels,
+    # baseline and ladder state), not a bare workspace.
+    career = os.path.join(root, "career")
+    os.makedirs(os.path.join(career, "campaign_p1", "workspace"))
+    json.dump({"career": {"cells": ["campaign_p1"]}},
+              open(os.path.join(career, "campaign.json"), "w"))
+    json.dump({"phase": 1},
+              open(os.path.join(career, "campaign_p1", "campaign.json"), "w"))
+    old_career, old_runs = seed_career, runs_dir
+    seed_career, runs_dir = career, career
+    seeds = seed_workspaces()
+    seed_career, runs_dir = old_career, old_runs
+    if seeds.get(1) != os.path.join(career, "campaign_p1"):
+        print(f"[self-test] the seed is not the whole cell: {seeds}", file=sys.stderr)
+        return 1
     os.environ["STARTS"] = starts
     os.environ["SDB_FREE_QUOTA_CMD"] = (
         f"sh -c 'v=$(sed -n 1p {quota}); sed -i 1d {quota}; echo $v'"
@@ -308,6 +323,12 @@ def self_test():
     if "campaign_fake_1" not in lines[1] or "/workspace" in lines[1]:
         print(f"[self-test] the resume did not seed from the killed cell: {lines[1]}", file=sys.stderr)
         return 1
+    # R103-6: the killed and resumed runs stay on disk for the audit.
+    for d in ["phase-1-0", "phase-1-1"]:
+        p = os.path.join(RUN_ROOT, d)
+        if not os.path.isdir(p):
+            print(f"[self-test] the run directory {p} was deleted", file=sys.stderr)
+            return 1
     shutil.rmtree(root, ignore_errors=True)
     print("[self-test] the quota waits below 900, stops at 25 and resumes from the killed cell")
     return 0

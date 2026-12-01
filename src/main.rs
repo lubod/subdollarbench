@@ -1574,6 +1574,100 @@ mod tests {
         drop(env);
     }
 
+    /// R103-5: a smoke seed starts phases 2-4 from a whole phase N-1
+    /// cell (the workspace marker proves the copy); the binary no longer
+    /// refuses them with "requires --chain".
+    #[tokio::test]
+    async fn r103_e3_smoke_seed_starts_phases() {
+        let real_campaign =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("campaigns/sdb-sql");
+        let env = SdbEnv::new("r103e3seed").await;
+        fs::create_dir_all(env.root.join("campaigns")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real_campaign, env.root.join("campaigns/sdb-sql")).unwrap();
+        fs::create_dir_all(env.root.join("runs")).unwrap();
+        std::env::set_var("SDB_CAMPAIGN_TEST_WORKER_MAX", "99");
+        for phase in 2..=4u32 {
+            let cell = env.root.join(format!("runs/campaign_seed_p{}", phase - 1));
+            fs::create_dir_all(cell.join("workspace")).unwrap();
+            fs::write(
+                cell.join("workspace/SEED_MARKER"),
+                format!("p{}", phase - 1),
+            )
+            .unwrap();
+            // R103-5: the seed is a whole cell: store, sentinels and baseline.
+            fs::create_dir_all(cell.join("sql-data")).unwrap();
+            fs::write(cell.join("sql-data/DATA_MARKER"), "d").unwrap();
+            fs::create_dir_all(cell.join("sql-sentinels.snap")).unwrap();
+            fs::write(cell.join("sql-sentinels.snap/SENT_MARKER"), "s").unwrap();
+            fs::write(cell.join("baseline.json"), "{}").unwrap();
+            fs::write(cell.join("ladder_state.json"), r#"{"passed":[]}"#).unwrap();
+            fs::write(
+                cell.join("campaign.json"),
+                format!(r#"{{"phase": {}}}"#, phase - 1),
+            )
+            .unwrap();
+            // A smoke run may finish or fail after the seed; any error
+            // but the chain refusal is fine.
+            let out = main_campaign::run(
+                "sdb-sql".to_string(),
+                "test-model".to_string(),
+                "low".to_string(),
+                Harness::Omp,
+                0.99,
+                None,
+                60,
+                None,
+                true,
+                true,
+                true,
+                Some(cell.to_string_lossy().to_string()),
+                Some(phase),
+                None,
+                None,
+                8,
+            )
+            .await;
+            if let Err(err) = &out {
+                assert!(
+                    !err.to_string().contains("requires --chain"),
+                    "phase {phase} still refuses a smoke seed: {err}"
+                );
+            }
+            let seeded: Vec<_> = fs::read_dir(env.root.join("runs"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    !p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("campaign_seed_")
+                        && p.join("workspace/SEED_MARKER").is_file()
+                })
+                .collect();
+            assert!(
+                !seeded.is_empty(),
+                "phase {phase} did not copy the seed workspace: {out:?}"
+            );
+            for p in &seeded {
+                for f in [
+                    "workspace/SEED_MARKER",
+                    "sql-data/DATA_MARKER",
+                    "sql-sentinels.snap/SENT_MARKER",
+                    "baseline.json",
+                    "ladder_state.json",
+                ] {
+                    assert!(
+                        p.join(f).exists(),
+                        "phase {phase} did not copy the seed's {f}: {out:?}"
+                    );
+                }
+            }
+        }
+        drop(env);
+    }
+
     /// R54 F1 live: a phase-1 rehearsal (eval-only, reference candidate,
     /// worker 9, temp runs) passes its stages and records `rehearsal`;
     /// phase 2 chains from it.
