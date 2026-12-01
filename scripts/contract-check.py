@@ -59,7 +59,7 @@ FUNCTIONS = {"length", "upper", "lower", "abs", "coalesce"}
 NUMERIC = {"integer", "real", "int", "numeric"}
 CLAUSE = {"where", "group", "having", "order", "limit", "offset", "join",
           "inner", "left", "right", "full", "cross", "on", "using", "as",
-          "set", "values", "select"}
+          "set", "values", "select", "union", "intersect", "except"}
 TOKEN_RE = re.compile(r"""
     (?P<ws>\s+)
   | (?P<str>'(?:[^']|'')*')
@@ -406,10 +406,254 @@ def check_types(tokens, schema, aliases):
                 )
 
 
+ALLOWED_KEYWORDS = {
+    "select", "from", "where", "group", "by", "having", "order", "asc", "desc",
+    "limit", "offset", "distinct", "as", "insert", "into", "values", "update",
+    "set", "delete", "create", "table", "index", "unique", "drop", "alter",
+    "add", "column", "rename", "to", "if", "not", "exists", "begin", "commit",
+    "rollback", "explain", "show", "stats", "role", "lsn", "repl", "promote",
+    "join", "inner", "left", "outer", "on", "using", "and", "or", "is", "null",
+    "in", "primary", "key", "default", "references", "check", "integer", "int",
+    "text", "real", "numeric", "as",
+}
+# R103-4: functions the ticket texts state. CASE, SUBSTR, CAST, LIKE, UNION
+# and PRAGMA are not among them.
+ALLOWED_FUNCTIONS = {"length", "upper", "lower", "abs", "coalesce",
+                     "count", "sum", "min", "max"}
+# Statement forms the ticket texts state.
+FORMS = {"select", "insert", "update", "delete", "create", "drop", "alter",
+         "begin", "commit", "rollback", "explain", "show", "promote"}
+
+
+def form_of(tokens):
+    if not tokens or tokens[0][0] != "id":
+        return ""
+    first = tokens[0][1].lower()
+    if first not in FORMS:
+        return ""
+    if first in ("begin", "commit", "rollback", "promote", "select"):
+        return first
+    second = tokens[1][1].lower() if len(tokens) > 1 and tokens[1][0] == "id" else ""
+    if first == "insert":
+        return first if second == "into" else ""
+    if first == "update" or first == "delete":
+        return first if (first == "update" or second == "from") else ""
+    if first == "create":
+        if second == "table":
+            return first
+        if second == "index":
+            return first
+        if second == "unique" and len(tokens) > 2 and tokens[2][1].lower() == "index":
+            return first
+        return ""
+    if first == "drop":
+        return first if second in ("table", "index") else ""
+    if first == "alter":
+        return first if second == "table" else ""
+    if first == "explain":
+        return first
+    if first == "show":
+        return first if second in ("stats", "role", "lsn", "repl") else ""
+    return ""
+
+
+def from_columns(tokens, schema, aliases):
+    """The columns available to the statement's FROM/UPDATE/INSERT target."""
+    cols = set()
+    for table, alias in table_refs(tokens)[0]:
+        t = table or aliases.get(alias or "")
+        if t in schema:
+            cols |= set(schema[t].keys())
+    # An UPDATE/DELETE/INSERT target has no FROM keyword in the same place.
+    for t in schema:
+        if re.search(r"\b(update|into)\s+" + re.escape(t) + r"\b", tokens_sql(tokens), re.I):
+            cols |= set(schema[t].keys())
+    return cols
+
+
+def tokens_sql(tokens):
+    return " ".join(t[1] for t in tokens)
+
+
+def resolve_names(tokens, schema, aliases, output_aliases):
+    """Every identifier is a keyword, function, table, alias, column or
+    alias declared in the statement; otherwise it is a violation."""
+    known_tables = set(schema) | set(aliases)
+    known_cols = set()
+    for t in known_tables:
+        if t in schema:
+            known_cols |= set(schema[t].keys())
+    known_cols |= set(output_aliases)
+    # A CREATE/ALTER/DROP/INDEX statement declares its own names.
+    declared_names = set()
+    index_name_at = None
+    for i, t in enumerate(tokens):
+        if kw(t, "index") and i + 1 < len(tokens) and ident(tokens[i + 1]):
+            index_name_at = i + 1
+            declared_names.add(tokens[i + 1][1].lower())
+        if kw(t, "on") and i + 1 < len(tokens) and ident(tokens[i + 1]):
+            declared_names.add(tokens[i + 1][1].lower())
+    for i, t in enumerate(tokens):
+        if t[0] != "id":
+            continue
+        low = t[1].lower()
+        if low in ALLOWED_KEYWORDS or low in ALLOWED_FUNCTIONS:
+            continue
+        if i == index_name_at:
+            continue
+        prev = tokens[i - 1] if i > 0 else None
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+        if prev == ("punc", "."):
+            # A qualified column: the qualifier was checked separately; the
+            # column must exist in the qualifier's table.
+            q = tokens[i - 2][1].lower() if i > 1 and ident(tokens[i - 2]) else ""
+            table = q if q in schema else aliases.get(q)
+            if table not in schema or low not in schema[table]:
+                raise Violation(
+                    "column",
+                    "unknown column %s.%s" % (q, low),
+                )
+            continue
+        if nxt == ("punc", "."):
+            if low not in known_tables:
+                raise Violation(
+                    "alias",
+                    "alias %r is used but not declared (ticket 8: every alias is in FROM)"
+                    % low,
+                )
+            continue
+        if low in known_tables or low in known_cols or low in declared_names:
+            continue
+        # A name introduced by AS (an output alias) is known from here on.
+        if i > 0 and kw(tokens[i - 1], "as"):
+            continue
+        # The CREATE TABLE column names and the ALTER ADD COLUMN name are
+        # introduced by their statement; the schema has them by now.
+        if any(kw(x, "column") for x in tokens[:1]):
+            continue
+        raise Violation("column", "unknown name %r (not a table, alias or column)" % low)
+
+
+def check_values(tokens, schema):
+    """INSERT and UPDATE values agree with their column types."""
+    kind = form_of(tokens)
+    if kind == "insert":
+        i = next((k for k, t in enumerate(tokens) if kw(t, "into")), None)
+        if i is None or i + 1 >= len(tokens) or not ident(tokens[i + 1]):
+            return
+        table = tokens[i + 1][1].lower()
+        cols = schema.get(table)
+        if cols is None:
+            return
+        j = i + 2
+        names = []
+        if j < len(tokens) and tokens[j] == ("punc", "("):
+            end = matching(tokens, j)
+            names = [x[1].lower() for x in tokens[j + 1:end] if ident(x)]
+            j = end + 1
+        else:
+            names = list(cols)
+        if j >= len(tokens) or not kw(tokens[j], "values"):
+            return
+        j += 1
+        while j < len(tokens) and tokens[j] == ("punc", "("):
+            end = matching(tokens, j)
+            vals = top_level_commas(tokens[j + 1:end])
+            for col, val in zip(names, vals):
+                if not val:
+                    continue
+                t = type_of(val, len(val) - 1, schema, {})
+                want = cols.get(col)
+                if t and want and ((t in NUMERIC) != (want in NUMERIC)):
+                    raise Violation(
+                        "type",
+                        "INSERT value %s is %s for column %s %s"
+                        % (" ".join(x[1] for x in val), t, col, want),
+                    )
+            j = end + 1
+            if j < len(tokens) and tokens[j] == ("punc", ","):
+                j += 1
+    elif kind == "update":
+        i = next((k for k, t in enumerate(tokens) if kw(t, "set")), None)
+        if i is None or i + 1 >= len(tokens):
+            return
+        table = tokens[1][1].lower() if len(tokens) > 1 else ""
+        cols = schema.get(table)
+        if cols is None:
+            return
+        end = next((k for k in range(i + 1, len(tokens)) if kw(tokens[k], "where")), len(tokens))
+        for assign in top_level_commas(tokens[i + 1:end]):
+            if len(assign) < 3 or not ident(assign[0]) or assign[1] != ("op", "="):
+                continue
+            col = assign[0][1].lower()
+            t = type_of(assign, len(assign) - 1, schema, {})
+            want = cols.get(col)
+            if t and want and ((t in NUMERIC) != (want in NUMERIC)):
+                raise Violation(
+                    "type",
+                    "UPDATE value for %s is %s, the column is %s" % (col, t, want),
+                )
+
+
+def check_arithmetic(tokens, schema, aliases):
+    for i, t in enumerate(tokens):
+        if t[0] != "op" or t[1] not in "+-*/%":
+            continue
+        prev = tokens[i - 1] if i > 0 else None
+        # A unary or select-list star has no left operand.
+        if prev is None or prev[0] == "op" or prev in (("punc", "("), ("punc", ",")) or \
+                (prev[0] == "id" and prev[1].lower() in ALLOWED_KEYWORDS):
+            continue
+        left = type_of(tokens, i - 1, schema, aliases)
+        right = type_of(tokens, i + 1, schema, aliases)
+        for side in (left, right):
+            if side == "text":
+                raise Violation(
+                    "type",
+                    "arithmetic on a TEXT operand (ticket 1: arithmetic is INTEGER)",
+                )
+
+
+def check_in_types(tokens, schema, aliases):
+    for i, t in enumerate(tokens):
+        if not kw(t, "in") or i + 1 >= len(tokens) or tokens[i + 1] != ("punc", "("):
+            continue
+        left = type_of(tokens, i - 1, schema, aliases)
+        end = matching(tokens, i + 1)
+        inner = tokens[i + 2:end]
+        if inner and kw(inner[0], "select"):
+            right = type_of(inner, 1, schema, aliases)
+        else:
+            right = None
+            for val in top_level_commas(inner):
+                if not val:
+                    continue
+                vt = type_of(val, len(val) - 1, schema, aliases)
+                if vt:
+                    right = vt
+                    if left and ((left in NUMERIC) != (vt in NUMERIC)):
+                        raise Violation(
+                            "type",
+                            "IN mixes %s and %s (ticket 1: never mix types)"
+                            % (left, vt),
+                        )
+        if left and right and ((left in NUMERIC) != (right in NUMERIC)):
+            raise Violation(
+                "type",
+                "IN mixes %s and %s (ticket 1: never mix types)" % (left, right),
+            )
+
+
 def check_statement(sql, passed, schema):
     tokens = lex(sql)
     if tokens is None:
         raise Violation("syntax", "the statement is not lexable: %r" % sql)
+    form = form_of(tokens)
+    if not form:
+        raise Violation(
+            "syntax",
+            "statement form %r is not in the ticket texts" % (sql.strip()[:40]),
+        )
     low = " ".join(t[1].lower() for t in tokens)
     for name, ticket, pat in FEATURES:
         if pat.search(sql) and ticket not in passed:
@@ -420,10 +664,7 @@ def check_statement(sql, passed, schema):
             )
     is_create = bool(re.match(r"^\s*create\s+table\b", sql, re.I))
     if is_create:
-        try:
-            create_table(tokens, schema, passed)
-        except Violation:
-            raise
+        create_table(tokens, schema, passed)
     is_alter = bool(re.match(r"^\s*alter\s+table\b", sql, re.I))
     if is_alter:
         alter_table(tokens, schema)
@@ -436,27 +677,25 @@ def check_statement(sql, passed, schema):
     _refs, comma_join = table_refs(tokens)
     if comma_join and 8 not in passed:
         raise Violation("syntax", "a comma join needs ticket 8", 8)
-    known = tables | set(aliases) | set(schema)
-    for i in range(2, len(tokens)):
-        if tokens[i - 1] == ("punc", ".") and ident(tokens[i - 2]) and ident(tokens[i]):
-            q = tokens[i - 2][1].lower()
-            if q not in known:
-                raise Violation(
-                    "alias",
-                    "alias %r is used but not declared (ticket 8: every alias is in FROM)"
-                    % q,
-                )
     for table, _alias in _refs:
         if table and table not in schema and not is_create:
-            # A subquery's alias is handled above; a real unknown table is
-            # a contract violation (a probe is exempt by kind).
             raise Violation(
                 "table",
                 "table %r is used but not created (ticket 0: a table is declared)"
                 % table,
             )
+    output_aliases = set()
+    for i, t in enumerate(tokens):
+        if kw(t, "as") and i + 1 < len(tokens) and ident(tokens[i + 1]):
+            output_aliases.add(tokens[i + 1][1].lower())
+    # Object-defining statements (CREATE/ALTER/DROP) introduce names; the
+    # DML forms resolve them.
+    if form in ("select", "insert", "update", "delete", "explain"):
+        resolve_names(tokens, schema, aliases, output_aliases)
     check_types(tokens, schema, aliases)
-
+    check_in_types(tokens, schema, aliases)
+    check_arithmetic(tokens, schema, aliases)
+    check_values(tokens, schema)
 
 def alter_table(tokens, schema):
     i = 0
@@ -506,7 +745,13 @@ def alter_table(tokens, schema):
                 old = tokens[rename_at + 2][1].lower()
                 new = tokens[rename_at + 4][1].lower()
                 if old in cols:
-                    cols[new] = cols.pop(old)
+                    # Replace in place: an INSERT without a column list
+                    # depends on the declared order.
+                    reordered = {}
+                    for name, ty in cols.items():
+                        reordered[new if name == old else name] = ty
+                    cols.clear()
+                    cols.update(reordered)
     elif action == "drop" and "column" in rest:
         for k, t in enumerate(tokens):
             if t[0] == "id" and t[1].lower() == "column":

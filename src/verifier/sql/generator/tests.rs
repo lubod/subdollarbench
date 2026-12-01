@@ -1414,22 +1414,410 @@ fn kind_name(k: Kind) -> String {
     format!("{k:?}").to_lowercase()
 }
 
-/// The scenarios' SQL, as a fixture (their tables are created in the list).
-fn scenario_statements() -> Vec<(String, String)> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("scripts/fixtures/contract-scenarios.json");
-    let doc: JsonValue = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    doc["statements"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| {
-            (
-                s["sql"].as_str().unwrap().to_string(),
-                s["kind"].as_str().unwrap_or("scenario").to_string(),
-            )
-        })
-        .collect()
+/// R103-3: the statements the scenario modules really build. The source
+/// literals are extracted (not a hand-written fixture), format
+/// placeholders are substituted, and each file is checked with its own
+/// schema, so a scenario change fails the contract test.
+fn scenario_statements() -> Vec<(&'static str, Vec<(String, String)>)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/verifier/sql");
+    let files = [
+        "scenarios.rs",
+        "crash.rs",
+        "txn.rs",
+        "concurrency.rs",
+        "disk.rs",
+        "memory.rs",
+        "observability.rs",
+        "security.rs",
+        "replication.rs",
+        "pgwire.rs",
+        "perfscore.rs",
+    ];
+    let mut out = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        // The graded code only; an inline #[cfg(test)] block is not a
+        // scenario statement.
+        let code = text.split("#[cfg(test)]").next().unwrap_or(&text);
+        let mut stmts = Vec::new();
+        let mut ctx = PlaceholderCtx {
+            renames: runtime_renames(code),
+            ..PlaceholderCtx::default()
+        };
+        let loops = loop_names(code);
+        for lit in rust_string_literals(code) {
+            if !starts_sql(&lit) {
+                continue;
+            }
+            let sql = substitute_placeholders(&lit, &mut ctx);
+            // The same CREATE template runs once per loop table; declare
+            // them all so a later join that names them resolves.
+            if lit.contains("{table}")
+                && sql
+                    .trim_start()
+                    .to_ascii_uppercase()
+                    .starts_with("CREATE TABLE")
+            {
+                for name in &loops {
+                    if name != &ctx.table {
+                        stmts.push((sql.replacen(&ctx.table, name, 1), "scenario".to_string()));
+                    }
+                }
+            }
+            // A scenario's deliberate unknown-table probe is not a
+            // contract statement: it must fail on the candidate.
+            let kind = if sql.to_ascii_lowercase().contains("_missing") {
+                "probe".to_string()
+            } else {
+                "scenario".to_string()
+            };
+            stmts.push((sql, kind));
+        }
+        // A helper may read a table another function creates; the
+        // static order is not a session's. Declare the tables first, in
+        // their source order.
+        stmts.sort_by_key(|(sql, _)| {
+            !sql.trim_start()
+                .to_ascii_uppercase()
+                .starts_with("CREATE TABLE")
+        });
+        out.push((file, stmts));
+    }
+    out
+}
+
+/// The `"..."` literals of a Rust source, with the usual escapes decoded.
+/// Comments, char literals and raw strings are Rust syntax, not SQL: a
+/// quote in a comment must not desynchronise the scan (R103-3).
+fn rust_string_literals(code: &str) -> Vec<String> {
+    let b: Vec<char> = code.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        // A line or block comment.
+        if b[i] == '/' && i + 1 < b.len() && b[i + 1] == '/' {
+            i += 2;
+            while i < b.len() && b[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b[i] == '/' && i + 1 < b.len() && b[i + 1] == '*' {
+            i += 2;
+            let mut depth = 1;
+            while i < b.len() && depth > 0 {
+                if b[i] == '/' && i + 1 < b.len() && b[i + 1] == '*' {
+                    depth += 1;
+                    i += 2;
+                } else if b[i] == '*' && i + 1 < b.len() && b[i + 1] == '/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // A char literal (`'a'`, `'\n'`, `'\''`); a lifetime has no close.
+        if b[i] == '\'' {
+            if let Some(end) = char_literal_end(&b, i) {
+                i = end;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        // A raw string (`r"..."`, `r#"..."#`, `br#"..."#`).
+        if b[i] == 'r' && i + 1 < b.len() && (b[i + 1] == '"' || b[i + 1] == '#') {
+            let mut j = i + 1;
+            let mut hashes = 0;
+            while j < b.len() && b[j] == '#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < b.len() && b[j] == '"' {
+                let body = j + 1;
+                j = body;
+                while j < b.len() {
+                    if b[j] == '"' {
+                        let mut k = j + 1;
+                        let mut h = 0;
+                        while k < b.len() && h < hashes && b[k] == '#' {
+                            h += 1;
+                            k += 1;
+                        }
+                        if h == hashes {
+                            out.push(b[body..j].iter().collect());
+                            j = k;
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                i = j;
+                continue;
+            }
+        }
+        if b[i] != '"' {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let mut text = String::new();
+        while i < b.len() {
+            match b[i] {
+                '"' => {
+                    i += 1;
+                    break;
+                }
+                '\\' if i + 1 < b.len() => {
+                    i += 1;
+                    match b[i] {
+                        'n' => text.push('\n'),
+                        't' => text.push('\t'),
+                        'r' => text.push('\r'),
+                        '0' => text.push('\0'),
+                        '\\' => text.push('\\'),
+                        '"' => text.push('"'),
+                        '\'' => text.push('\''),
+                        'x' if i + 2 < b.len() => {
+                            let hex: String = b[i + 1..i + 3].iter().collect();
+                            if let Ok(v) = u8::from_str_radix(&hex, 16) {
+                                text.push(v as char);
+                            }
+                            i += 2;
+                        }
+                        other => text.push(other),
+                    }
+                    i += 1;
+                }
+                c => {
+                    text.push(c);
+                    i += 1;
+                }
+            }
+        }
+        out.push(text);
+    }
+    out
+}
+
+fn char_literal_end(b: &[char], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    if j >= b.len() || b[j] == '\n' {
+        return None;
+    }
+    if b[j] == '\\' {
+        j += 1;
+        while j < b.len() && b[j] != '\'' && b[j] != '\n' {
+            j += 1;
+        }
+    } else {
+        j += 1;
+    }
+    if j < b.len() && b[j] == '\'' {
+        Some(j + 1)
+    } else {
+        None
+    }
+}
+
+fn starts_sql(s: &str) -> bool {
+    let s = s.trim_start().to_ascii_uppercase();
+    let exact = matches!(
+        s.trim_end_matches(';').trim(),
+        "BEGIN" | "COMMIT" | "ROLLBACK" | "PROMOTE" | "SHOW STATS" | "SHOW ROLE"
+    );
+    // R103-3: a string literal is a statement only when its shape is one;
+    // an error message like `UPDATE send: {e}` starts with a verb too.
+    let shape =
+        |start: &str, must: &[&str]| s.starts_with(start) && must.iter().any(|k| s.contains(k));
+    exact
+        || shape("CREATE TABLE", &["("])
+        || shape("CREATE INDEX", &[" ON "])
+        || shape("CREATE UNIQUE INDEX", &[" ON "])
+        || shape("INSERT INTO", &[" VALUES", " SELECT"])
+        || shape("UPDATE ", &[" SET "])
+        || shape("DELETE FROM", &[" WHERE ", " FROM T", " FROM S"])
+        || shape("ALTER TABLE", &[" ADD ", " DROP ", " RENAME "])
+        || shape("DROP TABLE", &["DROP TABLE "])
+        || shape("DROP INDEX", &["DROP INDEX "])
+        || shape("EXPLAIN SELECT", &["EXPLAIN SELECT"])
+        || (s.trim_end_matches(';').trim() == "SELECT 1")
+        || (s.starts_with("SELECT ")
+            && [" FROM ", " FROM\t", " WHERE ", " WHERE\t"]
+                .iter()
+                .any(|k| s.contains(k)))
+}
+
+/// The placeholder names a scenario file reuses: two functions create their
+/// own `{table}`, so each CREATE gets its own name and the per-function
+/// schema does not collide. A table's placeholder row follows its declared
+/// column types.
+#[derive(Default)]
+struct PlaceholderCtx {
+    table: String,
+    n: usize,
+    row: String,
+    schemas: std::collections::HashMap<String, String>,
+    renames: Vec<String>,
+}
+
+/// The table names a scenario creates in a `for t in ["a", "b", ...]`
+/// loop (stage 18's four-way join uses them in a later statement).
+fn loop_names(code: &str) -> Vec<String> {
+    let re = regex::Regex::new(r"for\s+\w+\s+in\s+\[([^\]]*)\]").unwrap();
+    let name = regex::Regex::new(r#""([A-Za-z_][A-Za-z0-9_]*)""#).unwrap();
+    let mut out = Vec::new();
+    for c in re.captures_iter(code) {
+        for n in name.captures_iter(&c[1]) {
+            let n = n[1].to_string();
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
+
+/// The table names a scenario builds at runtime with `.replace("x", table)`.
+fn runtime_renames(code: &str) -> Vec<String> {
+    let re = regex::Regex::new(r#"\.replace\("([^"]+)",\s*table\)"#).unwrap();
+    re.captures_iter(code).map(|c| c[1].to_string()).collect()
+}
+
+fn placeholder_value(name: &str, ctx: &PlaceholderCtx) -> String {
+    match name.to_ascii_lowercase().as_str() {
+        "table" | "t" | "src" | "dst" | "view" | "target" | "name" => ctx.table.clone(),
+        "prefix" => "sdb_".to_string(),
+        "index" | "ix" => "sdb_ix".to_string(),
+        // A whole row/list placeholder, outside a string.
+        "rows" | "values" | "" => "\u{3}".to_string(),
+        "v" | "s" | "why" | "text" | "tag" | "val" | "password" => "'v'".to_string(),
+        _ => "1".to_string(),
+    }
+}
+
+/// The row for a `VALUES {}` in an INSERT, from the target table's types.
+fn row_for_insert(sql: &str, ctx: &PlaceholderCtx) -> String {
+    let re = regex::Regex::new(r"(?i)insert\s+into\s+(\w+)").unwrap();
+    re.captures(sql)
+        .and_then(|c| ctx.schemas.get(&c[1].to_ascii_lowercase()).cloned())
+        .unwrap_or_else(|| ctx.row.clone())
+}
+
+/// Record a CREATE TABLE's row and name after substitution.
+fn record_create(sql: &str, ctx: &mut PlaceholderCtx) {
+    let upper = sql.trim_start().to_ascii_uppercase();
+    if !upper.starts_with("CREATE TABLE") {
+        return;
+    }
+    let Some(open) = sql.find('(') else { return };
+    let Some(close) = sql.rfind(')') else { return };
+    let head: Vec<&str> = sql[..open].split_whitespace().collect();
+    let Some(name) = head
+        .last()
+        .map(|s| s.trim_matches(';').to_ascii_lowercase())
+    else {
+        return;
+    };
+    let mut vals = Vec::new();
+    for def in sql[open + 1..close].split(',') {
+        let mut words = def.split_whitespace();
+        let Some(col) = words.next() else { continue };
+        if matches!(
+            col.to_ascii_lowercase().as_str(),
+            "primary" | "unique" | "check" | "foreign" | "constraint"
+        ) {
+            continue;
+        }
+        let ty = words.next().unwrap_or("").to_ascii_uppercase();
+        vals.push(if ty == "TEXT" {
+            "'v'".to_string()
+        } else {
+            "1".to_string()
+        });
+    }
+    if vals.is_empty() {
+        return;
+    }
+    let row = format!("({})", vals.join(", "));
+    ctx.schemas.insert(name.clone(), row.clone());
+    if name == ctx.table {
+        ctx.row = row;
+    }
+}
+
+/// Substitute the format! placeholders with values that keep the statement
+/// legal for the checker: table/index names, numbers and text. A
+/// placeholder inside a quoted string is text; `{}` in a VALUES list is a
+/// row that matches the declared columns.
+fn substitute_placeholders(sql: &str, ctx: &mut PlaceholderCtx) -> String {
+    if sql
+        .trim_start()
+        .to_ascii_uppercase()
+        .starts_with("CREATE TABLE")
+        && sql.contains("{table}")
+    {
+        ctx.n += 1;
+        ctx.table = if ctx.n == 1 {
+            "sdb_t".to_string()
+        } else {
+            format!("sdb_t{}", ctx.n)
+        };
+    }
+    if ctx.table.is_empty() {
+        ctx.table = "sdb_t".to_string();
+    }
+    let b = sql.as_bytes();
+    let mut out = String::new();
+    let mut in_str = false;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'\'' {
+            // A doubled quote stays inside the string.
+            if in_str && i + 1 < b.len() && b[i + 1] == b'\'' {
+                out.push_str("''");
+                i += 2;
+                continue;
+            }
+            in_str = !in_str;
+            out.push('\'');
+            i += 1;
+            continue;
+        }
+        if c == b'{' {
+            if let Some(close) = sql[i + 1..].find('}') {
+                let name = &sql[i + 1..i + 1 + close];
+                if in_str {
+                    out.push_str("v");
+                } else {
+                    out.push_str(&placeholder_value(name, ctx));
+                }
+                i += close + 2;
+                continue;
+            }
+        }
+        out.push(c as char);
+        i += 1;
+    }
+    for old in &ctx.renames {
+        out = out.replace(old, &ctx.table);
+    }
+    if out.contains('\u{3}') {
+        // `VALUES {}` is a whole row; a `{}` next to other values is one
+        // scalar (the format argument's).
+        let whole = regex::Regex::new(r"(?is)values\s+\u{3}\s*;?\s*$").unwrap();
+        if whole.is_match(&out) {
+            let row = row_for_insert(&out, ctx);
+            out = whole.replace(&out, format!("VALUES {row}")).to_string();
+        } else {
+            out = out.replace('\u{3}', "1");
+        }
+    }
+    record_create(&out, ctx);
+    out
 }
 
 /// R103 E1: 100k generated statements and the scenarios' SQL pass the
@@ -1447,7 +1835,6 @@ fn r103_e1_contract_check_clean() {
             statements.push((st.stmt.sql.clone(), kind_name(st.stmt.kind)));
         }
     }
-    statements.extend(scenario_statements());
     let passed: Vec<u32> = (0..=20).collect();
     let violations = run_checker(&passed, &statements);
     assert!(
@@ -1462,6 +1849,17 @@ fn r103_e1_contract_check_clean() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+    // R103-3: every scenario module's own statements, per module so its
+    // tables and placeholders are its own.
+    for (file, stmts) in scenario_statements() {
+        assert!(!stmts.is_empty(), "no SQL extracted from {file}");
+        let violations = run_checker(&passed, &stmts);
+        assert!(
+            violations.is_empty(),
+            "{file}: {:?}",
+            &violations[..violations.len().min(5)]
+        );
+    }
     // Each stage's cumulative profile passes with exactly its passed set:
     // the syntax gate never asks a stage for a later ticket.
     for stage in 0..=20u32 {
@@ -1552,6 +1950,55 @@ fn r103_e1_contract_check_catches_round_99() {
         assert!(
             hit,
             "the checker did not name {named} in {rule}: {:?}",
+            violations
+        );
+    }
+}
+
+/// R103-4: unstated syntax and names are refused, each reviewer's case
+/// named. The allow list is the ticket texts', not a deny list.
+#[test]
+fn r103_e1_contract_check_rejects_unstated() {
+    let schema = "CREATE TABLE t (id INTEGER, s TEXT)".to_string();
+    let cases: Vec<(&str, &str, &str)> = vec![
+        ("SELECT substr(s, 1, 2) AS p FROM t", "column", "substr"),
+        (
+            "SELECT CASE WHEN id = 1 THEN s ELSE s END AS c FROM t",
+            "column",
+            "case",
+        ),
+        ("SELECT id FROM t UNION SELECT id FROM t", "column", "union"),
+        ("SELECT id FROM t WHERE s LIKE 'a%'", "column", "like"),
+        ("SELECT CAST(id AS TEXT) AS c FROM t", "column", "cast"),
+        ("PRAGMA page_size", "syntax", "PRAGMA"),
+        ("SELECT nope FROM t", "column", "nope"),
+        ("SELECT t.nope FROM t", "column", "t.nope"),
+        ("SELECT id FROM t WHERE id IN (1, 'a')", "type", "IN"),
+        (
+            "SELECT id FROM t WHERE id BETWEEN 1 AND 'a'",
+            "column",
+            "between",
+        ),
+        ("SELECT s + 1 AS x FROM t", "type", "arithmetic"),
+        ("INSERT INTO t VALUES (1, 2)", "type", "INSERT"),
+    ];
+    for (sql, rule, named) in cases {
+        let stmts = vec![
+            (schema.clone(), "create".to_string()),
+            (sql.to_string(), "scenario".to_string()),
+        ];
+        let violations = run_checker(&(0..=20).collect::<Vec<_>>(), &stmts);
+        let hit = violations.iter().any(|v| {
+            v["rule"].as_str() == Some(rule)
+                && v["detail"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(&named.to_ascii_lowercase())
+        });
+        assert!(
+            hit,
+            "the checker did not name {named} in {rule} for {sql:?}: {:?}",
             violations
         );
     }
