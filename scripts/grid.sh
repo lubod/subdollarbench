@@ -3155,6 +3155,40 @@ r103_e4_open_verdict_blocks_grid() {
     r90_case_done r103_e4_open_verdict_blocks_grid
 }
 
+# R103 E5: a killed run in each phase is a non-result; a restart skips it.
+r103_e5_killed_phases_are_faults() {
+    local p i rows before stop
+    for p in 1 2 3 4; do
+        r90_case_setup "r103_e5_killed_p$p"
+        printf 'c1\n' > "$CAREERS_FILE"
+        printf 'career\tmodel\tphase\tworker\tcampaign_id\tpoints\tcost_usd\tstop\tts\tharness\tbilled_usd\n' > "$LEDGER"
+        for ((i = 1; i < p; i++)); do
+            printf '0\tc1\t%s\t1\tcampaign_seed_p%s\t10.0\t0.1\tok\t2026-01-01T00:00:00Z\topencode\t0.1\n' \
+                "$i" "$i" >> "$LEDGER"
+        done
+        export SDB_R90_KILL_PHASE=$p
+        LANES=1
+        CAP=1.0
+        PHASE_BUDGET=0.2
+        MAX_PHASE=$p
+        load_careers "$CAREERS_FILE"
+        run_grid || true
+        rows=$(($(wc -l < "$LEDGER") - 1))
+        [[ "$rows" -eq "$p" ]] || {
+            echo "killed phase $p: expected $p rows, got $rows"; return 1; }
+        stop="$(awk -F'\t' -v p="$p" '$3 == p { print $8 }' "$LEDGER" | tail -1)"
+        [[ "$stop" != "ok" ]] || {
+            echo "killed phase $p: the row is a score (stop ok)"; return 1; }
+        before="$rows"
+        run_grid >/dev/null 2>&1 || true
+        rows=$(($(wc -l < "$LEDGER") - 1))
+        [[ "$rows" -eq "$before" ]] || {
+            echo "killed phase $p: a restart scored it ($rows rows)"; return 1; }
+        r90_case_done "r103_e5_killed_p$p"
+    done
+    unset SDB_R90_KILL_PHASE
+}
+
 self_test() {
     local dir fake trace scenario runs out got paid_rows paid_rc first_chain chain p
     # The self-test's fake rehearsals check the driver, not the zoo.

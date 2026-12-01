@@ -5414,6 +5414,31 @@ fn r102_d4_canary_requires_health() {
     r90_grid_case("r102_d4_canary_requires_health");
 }
 
+/// R103 E5: the socket, billing proxy, docker, disk-fill and killed-phase
+/// faults end as a resume or a fault, never a score.
+#[test]
+fn r103_e5_faults_are_never_scores() {
+    let exe = std::env::current_exe().expect("the test binary path");
+    for name in [
+        "sandbox::opencode::tests::r100_b1_transport_error_resumes",
+        "pipeline::tests::r100_b1_proxy_gone_not_graded",
+        "sandbox::docker::tests::r100_b2_docker_errors_are_infra",
+        "pipeline::tests::r100_b2_disk_fill_verified",
+    ] {
+        let out = std::process::Command::new(&exe)
+            .args(["--exact", name, "--test-threads=1"])
+            .output()
+            .expect("spawn a fault child test");
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{name} failed:\n{text}");
+    }
+    r90_grid_case("r103_e5_killed_phases_are_faults");
+}
+
 /// R103 E4: the verdict audit flags the .53 comma-join, HAVING, ticket
 /// 15 and transport cases as harness or unclear.
 #[test]
