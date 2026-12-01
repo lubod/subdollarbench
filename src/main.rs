@@ -1532,6 +1532,48 @@ mod tests {
         drop(env);
     }
 
+    /// R103-2: a non-smoke run may not seed from a saved cell and skip
+    /// --chain; the paid form is refused.
+    #[tokio::test]
+    async fn r103_e2_paid_seed_refused() {
+        let real_campaign =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("campaigns/sdb-sql");
+        let env = SdbEnv::new("r103e2seed").await;
+        fs::create_dir_all(env.root.join("campaigns")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real_campaign, env.root.join("campaigns/sdb-sql")).unwrap();
+        fs::create_dir_all(env.root.join("runs")).unwrap();
+        let cell = env.root.join("runs/campaign_fake_p1");
+        fs::create_dir_all(cell.join("workspace")).unwrap();
+        fs::write(cell.join("campaign.json"), r#"{"phase": 1}"#).unwrap();
+        std::env::set_var("SDB_CAMPAIGN_TEST_WORKER_MAX", "99");
+        let err = main_campaign::run(
+            "sdb-sql".to_string(),
+            "test-model".to_string(),
+            "low".to_string(),
+            Harness::Opencode,
+            0.99,
+            None,
+            60,
+            None,
+            true,
+            false,
+            false,
+            Some(cell.to_string_lossy().to_string()),
+            Some(2),
+            None,
+            None,
+            8,
+        )
+        .await
+        .expect_err("a paid seed must be refused");
+        assert!(
+            err.to_string().contains("requires --chain"),
+            "the paid seed did not ask for --chain: {err}"
+        );
+        drop(env);
+    }
+
     /// R54 F1 live: a phase-1 rehearsal (eval-only, reference candidate,
     /// worker 9, temp runs) passes its stages and records `rehearsal`;
     /// phase 2 chains from it.

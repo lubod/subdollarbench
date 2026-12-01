@@ -563,27 +563,55 @@ pub async fn run(
     };
     // R103 E2: a saved campaign cell (a regrade) carries its own phase,
     // workspace, store and git history; it needs no --chain.
-    let saved_cell = workspace
-        .as_deref()
-        .map(Path::new)
-        .filter(|p| p.join("campaign.json").is_file() && p.join("workspace").is_dir());
-    let saved_rollup: Option<serde_json::Value> = saved_cell.and_then(|p| {
-        std::fs::read_to_string(p.join("campaign.json"))
+    // R103-2: only a smoke cell may seed from a saved cell; a paid run
+    // must use --chain (the successor check and the phase rules).
+    let saved_cell = if smoke {
+        workspace.as_deref().map(Path::new).filter(|p| {
+            p.join("workspace").is_dir()
+                && (p.join("campaign.json").is_file() || p.join("status.json").is_file())
+        })
+    } else {
+        None
+    };
+    // A killed cell may have no campaign.json yet; its status rollup and
+    // live phase are the same evidence.
+    let saved_status: Option<serde_json::Value> = saved_cell.and_then(|p| {
+        std::fs::read_to_string(p.join("status.json"))
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
     });
+    let saved_rollup: Option<serde_json::Value> = saved_cell
+        .and_then(|p| {
+            std::fs::read_to_string(p.join("campaign.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+        })
+        .or_else(|| {
+            saved_status
+                .as_ref()
+                .and_then(|s| s.get("rollup").cloned().filter(|r| !r.is_null()))
+        });
     let saved_phase = saved_rollup
         .as_ref()
         .and_then(|r| r.get("phase"))
         .and_then(|v| v.as_u64())
-        .map(|p| p as u32);
+        .map(|p| p as u32)
+        .or_else(|| {
+            saved_status
+                .as_ref()
+                .and_then(|s| s.pointer("/live/career_phase"))
+                .and_then(|v| v.as_u64())
+                .map(|p| p as u32)
+        });
     match (phase, chain.as_deref()) {
         (None, Some(_)) => anyhow::bail!("--chain requires --phase"),
         (Some(1), Some(_)) => anyhow::bail!("phase 1 has no chain"),
         // A replay zoo candidate is a phase-N workspace seeded directly;
         // it has no earlier cell to chain from (R96 Z1).
         (Some(p), None)
-            if p > 1 && !(rehearsal && zoo_candidate.is_some()) && saved_phase != Some(p) =>
+            if p > 1
+                && !(rehearsal && zoo_candidate.is_some())
+                && !matches!(saved_phase, Some(sp) if sp == p || sp + 1 == p) =>
         {
             anyhow::bail!("phase {p} requires --chain <previous phase cell id>")
         }
@@ -760,6 +788,21 @@ pub async fn run(
             anyhow::bail!("--workspace {} is not a directory", src.display());
         }
         if let Some(saved) = &saved_rollup {
+            // R103-2/R103-5: a smoke cell may seed from the same phase (a
+            // regrade) or the previous phase (a pilot seed); anything else
+            // is refused.
+            let sp = saved
+                .get("phase")
+                .and_then(|v| v.as_u64())
+                .map(|p| p as u32);
+            if let (Some(p), Some(sp)) = (phase, sp) {
+                if sp != p && sp + 1 != p {
+                    anyhow::bail!(
+                        "the seed cell is phase {sp}; phase {p} needs the phase {p} or {} cell",
+                        p.saturating_sub(1)
+                    );
+                }
+            }
             // R103 E2: a saved campaign cell is a regrade: its workspace
             // (with `.git`, for ticket 15), store, sentinels, baseline and
             // ladder state are the phase's own, not a predecessor's copy.
