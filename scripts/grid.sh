@@ -2920,10 +2920,23 @@ r102_d3b_hold_line_shapes() {
     r90_case_setup r102_d3b_hold_line_shapes
     HOLD="$R90_DIR/hold"
     # Another career's line: this lane continues, with a zero status under
-    # set -e (the R102-2 exit bug).
+    # set -e (the R102-2 exit bug). Run in the background as a lane is,
+    # not in an `if` condition (Bash disables set -e there).
     printf 'hold: career 1 phase 1: 0 points\n' > "$HOLD"
-    if ! ( set -e; wait_hold 0 ); then
-        echo "hold shapes: another career's line exited the lane"; return 1
+    ( set -e; wait_hold 0 ) &
+    waiter=$!
+    sleep 0.5
+    if kill -0 "$waiter" 2>/dev/null; then
+        kill "$waiter" 2>/dev/null || true
+        wait "$waiter" 2>/dev/null || true
+        echo "hold shapes: another career's line held the lane"
+        return 1
+    fi
+    rc=0
+    wait "$waiter" 2>/dev/null || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        echo "hold shapes: another career's line exited the lane (rc=$rc)"
+        return 1
     fi
     # A held line: start the lane under set -e and prove it waits, then
     # release it.
@@ -2999,10 +3012,15 @@ r102_d3a_hold_release_rechecks_the_window() {
         return 1
     fi
     # The window moves back to peak while the hold is still held; the
-    # release must not start the phase.
+    # release must not start the phase. Wait for the lane to leave the
+    # hold (its poll is 2 s), then give a phase the time to run.
     printf 'peak 01:00-04:00 UTC\n' > "$state"
     rm -f "$HOLD"
-    sleep 0.6
+    for _ in $(seq 1 60); do
+        grep -q 'hold released' "$R90_DIR/out" 2>/dev/null && break
+        sleep 0.1
+    done
+    sleep 1.5
     if [[ -f "$SDB_GRID_TRACE" ]] || [[ $(($(wc -l < "$LEDGER") - 1)) -ne 0 ]]; then
         r90_stop_grid "$pid"
         echo "window recheck: a phase started at peak after the release"
