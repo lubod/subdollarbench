@@ -29,6 +29,7 @@ twice = False
 worker = 8
 bin_path = os.environ.get("SDB_REGRADE_BIN", os.path.join(ROOT, "target", "release", "subdollarbench"))
 keep = False
+work_dir = os.environ.get("SDB_REGRADE_WORK_DIR", "/var/tmp/sdb-regrade")
 do_self_test = False
 i = 0
 while i < len(args):
@@ -43,6 +44,8 @@ while i < len(args):
         bin_path = args[i + 1]; i += 2
     elif a == "--keep":
         keep = True; i += 1
+    elif a == "--work-dir":
+        work_dir = args[i + 1]; i += 2
     elif a == "--self-test":
         do_self_test = True; i += 1
     elif a.startswith("--"):
@@ -109,7 +112,7 @@ def regrade_cell(cell_dir, pass_no):
     ws = os.path.join(cell_dir, "workspace")
     if not os.path.isdir(ws):
         raise RuntimeError(f"{cell_dir}: no saved workspace")
-    tmp = tempfile.mkdtemp(prefix=f"sdb-regrade-p{phase}-{pass_no}-")
+    tmp = tempfile.mkdtemp(prefix=f"sdb-regrade-p{phase}-{pass_no}-", dir=work_dir)
     env = os.environ.copy()
     env["SDB_RUNS_DIR"] = tmp
     env["SDB_CAMPAIGN_TEST_WORKER_MAX"] = "99"
@@ -257,8 +260,37 @@ def self_test():
     return 0
 
 
+def mount_type(path):
+    path = os.path.realpath(path)
+    best = ("", "")
+    try:
+        lines = open("/proc/mounts")
+    except OSError:
+        return ""
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        mp = parts[1].replace("\\040", " ")
+        fstype = parts[2]
+        if path == mp or path.startswith(mp.rstrip("/") + "/"):
+            if len(mp) >= len(best[0]):
+                best = (mp, fstype)
+    return best[1]
+
+
 if do_self_test:
     raise SystemExit(self_test())
+
+os.makedirs(work_dir, exist_ok=True)
+fstype = mount_type(work_dir)
+if fstype in ("tmpfs", "ramfs"):
+    print(
+        f"[regrade] work dir {work_dir} is {fstype}; ticket 16's store needs a "
+        "real disk (set --work-dir or SDB_REGRADE_WORK_DIR)",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
 
 if not ids:
     print("usage: regrade.sh <campaign id...> [--runs-dir DIR] [--twice] "
