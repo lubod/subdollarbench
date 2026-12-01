@@ -73,18 +73,55 @@ pub struct GitOutput {
     pub timed_out: bool,
 }
 
+/// R102-12: not every non-zero exit is git's answer. Docker's own 125
+/// (daemon/image), 126/127 (command cannot run) and a signal (no exit
+/// code) mean the command never ran; a time-out (124/137) is undecided.
+/// Only git's 1/128/129 (and 0) are answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitError {
+    /// Docker could not run the command (after one retry).
+    Docker(String),
+    /// The command hit the time-out: undecided, not an answer.
+    Timeout(String),
+    /// Git itself refused the command (an answer).
+    Git(String),
+    /// A harness-side setup failure around the command (copy, extract).
+    Io(String),
+}
+
+impl GitError {
+    pub fn is_infra(&self) -> bool {
+        matches!(self, Self::Docker(_) | Self::Io(_))
+    }
+
+    pub fn is_undecided(&self) -> bool {
+        matches!(self, Self::Timeout(_))
+    }
+}
+
+impl std::fmt::Display for GitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Docker(m) => write!(f, "docker fault: {m}"),
+            Self::Timeout(m) => write!(f, "undecided (timeout): {m}"),
+            Self::Git(m) => write!(f, "git: {m}"),
+            Self::Io(m) => write!(f, "workspace: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for GitError {}
+
 /// Run git in `dir` **inside the sandbox image** and return stdout, with
 /// the pipeline's historical error shape. `dir` is the only host path
 /// mounted; `extra` (the patch) is mounted read-only at `/sdb-extra`.
-pub fn run_in(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub fn run_in(dir: &Path, args: &[&str]) -> Result<String, GitError> {
     let out = run_status_in(dir, args, None)?;
-    if out.timed_out {
-        return Err(format!(
-            "git {args:?} timed out after {GIT_TIMEOUT_SECS}s in the sandbox"
-        ));
-    }
     if !out.success {
-        return Err(format!("git {args:?} failed: {}", out.stderr.trim()));
+        return Err(GitError::Git(format!(
+            "git {args:?} failed: {}",
+            out.stderr.trim()
+        )));
     }
     Ok(out.stdout)
 }
@@ -92,7 +129,22 @@ pub fn run_in(dir: &Path, args: &[&str]) -> Result<String, String> {
 /// Run git in `dir` in the sandbox and return the raw outcome (status
 /// included). `extra`, when given, is mounted read-only at `/sdb-extra`
 /// and the caller's args may name it.
-pub fn run_status_in(dir: &Path, args: &[&str], extra: Option<&Path>) -> Result<GitOutput, String> {
+pub fn run_status_in(
+    dir: &Path,
+    args: &[&str],
+    extra: Option<&Path>,
+) -> Result<GitOutput, GitError> {
+    run_status_in_with_docker("docker", dir, args, extra)
+}
+
+/// R102-12: the same call with an explicit docker binary, so a test can
+/// fake docker's own exit without changing the process PATH.
+pub fn run_status_in_with_docker(
+    docker: &str,
+    dir: &Path,
+    args: &[&str],
+    extra: Option<&Path>,
+) -> Result<GitOutput, GitError> {
     let canonical = if dir.is_absolute() {
         dir.to_path_buf()
     } else {
@@ -102,67 +154,96 @@ pub fn run_status_in(dir: &Path, args: &[&str], extra: Option<&Path>) -> Result<
                 .unwrap_or_else(|_| dir.to_path_buf())
         })
     };
+    let extra =
+        match extra {
+            Some(extra) if extra.is_absolute() => Some(extra.to_path_buf()),
+            Some(extra) => Some(extra.canonicalize().map_err(|e| {
+                GitError::Docker(format!("cannot resolve {}: {e}", extra.display()))
+            })?),
+            None => None,
+        };
     let name = format!(
         "subdollar-git-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     );
-    let _ = Command::new("docker").args(["rm", "-f", &name]).output();
-    let mount = format!("{}:/workspace", canonical.display());
-    let cap = (GIT_TIMEOUT_SECS + 10).to_string();
-    let mut cmd = Command::new("timeout");
-    cmd.args([
-        "-k",
-        "5",
-        &cap,
-        "docker",
-        "run",
-        "--rm",
-        "--name",
-        &name,
-        "--network",
-        "none",
-        "--memory=2g",
-        "--cpus=2.0",
-        "--pids-limit=256",
-        "-v",
-        &mount,
-        "-w",
-        "/workspace",
-    ]);
-    if let Some(extra) = extra {
-        let extra = if extra.is_absolute() {
-            extra.to_path_buf()
-        } else {
-            extra
-                .canonicalize()
-                .map_err(|e| format!("sandbox git: cannot resolve {}: {e}", extra.display()))?
-        };
-        cmd.args(["-v", &format!("{}:/sdb-extra:ro", extra.display())]);
+    let mut last = String::new();
+    for attempt in 0..2 {
+        let _ = Command::new(docker).args(["rm", "-f", &name]).output();
+        let mount = format!("{}:/workspace", canonical.display());
+        let cap = (GIT_TIMEOUT_SECS + 10).to_string();
+        let mut cmd = Command::new("timeout");
+        cmd.args([
+            "-k",
+            "5",
+            &cap,
+            docker,
+            "run",
+            "--rm",
+            "--name",
+            &name,
+            "--network",
+            "none",
+            "--memory=2g",
+            "--cpus=2.0",
+            "--pids-limit=256",
+            "-v",
+            &mount,
+            "-w",
+            "/workspace",
+        ]);
+        if let Some(extra) = &extra {
+            cmd.args(["-v", &format!("{}:/sdb-extra:ro", extra.display())]);
+        }
+        // R102-11: the candidate's hooks, fsmonitor and signing programs
+        // must not decide the harness's own stage commit, even inside the
+        // container. (They may still run filters/merge drivers there; they
+        // have the container's filesystem, not the host's.)
+        cmd.args([
+            SANDBOX_IMAGE,
+            "git",
+            "-C",
+            "/workspace",
+            "-c",
+            "safe.directory=/workspace",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "commit.gpgSign=false",
+        ]);
+        cmd.args(args);
+        let output = cmd
+            .output()
+            .map_err(|e| GitError::Docker(format!("cannot run docker: {e}")))?;
+        let _ = Command::new(docker).args(["rm", "-f", &name]).output();
+        let status = output.status.code();
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        // 125/126/127 and a signal mean docker/the image failed, not git.
+        if status.is_none() || matches!(status, Some(125..=127)) {
+            last = stderr;
+            if attempt == 0 {
+                continue;
+            }
+            return Err(GitError::Docker(last));
+        }
+        // 124 (timeout) and 137 (container killed) are undecided.
+        if matches!(status, Some(124 | 137)) {
+            return Err(GitError::Timeout(format!(
+                "git {args:?} did not finish in {GIT_TIMEOUT_SECS}s"
+            )));
+        }
+        let code = status.unwrap_or(-1);
+        return Ok(GitOutput {
+            success: output.status.success(),
+            status: code,
+            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+            stderr,
+            timed_out: false,
+        });
     }
-    cmd.args([
-        SANDBOX_IMAGE,
-        "git",
-        "-C",
-        "/workspace",
-        "-c",
-        "safe.directory=/workspace",
-    ]);
-    cmd.args(args);
-    let output = cmd
-        .output()
-        .map_err(|e| format!("sandbox git: cannot run docker: {e}"))?;
-    // A killed client must not leave the container behind; `--rm` handles
-    // the normal exit, this handles the timeout path.
-    let _ = Command::new("docker").args(["rm", "-f", &name]).output();
-    let status = output.status.code().unwrap_or(-1);
-    Ok(GitOutput {
-        success: output.status.success(),
-        status,
-        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-        timed_out: status == 124,
-    })
+    Err(GitError::Docker(last))
 }
 
 /// The repository directory behind `dir/.git`, following a worktree's

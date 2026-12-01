@@ -4004,8 +4004,7 @@ pub fn git_commit_stage(
     // FEEDBACK_REPORT.md is deleted around every attempt, and the ignore
     // entry keeps a legacy copy from being re-added or resurrected by a
     // rollback. Rewriting keeps workspaces created before this rule in step.
-    let ignore = workdir.join(".gitignore");
-    let mut text = std::fs::read_to_string(&ignore).unwrap_or_default();
+    let mut text = crate::workspace::read_owned(workdir, ".gitignore").unwrap_or_default();
     for line in [
         "target/",
         "node_modules/",
@@ -4028,7 +4027,7 @@ pub fn git_commit_stage(
             text.push('\n');
         }
     }
-    std::fs::write(&ignore, &text)?;
+    crate::workspace::write_owned(workdir, ".gitignore", &text, None)?;
     // A copy tracked before this rule leaves the index now.
     git(&[
         "rm",

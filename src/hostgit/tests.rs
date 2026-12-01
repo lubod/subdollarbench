@@ -364,3 +364,113 @@ fn r102_d1_sandbox_git_attacks() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&host);
 }
+
+/// R102-11: the candidate's hooks and signing must not decide the
+/// harness's own stage commit, even inside the sandbox.
+#[test]
+fn r102_d11_sandbox_hooks_are_inert() {
+    let dir = tmp_dir("hooks");
+    std::fs::write(dir.join("app.txt"), "one\n").unwrap();
+    let (hash, _) = crate::campaign::git_commit_stage(&dir, 0, "genesis", "ok")
+        .expect("the first stage commit");
+    let hooks = dir.join(".git/hooks");
+    for (name, body) in [
+        ("pre-commit", "#!/bin/sh\nexit 1\n"),
+        ("post-commit", "#!/bin/sh\necho hooked >> app.txt\n"),
+    ] {
+        std::fs::write(hooks.join(name), body).unwrap();
+        let mut perms = std::fs::metadata(hooks.join(name)).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(hooks.join(name), perms).unwrap();
+    }
+    std::fs::write(dir.join("app.txt"), "two\n").unwrap();
+    let (hash2, _) = crate::campaign::git_commit_stage(&dir, 1, "next", "ok")
+        .expect("hooks must not decide the harness's stage commit");
+    assert_ne!(hash, hash2);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("app.txt")).unwrap(),
+        "two\n",
+        "the post-commit hook changed the tree"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R102-12: docker's own exits (125/126/127) are infra faults, retried
+/// once; a time-out is undecided and not retried; git's answer is an
+/// answer.
+#[test]
+fn r102_d12_docker_faults_are_not_git_answers() {
+    let dir = tmp_dir("docker-fault");
+    let fake = dir.join("docker");
+    let count = dir.join("count");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = run ]; then echo run >> '{}'; exit 125; fi\nexit 0\n",
+            count.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&fake).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&fake, perms).unwrap();
+    let err = run_status_in_with_docker(fake.to_str().unwrap(), &dir, &["log"], None).unwrap_err();
+    assert!(matches!(err, GitError::Docker(_)), "{err}");
+    assert!(
+        err.is_infra(),
+        "a docker fault must be an infra fault: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&count).unwrap().lines().count(),
+        2,
+        "a docker fault is retried once"
+    );
+
+    let slow = dir.join("docker-slow");
+    let slow_count = dir.join("slow-count");
+    std::fs::write(
+        &slow,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = run ]; then echo run >> '{}'; exit 124; fi\nexit 0\n",
+            slow_count.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&slow).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&slow, perms).unwrap();
+    let err = run_status_in_with_docker(slow.to_str().unwrap(), &dir, &["log"], None).unwrap_err();
+    assert!(matches!(err, GitError::Timeout(_)), "{err}");
+    assert!(err.is_undecided(), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&slow_count)
+            .unwrap()
+            .lines()
+            .count(),
+        1,
+        "a time-out is not retried"
+    );
+
+    // A real git answer (not a repo) is an Ok outcome with success false.
+    let out = run_status_in(&dir, &["rev-parse", "HEAD"], None).unwrap();
+    assert!(!out.success, "{out:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R102-9: the name validation rejects every path the fallback could
+/// join outside the scenario.
+#[test]
+fn r102_d9_crafted_name_is_rejected() {
+    assert!(!crate::pipeline::valid_worktree_path_for_test(
+        "a/../../x.txt"
+    ));
+    assert!(!crate::pipeline::valid_worktree_path_for_test(
+        ".git/config"
+    ));
+    assert!(!crate::pipeline::valid_worktree_path_for_test(
+        "/etc/passwd"
+    ));
+    // `.` is normalized away by Path::components; joining it stays inside.
+    assert!(crate::pipeline::valid_worktree_path_for_test("src/./x.rs"));
+    assert!(crate::pipeline::valid_worktree_path_for_test("src/main.rs"));
+}

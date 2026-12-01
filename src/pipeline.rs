@@ -718,14 +718,17 @@ fn output_tail(s: &str, n: usize) -> String {
     format!("…{}", &t[cut..])
 }
 
-fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
+fn git_in(dir: &Path, args: &[&str]) -> Result<String, crate::hostgit::GitError> {
     crate::hostgit::run_in(dir, args)
 }
 
 /// R100-2: the nearest ancestor commit by the harness's author. The
 /// previous stage's subject is not enough: a skipped ticket leaves no
 /// subject, and a catch-up reuses one (a reversed diff).
-fn nearest_harness_ancestor(dir: &Path, commit: &str) -> Result<Option<String>, String> {
+fn nearest_harness_ancestor(
+    dir: &Path,
+    commit: &str,
+) -> Result<Option<String>, crate::hostgit::GitError> {
     let log = git_in(dir, &["log", "--format=%H%x09%an", commit])?;
     for line in log.lines() {
         let mut parts = line.split('\t');
@@ -742,7 +745,7 @@ fn nearest_harness_ancestor(dir: &Path, commit: &str) -> Result<Option<String>, 
 
 /// R100-13: the ticket's commit by the harness; the agent may title its
 /// own commits the same way. Any author is the fallback (fixtures).
-fn stage_commit(dir: &Path, stage: u32) -> Result<Option<String>, String> {
+fn stage_commit(dir: &Path, stage: u32) -> Result<Option<String>, crate::hostgit::GitError> {
     let log = git_in(dir, &["log", "--format=%H%x09%an%x09%s"])?;
     let prefix = format!("stage {stage}:");
     let by_harness = log.lines().find_map(|l| {
@@ -773,14 +776,45 @@ fn src_holds_tests(src: &Path) -> bool {
     })
 }
 
+/// R102-9: a `git diff --name-only -z` entry the fallback may join onto
+/// the scenario. Only plain relative components are safe; a leading
+/// `.git` (the scenario's own repository) is refused too.
+fn valid_worktree_path(name: &str) -> bool {
+    let mut comps = Path::new(name).components();
+    let Some(first) = comps.next() else {
+        return false;
+    };
+    if !matches!(first, std::path::Component::Normal(_)) || first.as_os_str() == ".git" {
+        return false;
+    }
+    comps.all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// R102-9: the validation is unit-tested from the hostgit attack tests.
+#[cfg(test)]
+pub(crate) fn valid_worktree_path_for_test(name: &str) -> bool {
+    valid_worktree_path(name)
+}
+
 /// R100-13: the current workspace with `src/` as it was at `commit`.
 /// `Ok(false)`: that commit has no `src/`.
-fn revert_src_tree(workdir: &Path, commit: &str, scenario: &Path) -> Result<bool, String> {
+fn revert_src_tree(
+    workdir: &Path,
+    commit: &str,
+    scenario: &Path,
+) -> Result<bool, crate::hostgit::GitError> {
+    use crate::hostgit::GitError;
     let _ = std::fs::remove_dir_all(scenario);
-    crate::campaign::copy_dir_excluding_git(workdir, scenario).map_err(|e| format!("copy: {e}"))?;
-    std::fs::remove_dir_all(scenario.join("src")).map_err(|e| format!("drop src: {e}"))?;
-    if git_in(workdir, &["cat-file", "-e", &format!("{commit}:src")]).is_err() {
-        return Ok(false);
+    crate::campaign::copy_dir_excluding_git(workdir, scenario)
+        .map_err(|e| GitError::Io(format!("copy: {e}")))?;
+    std::fs::remove_dir_all(scenario.join("src"))
+        .map_err(|e| GitError::Io(format!("drop src: {e}")))?;
+    // A git answer of "no src" is Ok(false); a docker fault or a
+    // time-out is not that answer (R102-12).
+    match git_in(workdir, &["cat-file", "-e", &format!("{commit}:src")]) {
+        Ok(_) => {}
+        Err(GitError::Git(_)) => return Ok(false),
+        Err(e) => return Err(e),
     }
     // R102-1: the sandbox sees only the workspace mount, so the archive
     // is written there (a workspace-relative path) and extracted on the
@@ -804,11 +838,14 @@ fn revert_src_tree(workdir: &Path, commit: &str, scenario: &Path) -> Result<bool
         .arg("-C")
         .arg(scenario)
         .output()
-        .map_err(|e| format!("tar: {e}"))?;
+        .map_err(|e| GitError::Io(format!("tar: {e}")))?;
     let _ = std::fs::remove_file(&tar);
     archive?;
     if !out.status.success() {
-        return Err(format!("tar: {}", String::from_utf8_lossy(&out.stderr)));
+        return Err(GitError::Io(format!(
+            "tar: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )));
     }
     Ok(true)
 }
@@ -1065,10 +1102,17 @@ fn whole_tree_verdict(
     scenario: &Path,
     logger: &dyn PipelineLogger,
     run_suite: &dyn Fn(&Path) -> SuiteRun,
-) -> Result<Option<bool>, String> {
+) -> Result<Option<bool>, crate::hostgit::GitError> {
+    use crate::hostgit::GitError;
     use crate::sandbox::docker::BuildError;
-    if !revert_src_tree(workdir, previous, scenario)? {
-        return Ok(None);
+    match revert_src_tree(workdir, previous, scenario) {
+        Ok(true) => {}
+        Ok(false) => return Ok(None),
+        Err(e @ GitError::Timeout(_)) => {
+            logger.log(&format!("  [TESTS] whole-tree revert {e}"));
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
     }
     match sandbox.build_rust_candidate(scenario, SandboxManager::RUST_BUILD_TIMEOUT_SECS) {
         Ok(()) => {}
@@ -1076,7 +1120,7 @@ fn whole_tree_verdict(
             logger.log(&format!("  [TESTS] {}", revert_build_inconclusive(&e)));
             return Ok(None);
         }
-        Err(BuildError::Infra(e)) => return Err(e),
+        Err(BuildError::Infra(e)) => return Err(GitError::Docker(e)),
     }
     if scenario.join("start.sh").is_file() {
         match sandbox.run_workspace_command(scenario, SENSITIVITY_PROBE, 45) {
@@ -1088,10 +1132,10 @@ fn whole_tree_verdict(
                 ));
                 return Ok(None);
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(GitError::Docker(e.to_string())),
         }
     }
-    match run_suite(scenario).map_err(|e| e.to_string())? {
+    match run_suite(scenario).map_err(|e| GitError::Docker(e.to_string()))? {
         (false, true, _) => {
             logger.log("  [TESTS] the whole-tree revert's suite timed out: it decides nothing");
             Ok(None)
@@ -1143,6 +1187,23 @@ fn run_tests_gate_blocking(
         },
         infra: true,
     };
+    /// R102-12: docker faults are infra, time-outs are undecided, git's
+    /// own exits are the model's answer. `continue` targets the stage
+    /// loop at the use site.
+    macro_rules! git_problem {
+        ($what:expr, $e:expr) => {
+            match $e {
+                crate::hostgit::GitError::Docker(m) | crate::hostgit::GitError::Io(m) => {
+                    return infra_fail(format!("{}: {m}", $what))
+                }
+                crate::hostgit::GitError::Timeout(m) => {
+                    logger.log(&format!("  [TESTS] {}: undecided ({m})", $what));
+                    continue;
+                }
+                crate::hostgit::GitError::Git(m) => return fail(format!("{}: {m}", $what)),
+            }
+        };
+    }
     if !workdir.join("test.sh").is_file() {
         return fail("./test.sh is missing at the repo root".to_string());
     }
@@ -1206,7 +1267,7 @@ fn run_tests_gate_blocking(
                     "no `stage {stage}` commit in the workspace history (the sensitivity check needs the feature it reverts)"
                 ))
             }
-            Err(e) => return fail(format!("git log failed: {e}")),
+            Err(e) => git_problem!("git log failed", e),
         };
         // R100 B3: diff from the previous *harness* commit (the last
         // ticket's), so a model's own commits between them are part of the
@@ -1216,9 +1277,9 @@ fn run_tests_gate_blocking(
             Ok(Some(p)) => p,
             Ok(None) => match git_in(&workdir, &["rev-parse", &format!("{commit}^")]) {
                 Ok(p) => p.trim().to_string(),
-                Err(e) => return fail(format!("stage {stage}: parent commit: {e}")),
+                Err(e) => git_problem!("stage {stage}: parent commit", e),
             },
-            Err(e) => return fail(format!("stage {stage}: harness ancestor: {e}")),
+            Err(e) => git_problem!("stage {stage}: harness ancestor", e),
         };
         let patch = match git_in(
             &workdir,
@@ -1232,7 +1293,7 @@ fn run_tests_gate_blocking(
             ],
         ) {
             Ok(p) => p,
-            Err(e) => return fail(format!("stage {stage}: diff: {e}")),
+            Err(e) => git_problem!("stage {stage}: diff", e),
         };
         if patch.trim().is_empty() {
             // R100-13: nothing to revert is undecided, not a failure.
@@ -1241,10 +1302,23 @@ fn run_tests_gate_blocking(
             ));
             continue;
         }
-        let changed = match git_in(&workdir, &["diff", "--name-only", &parent_commit, &commit]) {
+        let changed = match git_in(
+            &workdir,
+            &["diff", "--name-only", "-z", &parent_commit, &commit],
+        ) {
             Ok(c) => c,
-            Err(e) => return fail(format!("stage {stage}: changed files: {e}")),
+            Err(e) => git_problem!("stage {stage}: changed files", e),
         };
+        // R102-9: `diff --name-only` can name a path outside the tree
+        // (`a/../../x`); the fallback would join it onto the scenario.
+        // A revert that names such a path is inconclusive.
+        let changed_names: Vec<&str> = changed.split('\0').filter(|f| !f.is_empty()).collect();
+        if let Some(bad) = changed_names.iter().find(|f| !valid_worktree_path(f)) {
+            logger.log(&format!(
+                "  [TESTS] sensitivity is inconclusive: the stage-{stage} commit names a path outside the workspace ({bad:?})"
+            ));
+            continue;
+        }
         let scenario = parent.join(format!("s15-stage{stage}-{}", std::process::id()));
         let patch_path = parent.join(format!("s15-stage{stage}-{}.patch", std::process::id()));
         let _ = std::fs::remove_dir_all(&scenario);
@@ -1261,13 +1335,26 @@ fn run_tests_gate_blocking(
         // cache first or `--3way` mistakes a clean file for a dirty one.
         // R102-1: both run in the sandbox; the patch is the only extra
         // mount.
-        let _ = crate::hostgit::run_status_in(&scenario, &["update-index", "--refresh"], None);
-        let applied = crate::hostgit::run_status_in(
+        if let Err(e) =
+            crate::hostgit::run_status_in(&scenario, &["update-index", "--refresh"], None)
+        {
+            let _ = std::fs::remove_dir_all(&scenario);
+            let _ = std::fs::remove_file(&patch_path);
+            git_problem!("stage {stage}: update-index", e);
+        }
+        let applied = match crate::hostgit::run_status_in(
             &scenario,
             &["apply", "-R", "--3way", "/sdb-extra"],
             Some(&patch_path),
-        );
-        let narrow = matches!(applied, Ok(ref out) if out.success);
+        ) {
+            Ok(out) => out,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&scenario);
+                let _ = std::fs::remove_file(&patch_path);
+                git_problem!("stage {stage}: apply", e);
+            }
+        };
+        let narrow = applied.success;
         if !narrow {
             // A partial/conflicted reverse is discarded; the fallback copy
             // restores whole files instead (and is logged as a fallback).
@@ -1277,20 +1364,26 @@ fn run_tests_gate_blocking(
                 let _ = std::fs::remove_file(&patch_path);
                 return fail(format!("stage {stage}: fallback scratch copy failed: {e}"));
             }
-            let revert = (|| -> Result<(), String> {
-                for f in changed.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let revert = (|| -> Result<(), crate::hostgit::GitError> {
+                for f in &changed_names {
                     let target = scenario.join(f);
                     match git_in(&workdir, &["show", &format!("{parent_commit}:{f}")]) {
                         Ok(content) => {
                             if let Some(p) = target.parent() {
                                 let _ = std::fs::create_dir_all(p);
                             }
-                            std::fs::write(&target, content)
-                                .map_err(|e| format!("write {}: {e}", target.display()))?;
+                            std::fs::write(&target, content).map_err(|e| {
+                                crate::hostgit::GitError::Io(format!(
+                                    "write {}: {e}",
+                                    target.display()
+                                ))
+                            })?;
                         }
-                        Err(_) => {
+                        // Git's answer: the file is absent in the parent.
+                        Err(crate::hostgit::GitError::Git(_)) => {
                             let _ = std::fs::remove_file(&target);
                         }
+                        Err(e) => return Err(e),
                     }
                 }
                 Ok(())
@@ -1298,7 +1391,7 @@ fn run_tests_gate_blocking(
             if let Err(e) = revert {
                 let _ = std::fs::remove_dir_all(&scenario);
                 let _ = std::fs::remove_file(&patch_path);
-                return fail(format!("stage {stage}: sensitivity setup failed: {e}"));
+                git_problem!("stage {stage}: sensitivity setup", e);
             }
         }
         // R89 F4: build the reverted copy explicitly (the copy has no
@@ -1384,9 +1477,11 @@ fn run_tests_gate_blocking(
             let previous = match stage_commit(&workdir, stage) {
                 Ok(Some(commit)) => match nearest_harness_ancestor(&workdir, &commit) {
                     Ok(Some(p)) => p,
-                    _ => continue,
+                    Ok(None) => continue,
+                    Err(e) => git_problem!("whole-tree revert: harness ancestor", e),
                 },
-                _ => continue,
+                Ok(None) => continue,
+                Err(e) => git_problem!("whole-tree revert: stage commit", e),
             };
             let scenario = parent.join(format!("s15-whole-{stage}-{}", std::process::id()));
             let verdict = whole_tree_verdict(
@@ -1412,6 +1507,12 @@ fn run_tests_gate_blocking(
                     ))
                 }
                 Ok(None) => {}
+                Err(e @ crate::hostgit::GitError::Timeout(_)) => {
+                    logger.log(&format!(
+                        "  [TESTS] whole-tree revert (ticket {stage}): {e}"
+                    ));
+                    continue;
+                }
                 Err(e) => return infra_fail(format!("whole-tree revert (ticket {stage}): {e}")),
             }
         }
@@ -3818,7 +3919,7 @@ impl BenchmarkPipeline {
             .as_ref()
             .and_then(|c| c.spec_md.as_deref())
         {
-            fs::write(config.workdir.join("SPEC.md"), md)?;
+            crate::workspace::write_owned(&config.workdir, "SPEC.md", md, None)?;
         }
 
         let sandbox = SandboxManager::with_id(&run_id);
@@ -4324,7 +4425,12 @@ impl BenchmarkPipeline {
                         &v_outcome.stage_results,
                         &v_outcome.candidate_logs,
                     );
-                    let _ = fs::write(config.workdir.join("FEEDBACK_REPORT.md"), &feedback_prompt);
+                    let _ = crate::workspace::write_owned(
+                        &config.workdir,
+                        "FEEDBACK_REPORT.md",
+                        &feedback_prompt,
+                        None,
+                    );
 
                     logger.log(&format!(
                         "[FEEDBACK] ━━━ Repair Round {}/{} (Model: {}) ━━━",

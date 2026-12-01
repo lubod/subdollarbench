@@ -786,7 +786,7 @@ impl OpenCodeRunner {
             .replace("{{TEST}}", test)
             .replace("{{EFFORT}}", effort);
         let content = crate::config::template_ports_for_worker(&content, port, worker);
-        let _ = std::fs::write(workdir.join("AGENTS.md"), content);
+        let _ = crate::workspace::write_owned(workdir, "AGENTS.md", &content, None);
     }
 }
 

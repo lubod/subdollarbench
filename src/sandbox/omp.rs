@@ -875,16 +875,14 @@ impl OmpRunner {
             .replace("{{TEST}}", &test_cmd);
 
         // Write AGENTS.md into workspace so omp auto-loads instructions across all turns
-        let agents_md_path = canonical_workdir.join("AGENTS.md");
         let agents_md_content =
             Self::compose_omp_agents_md(&guidance_snippet, target_port, &test_cmd);
-        let _ = std::fs::write(&agents_md_path, agents_md_content);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ =
-                std::fs::set_permissions(&agents_md_path, std::fs::Permissions::from_mode(0o644));
-        }
+        let _ = crate::workspace::write_owned(
+            &canonical_workdir,
+            "AGENTS.md",
+            &agents_md_content,
+            Some(0o644),
+        );
 
         cmd.arg("subdollar-sandbox")
             .arg("omp")

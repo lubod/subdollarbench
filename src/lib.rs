@@ -11,3 +11,4 @@ pub mod sandbox;
 pub mod scoring;
 pub mod verifier;
 pub mod web;
+pub mod workspace;
