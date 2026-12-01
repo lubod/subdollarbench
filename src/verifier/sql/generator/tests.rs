@@ -1791,7 +1791,7 @@ fn substitute_placeholders(sql: &str, ctx: &mut PlaceholderCtx) -> String {
             if let Some(close) = sql[i + 1..].find('}') {
                 let name = &sql[i + 1..i + 1 + close];
                 if in_str {
-                    out.push_str("v");
+                    out.push('v');
                 } else {
                     out.push_str(&placeholder_value(name, ctx));
                 }
