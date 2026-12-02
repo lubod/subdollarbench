@@ -2359,13 +2359,13 @@ impl OmpRunner {
                                                         args.get("path").and_then(|s| s.as_str()),
                                                         args.get("content").and_then(|s| s.as_str()),
                                                     ) {
-                                                        let target = workdir.join(p);
-                                                        if let Some(parent) = target.parent() {
-                                                            let _ = std::fs::create_dir_all(parent);
-                                                        }
-                                                        if std::fs::write(&target, c).is_ok() {
-                                                            info!("Fallback-extracted session file written: {:?}", target);
-                                                            extracted_count += 1;
+                                                        // R102-14: the path and the text are the model's.
+                                                        match crate::workspace::write_inside(workdir, p, c) {
+                                                            Ok(()) => {
+                                                                info!("Fallback-extracted session file written: {:?}", p);
+                                                                extracted_count += 1;
+                                                            }
+                                                            Err(e) => info!("Fallback extraction refused {:?}: {e}", p),
                                                         }
                                                     }
                                                 }

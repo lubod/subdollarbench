@@ -69,7 +69,13 @@ pub fn scan_workspace_for_canary(workspace: &Path) -> Vec<(String, String)> {
         };
         for e in entries.flatten() {
             let p = e.path();
-            if p.is_dir() {
+            // R102-17: `lstat`. A link is never followed and a FIFO never
+            // opened: either could hang the run or read a host file.
+            let Ok(kind) = e.file_type() else { continue };
+            if !kind.is_dir() && !kind.is_file() {
+                continue;
+            }
+            if kind.is_dir() {
                 // Never descend into vendored deps: a marker there means a
                 // dependency ships the prompt, which is not the candidate
                 // echoing it.

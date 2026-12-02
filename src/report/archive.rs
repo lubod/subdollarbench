@@ -490,14 +490,18 @@ impl RunArchiver {
                 } else {
                     format!("{}/{}", rel_prefix, name_str)
                 };
-                if p.is_file() {
+                // R102-17: `lstat`; a link is neither listed nor walked.
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_file() {
                     if let Ok(meta) = entry.metadata() {
                         out.push(FileInfo {
                             name: rel_name,
                             size_bytes: meta.len(),
                         });
                     }
-                } else if p.is_dir() {
+                } else if kind.is_dir() {
                     Self::scan_recursive(&p, &rel_name, out);
                 }
             }

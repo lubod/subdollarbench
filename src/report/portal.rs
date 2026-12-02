@@ -2416,9 +2416,13 @@ impl PortalExporter {
             {
                 continue;
             }
-            if path.is_dir() {
+            // R102-17: `lstat`; a link would publish a host file.
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
                 Self::copy_workspace(&path, &dst.join(&name), secrets)?;
-            } else if path.is_file() {
+            } else if kind.is_file() {
                 let size = path.metadata().map(|m| m.len()).unwrap_or(0);
                 if size <= 512 * 1024 {
                     if let Ok(content) = fs::read_to_string(&path) {

@@ -903,12 +903,16 @@ impl LeaderboardManager {
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.is_dir() {
+                // R102-17: `lstat`; a link (a loop) is never walked.
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
                     let name = entry.file_name().to_string_lossy().to_string();
                     if !name.starts_with('.') && name != "target" && name != "node_modules" {
                         Self::scan_extensions(&path, has_c, has_rust, has_go, has_py, has_js);
                     }
-                } else if path.is_file() {
+                } else if kind.is_file() {
                     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                     if name == "Cargo.toml" || name.ends_with(".rs") {
                         *has_rust = true;

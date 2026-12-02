@@ -767,10 +767,15 @@ fn src_holds_tests(src: &Path) -> bool {
     };
     entries.flatten().any(|e| {
         let path = e.path();
-        if path.is_dir() {
+        // R102-17: `lstat`; a link is not walked, a FIFO not opened.
+        let Ok(kind) = e.file_type() else {
+            return false;
+        };
+        if kind.is_dir() {
             return src_holds_tests(&path);
         }
-        path.extension().is_some_and(|x| x == "rs")
+        kind.is_file()
+            && path.extension().is_some_and(|x| x == "rs")
             && std::fs::read_to_string(&path)
                 .is_ok_and(|t| t.contains("#[test]") || t.contains("#[cfg(test)]"))
     })
@@ -794,6 +799,11 @@ fn valid_worktree_path(name: &str) -> bool {
 #[cfg(test)]
 pub(crate) fn valid_worktree_path_for_test(name: &str) -> bool {
     valid_worktree_path(name)
+}
+
+#[cfg(test)]
+pub(crate) fn src_holds_tests_for_test(src: &Path) -> bool {
+    src_holds_tests(src)
 }
 
 /// R100-13: the current workspace with `src/` as it was at `commit`.
@@ -832,15 +842,26 @@ fn revert_src_tree(
             "src",
         ],
     );
-    let out = std::process::Command::new("tar")
-        .arg("-xf")
+    // R102-17: the archive is written where the candidate's filters can
+    // write too: check it first, and never open a link or a FIFO.
+    let usable = archive.and_then(|_| match std::fs::symlink_metadata(&tar) {
+        Ok(m) if m.is_file() => Ok(()),
+        _ => Err(GitError::Git(
+            "the src archive is not a regular file".to_string(),
+        )),
+    });
+    if let Err(e) = usable {
+        let _ = std::fs::remove_file(&tar);
+        return Err(e);
+    }
+    let out = std::process::Command::new("timeout")
+        .args(["-k", "5", "120", "tar", "-xf"])
         .arg(&tar)
         .arg("-C")
         .arg(scenario)
         .output()
         .map_err(|e| GitError::Io(format!("tar: {e}")))?;
     let _ = std::fs::remove_file(&tar);
-    archive?;
     if !out.status.success() {
         return Err(GitError::Io(format!(
             "tar: {}",
