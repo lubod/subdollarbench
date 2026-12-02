@@ -35,7 +35,10 @@ mod graded_hash;
 ///   feature); the disk fill is verified; ticket 12's reader may answer
 ///   `ERR txn` after `ERR busy`; ticket 18's clean close is a refusal and a
 ///   hang is not; ticket 19's freeze is measured; repairs pay their cache
-///   writes; grading time never uses up a ticket's deadline.
+///   writes; grading time never uses up a ticket's deadline. Round 103
+///   (operator, 2026-12-02: "approve ticket 18"): ticket 18's
+///   grammar-mutation table `mut` has two columns, like the other
+///   scenario tables (ticket 0's 2-6 rule); no `.54` cell had run.
 ///   Why: the whole-project review's `.53` evidence (false negatives in
 ///   the generator and the harness's own queries) — operator, 2026-11-29:
 ///   "adopt and open 99-103".
