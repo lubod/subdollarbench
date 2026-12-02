@@ -368,6 +368,16 @@ if [[ "$REHEARSAL" != "1" && -f "$ROOT/.env" ]]; then
         fi
         export OPENROUTER_API_KEY="$ENV_KEY"
     fi
+    # Run keys (DECISIONS #44): the agent gets a capped key minted per
+    # ticket, never the account key; the management key mints it. Without
+    # it, or if a mint fails, the ticket is an infra fault, not a score.
+    MGMT_KEY="$(grep -m1 '^OPENROUTER_MGMT_KEY=' "$ROOT/.env" | cut -d= -f2- | tr -d '\"' | tr -d "'")"
+    if [[ -n "${MGMT_KEY:-}" ]]; then
+        export OPENROUTER_MGMT_KEY="$MGMT_KEY"
+    fi
+fi
+if [[ "$REHEARSAL" != "1" ]]; then
+    export SDB_REQUIRE_RUN_KEY=1
 fi
 
 cell_gate "$ROOT" "$BUDGET" "$SMOKE" "$REHEARSAL" || exit 1

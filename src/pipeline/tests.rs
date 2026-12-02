@@ -6098,3 +6098,88 @@ fn r102_d3d_local_egress_is_infra_not_provider() {
     assert!(provider.is_some());
     assert!(harness.is_none());
 }
+
+/// Run keys (DECISIONS #44): a paid cell never runs on the account key.
+/// Without a management key, or after two failed mints, it is an error
+/// (the pipeline turns it into an infra fault); an unrequired run falls
+/// back loudly; eval-only mints nothing.
+#[tokio::test]
+async fn run_keys_paid_cell_never_uses_the_account_key() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let logger = RecordingLogger::default();
+    let calls = AtomicU32::new(0);
+    let failing = || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        async { Err::<crate::cost::keys::RunKey, _>(anyhow::anyhow!("mint run key -> 500")) }
+    };
+    let err = acquire_run_key_for_test(true, false, true, failing, &logger)
+        .await
+        .err()
+        .expect("a paid cell must not fall back after a failed mint");
+    assert!(err.contains("could not be minted"), "{err}");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "a failed mint is retried once"
+    );
+    let err = acquire_run_key_for_test(true, false, false, failing, &logger)
+        .await
+        .err()
+        .expect("a paid cell needs the management key");
+    assert!(err.contains("OPENROUTER_MGMT_KEY"), "{err}");
+    // Not required (a plain operator run): a loud fall back.
+    calls.store(0, Ordering::SeqCst);
+    assert!(
+        acquire_run_key_for_test(false, false, true, failing, &logger)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(logger.contains("fail-open"));
+    // Eval-only: no agent, no mint.
+    calls.store(0, Ordering::SeqCst);
+    assert!(acquire_run_key_for_test(true, true, true, failing, &logger)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    // A second attempt that succeeds is used.
+    calls.store(0, Ordering::SeqCst);
+    let flaky = || {
+        let n = calls.fetch_add(1, Ordering::SeqCst);
+        async move {
+            if n == 0 {
+                Err(anyhow::anyhow!("timeout"))
+            } else {
+                Ok(crate::cost::keys::RunKey {
+                    key: "k".to_string(),
+                    hash: "h".to_string(),
+                })
+            }
+        }
+    };
+    let rk = acquire_run_key_for_test(true, false, true, flaky, &logger)
+        .await
+        .unwrap()
+        .expect("the retry's key");
+    assert_eq!(rk.hash, "h");
+}
+
+/// Run keys: `sql-cell.sh` gives a non-rehearsal cell the management key
+/// and the requirement.
+#[test]
+fn run_keys_cell_script_requires_them() {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/sql-cell.sh"),
+    )
+    .unwrap();
+    assert!(text.contains("export OPENROUTER_MGMT_KEY=\"$MGMT_KEY\""));
+    let req = text
+        .find("export SDB_REQUIRE_RUN_KEY=1")
+        .expect("the cell requires run keys");
+    let guard = text[..req].rfind("if [[ \"$REHEARSAL\" != \"1\" ]]; then");
+    assert!(
+        guard.is_some_and(|g| req - g < 80),
+        "the requirement is outside the non-rehearsal guard"
+    );
+}

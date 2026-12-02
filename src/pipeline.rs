@@ -1628,6 +1628,76 @@ fn shared_key_note(runs: &std::path::Path, worker: u8) -> Option<String> {
     other_live_lane(runs, worker).map(|w| format!("shared key: w{w} live"))
 }
 
+/// Run keys: a paid cell (`sql-cell.sh` sets `SDB_REQUIRE_RUN_KEY=1`)
+/// must run on a minted, capped key, never the account key.
+fn run_key_required() -> bool {
+    std::env::var("SDB_REQUIRE_RUN_KEY").is_ok_and(|v| v.trim() == "1")
+}
+
+/// Run keys: decide the key a trial's agent gets. An eval-only run has no
+/// agent and mints nothing. A mint is retried once. Without the
+/// requirement, a missing management key or a failed mint falls back to
+/// the account key with a loud line; with it, either is an error.
+async fn acquire_run_key<F, Fut>(
+    required: bool,
+    eval_only: bool,
+    have_mgmt: bool,
+    mint: F,
+    logger: &dyn PipelineLogger,
+) -> std::result::Result<Option<crate::cost::keys::RunKey>, String>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Result<crate::cost::keys::RunKey>>,
+{
+    if eval_only {
+        return Ok(None);
+    }
+    if !have_mgmt {
+        if required {
+            return Err(
+                "a paid cell needs a capped run key, and OPENROUTER_MGMT_KEY is not set"
+                    .to_string(),
+            );
+        }
+        logger.log(
+            "[KEY] no OPENROUTER_MGMT_KEY: using account key in container (set a mgmt key + per-key credit limit for blast-radius control)",
+        );
+        return Ok(None);
+    }
+    let mut last = String::new();
+    for attempt in 0..2 {
+        if attempt > 0 {
+            sleep(Duration::from_secs(2)).await;
+        }
+        match mint().await {
+            Ok(rk) => return Ok(Some(rk)),
+            Err(e) => last = format!("{e:#}"),
+        }
+    }
+    if required {
+        return Err(format!("the run key could not be minted ({last})"));
+    }
+    logger.log(&format!(
+        "[KEY] WARNING: mint failed ({last}); continuing with account key (fail-open, blast radius = account)"
+    ));
+    Ok(None)
+}
+
+#[cfg(test)]
+pub(crate) async fn acquire_run_key_for_test<F, Fut>(
+    required: bool,
+    eval_only: bool,
+    have_mgmt: bool,
+    mint: F,
+    logger: &dyn PipelineLogger,
+) -> std::result::Result<Option<crate::cost::keys::RunKey>, String>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Result<crate::cost::keys::RunKey>>,
+{
+    acquire_run_key(required, eval_only, have_mgmt, mint, logger).await
+}
+
 /// R56 F3: the live delta is audit-only; with another lane it is not
 /// attributable to this cell, so it is dropped and the note says why.
 fn gate_spend_delta(delta: Option<f64>, note: Option<String>) -> (Option<f64>, Option<String>) {
@@ -3888,30 +3958,37 @@ impl BenchmarkPipeline {
             }
         }
         let mut revoke_guard = RevokeGuard { hash: None };
-        if crate::cost::keys::mgmt_key().is_some() {
-            // Headroom: live-spend metering lags; the cap must survive the
-            // batch without tripping mid-run. 2x budget, min $2.
-            let cap = (config.budget_usd * 2.0).max(2.0);
-            match crate::cost::keys::mint_run_key(&run_id, cap).await {
-                Ok(rk) => {
-                    logger.log(&format!(
-                        "[KEY] minted capped run key (limit ${:.2}, 24h expiry; hash {}…) for this batch",
-                        cap,
-                        &rk.hash[..rk.hash.len().min(8)]
-                    ));
-                    revoke_guard.hash = Some(rk.hash);
-                    config.api_key = Some(rk.key);
-                }
-                Err(e) => {
-                    logger.log(&format!(
-                        "[KEY] WARNING: mint failed ({e:#}); continuing with account key (fail-open, blast radius = account)"
-                    ));
-                }
+        // Headroom: live-spend metering lags; the cap must survive the
+        // batch without tripping mid-run. 2x budget, min $2.
+        let cap = (config.budget_usd * 2.0).max(2.0);
+        let run_key = acquire_run_key(
+            run_key_required(),
+            config.eval_only,
+            crate::cost::keys::mgmt_key().is_some(),
+            || crate::cost::keys::mint_run_key(&run_id, cap),
+            logger.as_ref(),
+        )
+        .await;
+        match run_key {
+            Ok(Some(rk)) => {
+                logger.log(&format!(
+                    "[KEY] minted capped run key (limit ${:.2}, 24h expiry; hash {}…) for this batch",
+                    cap,
+                    &rk.hash[..rk.hash.len().min(8)]
+                ));
+                revoke_guard.hash = Some(rk.hash);
+                config.api_key = Some(rk.key);
             }
-        } else {
-            logger.log(
-                "[KEY] no OPENROUTER_MGMT_KEY: using account key in container (set a mgmt key + per-key credit limit for blast-radius control)",
-            );
+            Ok(None) => {}
+            Err(e) => {
+                // A paid cell never falls back to the account key: the
+                // ticket is an infra fault (never a score), like a run
+                // network that cannot be created.
+                logger.log(&format!(
+                    "[KEY] FATAL: {e}. Aborting trial (infra-error, unscored)."
+                ));
+                return Err(anyhow!("infra-error: {e}"));
+            }
         }
         // 1. Prepare Workspace
         // Campaign continuity: stage > 0 continues in the workspace the
