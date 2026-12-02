@@ -1724,7 +1724,9 @@ impl SandboxManager {
     pub const RUN_SUBNET_WHEEL: u64 = 200;
     /// Cap on consecutive failed-create-then-abort cycles before the caller
     /// fails loudly instead of launching a ghost run without a network.
-    pub const NETWORK_CREATE_MAX_ATTEMPTS: u32 = 3;
+    /// 2026-12-02: 3 attempts ran out beside a full test run's networks
+    /// (each attempt is a fresh subnet, so more attempts cost nothing).
+    pub const NETWORK_CREATE_MAX_ATTEMPTS: u32 = 8;
 
     /// True when the network has attached containers or is younger than the
     /// staleness threshold (or inspect fails). Cleanup skips such networks.

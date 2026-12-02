@@ -188,8 +188,8 @@ fi
 # gate's single cargo test is cheaper. Decide before the record header so
 # the mode line says which path ran.
 ready_full=0
+mapfile -t live < <(scripts/live-proofs.sh)
 if [[ $ready -eq 1 ]]; then
-    mapfile -t live < <(scripts/live-proofs.sh)
     mapfile -t ready_list < <(select_ready_proofs "$PWD" "$base")
     if ready_is_full "${#ready_list[@]}" "${#live[@]}"; then
         ready_full=1
@@ -285,6 +285,8 @@ run_ready_proof() {
     if grep -qE "fn[[:space:]]+$proof\b" src/main.rs 2>/dev/null; then
         target="--bins"
         filter="tests::$proof"
+    elif grep -qE "fn[[:space:]]+$proof\b" src/verifier/sql/perfscore/tests.rs 2>/dev/null; then
+        filter="verifier::sql::perfscore::tests::$proof"
     fi
     if nice -n 10 cargo test "$target" "$filter" -- --exact --nocapture \
         >"$log" 2>&1 \
@@ -299,6 +301,19 @@ run_ready_proof() {
 
 step "cargo fmt --check" cargo fmt --check
 step "cargo clippy --all-targets -D warnings" cargo clippy --all-targets -- -D warnings
+
+# The full gate: the fast set in parallel, then every live proof alone.
+# Run beside ~1,100 parallel tests, a live proof's candidate misses its
+# deadlines (the replay's verdicts flipped on 2026-12-02); alone, it is
+# what the bar and a cell see.
+full_set() {
+    local proof
+    fast_set
+    echo "proofs:  all ${#live[@]}, one at a time after the fast set" >>"$out"
+    for proof in "${live[@]}"; do
+        run_ready_proof "$proof" "full"
+    done
+}
 
 # R54 F5: citation check on the round files this branch changes. A warning
 # only: a drifted cite must be seen, but it does not block the gate.
@@ -316,8 +331,7 @@ fi
 
 if [[ $ready -eq 1 ]]; then
     if [[ $ready_full -eq 1 ]]; then
-        echo "proofs:  all ${#live[@]} (ready selected every proof; full gate)" >>"$out"
-        step "cargo test (full, unfiltered)" cargo test
+        full_set
     else
         fast_set
         echo "proofs:  ${#ready_list[@]} selected by scripts/ready-proofs.txt and scripts/proof-map.txt" >>"$out"
@@ -334,7 +348,7 @@ if [[ $ready -eq 1 ]]; then
 elif [[ $fast -eq 1 ]]; then
     fast_set
 else
-    step "cargo test (full, unfiltered)" cargo test
+    full_set
 fi
 
 echo "finished: $(date -u +%FT%TZ)" >>"$out"
