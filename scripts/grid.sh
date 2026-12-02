@@ -2235,6 +2235,12 @@ r93_g5_grid_state_is_per_ledger() {
     kill -TERM "$apid" 2>/dev/null || true
     wait "$apid" 2>/dev/null || true
     cellpid="$(cat "$R90_DIR/a.pid" 2>/dev/null || true)"
+    # The lane kills the cell's group on TERM; under a loaded host that
+    # takes a moment after the grid itself has exited. Give it 5 s.
+    for _ in $(seq 1 50); do
+        [[ -n "$cellpid" ]] && kill -0 "$cellpid" 2>/dev/null || break
+        sleep 0.1
+    done
     if [[ -n "$cellpid" ]] && kill -0 "$cellpid" 2>/dev/null; then
         kill -- -"$cellpid" 2>/dev/null || kill "$cellpid" 2>/dev/null || true
         echo "state: the first grid's cell survived the TERM"

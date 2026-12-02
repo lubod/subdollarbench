@@ -264,7 +264,8 @@ A round's "done" record lives in its round file, not in
 `cargo clippy --all-targets -- -D warnings`, and the niced `cargo test`,
 in one of three modes:
 
-- **full** (the default): unfiltered, about 50 min;
+- **full** (the default): the fast set in parallel, then every live proof
+  alone (2026-12-02: in parallel they flaked); about 50 min;
 - **fast** (`--fast`): everything except the tests that hold the
   `SQL_PERF_LIVE` lock (they run one at a time and take nearly all of
   the full gate's time); about 4-10 min. The skip list is printed by
