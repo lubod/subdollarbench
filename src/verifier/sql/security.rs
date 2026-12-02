@@ -261,8 +261,8 @@ fn mutation_checks(addr: &str, cfg: &SecurityConfig) -> Result<(), String> {
     c.set_step("grammar mutations");
     let bases = [
         "SELECT 1",
-        "CREATE TABLE mut (a INTEGER)",
-        "INSERT INTO mut VALUES (1)",
+        "CREATE TABLE mut (a INTEGER, b INTEGER)",
+        "INSERT INTO mut VALUES (1, 1)",
         "SELECT a FROM mut",
         "SELECT COUNT(*) FROM mut",
     ];

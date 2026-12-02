@@ -5414,6 +5414,100 @@ fn r102_d4_canary_requires_health() {
     r90_grid_case("r102_d4_canary_requires_health");
 }
 
+/// R103 E5: the socket, billing proxy, docker, disk-fill and killed-phase
+/// faults end as a resume or a fault, never a score.
+#[test]
+fn r103_e5_faults_are_never_scores() {
+    let exe = std::env::current_exe().expect("the test binary path");
+    for name in [
+        "sandbox::opencode::tests::r100_b1_transport_error_resumes",
+        "pipeline::tests::r100_b1_proxy_gone_not_graded",
+        "sandbox::docker::tests::r100_b2_docker_errors_are_infra",
+        "pipeline::tests::r100_b2_disk_fill_verified",
+    ] {
+        let out = std::process::Command::new(&exe)
+            .args(["--exact", name, "--test-threads=1"])
+            .output()
+            .expect("spawn a fault child test");
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{name} failed:\n{text}");
+        // R103-8: a name that matches nothing runs 0 tests and exits 0.
+        assert!(
+            text.contains("1 passed"),
+            "{name} matched no test (running 0 tests):\n{text}"
+        );
+    }
+    r90_grid_case("r103_e5_killed_phases_are_faults");
+}
+
+/// R103 E4: the verdict audit flags the .53 comma-join, HAVING, ticket
+/// 15 and transport cases as harness or unclear.
+#[test]
+fn r103_e4_audit_flags_known_cases() {
+    let root = crate::config::get_repo_root();
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/verdict-audit.sh"))
+        .arg("--self-test")
+        .output()
+        .expect("run scripts/verdict-audit.sh --self-test");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("contract cases are harness") && text.contains("skipped/smoke/status cells"),
+        "{text}"
+    );
+}
+
+/// R103 E4: an open verdict refuses a paid grid.
+#[test]
+fn r103_e4_grid_refuses_open_verdict() {
+    r90_grid_case("r103_e4_open_verdict_blocks_grid");
+}
+
+/// R103 E3: the free pilot's quota self-test stops and resumes a phase.
+#[test]
+fn r103_e3_free_pilot_self_test() {
+    let root = crate::config::get_repo_root();
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/free-pilot.sh"))
+        .arg("--self-test")
+        .output()
+        .expect("run scripts/free-pilot.sh --self-test");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("resumes from the killed cell"), "{text}");
+}
+
+/// R103 E2: the regrade self-test names a changed verdict and its repro.
+#[test]
+fn r103_e2_regrade_self_test() {
+    let root = crate::config::get_repo_root();
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/regrade.sh"))
+        .arg("--self-test")
+        .output()
+        .expect("run scripts/regrade.sh --self-test");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("differences are named"), "{text}");
+}
+
 /// R90 M3: the chain exemption needs the fault's reason: a provider-fault
 /// hide and a live stop free the chain; an operator/comparison "hidden"
 /// note does not (a genuine result still uses its chain).

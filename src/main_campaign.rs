@@ -561,12 +561,58 @@ pub async fn run(
         ),
         None => None,
     };
+    // R103 E2: a saved campaign cell (a regrade) carries its own phase,
+    // workspace, store and git history; it needs no --chain.
+    // R103-2: only a smoke cell may seed from a saved cell; a paid run
+    // must use --chain (the successor check and the phase rules).
+    let saved_cell = if smoke {
+        workspace.as_deref().map(Path::new).filter(|p| {
+            p.join("workspace").is_dir()
+                && (p.join("campaign.json").is_file() || p.join("status.json").is_file())
+        })
+    } else {
+        None
+    };
+    // A killed cell may have no campaign.json yet; its status rollup and
+    // live phase are the same evidence.
+    let saved_status: Option<serde_json::Value> = saved_cell.and_then(|p| {
+        std::fs::read_to_string(p.join("status.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+    });
+    let saved_rollup: Option<serde_json::Value> = saved_cell
+        .and_then(|p| {
+            std::fs::read_to_string(p.join("campaign.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+        })
+        .or_else(|| {
+            saved_status
+                .as_ref()
+                .and_then(|s| s.get("rollup").cloned().filter(|r| !r.is_null()))
+        });
+    let saved_phase = saved_rollup
+        .as_ref()
+        .and_then(|r| r.get("phase"))
+        .and_then(|v| v.as_u64())
+        .map(|p| p as u32)
+        .or_else(|| {
+            saved_status
+                .as_ref()
+                .and_then(|s| s.pointer("/live/career_phase"))
+                .and_then(|v| v.as_u64())
+                .map(|p| p as u32)
+        });
     match (phase, chain.as_deref()) {
         (None, Some(_)) => anyhow::bail!("--chain requires --phase"),
         (Some(1), Some(_)) => anyhow::bail!("phase 1 has no chain"),
         // A replay zoo candidate is a phase-N workspace seeded directly;
         // it has no earlier cell to chain from (R96 Z1).
-        (Some(p), None) if p > 1 && !(rehearsal && zoo_candidate.is_some()) => {
+        (Some(p), None)
+            if p > 1
+                && !(rehearsal && zoo_candidate.is_some())
+                && !matches!(saved_phase, Some(sp) if sp == p || sp + 1 == p) =>
+        {
             anyhow::bail!("phase {p} requires --chain <previous phase cell id>")
         }
         _ => {}
@@ -593,64 +639,65 @@ pub async fn run(
     let _campaign_lock = campaign::CampaignLock::acquire(&campaign_id, worker)
         .map_err(|e| anyhow::anyhow!("{e} — stop it first or wait for it to finish"))?;
 
-    let (mut chain_state, chain_career, chain_image) = if let Some(chain_id) = chain.as_deref() {
-        if chain_id.contains('/') || chain_id.contains("..") {
-            anyhow::bail!("invalid --chain id {chain_id:?}");
-        }
-        // R1 (D2): any existing successor uses up the chain, including
-        // running, cancelled and crashed cells; a harness-faulted cell is a
-        // non-result and does not. The campaign lock is held here.
-        let successor = campaign::chain_already_used(&runs_dir, chain_id);
-        refork_info =
-            campaign::resolve_refork(successor.as_deref(), Some(chain_id), refork.as_deref())
-                .map_err(|e| anyhow::anyhow!(e))?;
-        let chain_dir = runs_dir.join(chain_id);
-        let status: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(chain_dir.join("status.json"))
-                .with_context(|| format!("read chain cell {}", chain_dir.display()))?,
-        )
-        .with_context(|| format!("parse chain cell {}", chain_dir.display()))?;
-        let rollup: campaign::CampaignRollup = serde_json::from_value(
-            status
-                .get("rollup")
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("chain cell {chain_id} has no rollup"))?,
-        )
-        .with_context(|| format!("parse chain rollup {chain_id}"))?;
-        let state = std::fs::read_to_string(chain_dir.join("ladder_state.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<campaign::LadderState>(&t).ok());
-        let phase = phase.expect("a chain implies a phase");
-        let mut state = campaign::validate_chain(
-            &rollup,
-            state.as_ref(),
-            phase,
-            &model,
-            &harness.to_string(),
-            &effort,
-            subdollarbench::report::rules::RULES_VERSION,
-            launch_image.as_deref(),
-            budget_usd,
-            wall_min.unwrap_or(0),
-        )?;
-        if let Some(ps) = &phase_spec {
-            state.hints = campaign::phase_hints(&rollup, &lc.spec, ps, &state);
-        }
-        // Q7: carry the predecessor's failure records forward; the hints
-        // for a later phase must not depend on the immediate cell still
-        // holding the ticket.
-        for rec in &rollup.stages {
-            if let Some(f) = &rec.failure {
-                state.last_failures.insert(rec.id, f.clone());
+    let (mut chain_state, mut chain_career, mut chain_image) =
+        if let Some(chain_id) = chain.as_deref() {
+            if chain_id.contains('/') || chain_id.contains("..") {
+                anyhow::bail!("invalid --chain id {chain_id:?}");
             }
-        }
-        let career = campaign::career_from(&rollup);
-        // R37-5: a chained phase starts from the image its predecessor ran
-        // on, so a later ticket on a different image records `mixed`.
-        (Some(state), Some(career), rollup.sandbox_image.clone())
-    } else {
-        (None, None, None)
-    };
+            // R1 (D2): any existing successor uses up the chain, including
+            // running, cancelled and crashed cells; a harness-faulted cell is a
+            // non-result and does not. The campaign lock is held here.
+            let successor = campaign::chain_already_used(&runs_dir, chain_id);
+            refork_info =
+                campaign::resolve_refork(successor.as_deref(), Some(chain_id), refork.as_deref())
+                    .map_err(|e| anyhow::anyhow!(e))?;
+            let chain_dir = runs_dir.join(chain_id);
+            let status: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(chain_dir.join("status.json"))
+                    .with_context(|| format!("read chain cell {}", chain_dir.display()))?,
+            )
+            .with_context(|| format!("parse chain cell {}", chain_dir.display()))?;
+            let rollup: campaign::CampaignRollup = serde_json::from_value(
+                status
+                    .get("rollup")
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("chain cell {chain_id} has no rollup"))?,
+            )
+            .with_context(|| format!("parse chain rollup {chain_id}"))?;
+            let state = std::fs::read_to_string(chain_dir.join("ladder_state.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<campaign::LadderState>(&t).ok());
+            let phase = phase.expect("a chain implies a phase");
+            let mut state = campaign::validate_chain(
+                &rollup,
+                state.as_ref(),
+                phase,
+                &model,
+                &harness.to_string(),
+                &effort,
+                subdollarbench::report::rules::RULES_VERSION,
+                launch_image.as_deref(),
+                budget_usd,
+                wall_min.unwrap_or(0),
+            )?;
+            if let Some(ps) = &phase_spec {
+                state.hints = campaign::phase_hints(&rollup, &lc.spec, ps, &state);
+            }
+            // Q7: carry the predecessor's failure records forward; the hints
+            // for a later phase must not depend on the immediate cell still
+            // holding the ticket.
+            for rec in &rollup.stages {
+                if let Some(f) = &rec.failure {
+                    state.last_failures.insert(rec.id, f.clone());
+                }
+            }
+            let career = campaign::career_from(&rollup);
+            // R37-5: a chained phase starts from the image its predecessor ran
+            // on, so a later ticket on a different image records `mixed`.
+            (Some(state), Some(career), rollup.sandbox_image.clone())
+        } else {
+            (None, None, None)
+        };
     if chain_state.is_none() && rehearsal && zoo_candidate.is_some() {
         if let Some(p) = phase {
             // R96 Z1: a replay zoo candidate is seeded with the workspace
@@ -740,8 +787,65 @@ pub async fn run(
         if !src.is_dir() {
             anyhow::bail!("--workspace {} is not a directory", src.display());
         }
-        copy_workspace(src, &workdir)?;
-        println!("workspace seeded from {}", src.display());
+        if let Some(saved) = &saved_rollup {
+            // R103-2/R103-5: a smoke cell may seed from the same phase (a
+            // regrade) or the previous phase (a pilot seed); anything else
+            // is refused.
+            let sp = saved
+                .get("phase")
+                .and_then(|v| v.as_u64())
+                .map(|p| p as u32);
+            if let (Some(p), Some(sp)) = (phase, sp) {
+                if sp != p && sp + 1 != p {
+                    anyhow::bail!(
+                        "the seed cell is phase {sp}; phase {p} needs the phase {p} or {} cell",
+                        p.saturating_sub(1)
+                    );
+                }
+            }
+            // R103 E2: a saved campaign cell is a regrade: its workspace
+            // (with `.git`, for ticket 15), store, sentinels, baseline and
+            // ladder state are the phase's own, not a predecessor's copy.
+            copy_workspace_all(&src.join("workspace"), &workdir)?;
+            for name in ["sql-data", "sql-data.snap", "sql-sentinels.snap"] {
+                let s = src.join(name);
+                if s.is_dir() {
+                    copy_store(&s, &cdir.join(name))?;
+                }
+            }
+            if src.join("baseline.json").is_file() {
+                let _ = std::fs::copy(src.join("baseline.json"), cdir.join("baseline.json"));
+            }
+            for f in subdollarbench::verifier::sql::store::sentinel_files(src) {
+                if let Some(name) = f.file_name() {
+                    let _ = std::fs::copy(&f, cdir.join(name));
+                }
+            }
+            chain_state = std::fs::read_to_string(src.join("ladder_state.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<campaign::LadderState>(&t).ok());
+            chain_career = saved
+                .get("career")
+                .cloned()
+                .and_then(|c| serde_json::from_value(c).ok());
+            chain_image = saved
+                .get("sandbox_image")
+                .and_then(|s| s.as_str())
+                .map(str::to_string);
+            println!(
+                "workspace seeded from saved cell {} (eval-only regrade: workspace, store and history)",
+                src.display()
+            );
+        } else if eval_only {
+            copy_workspace_all(src, &workdir)?;
+            println!(
+                "workspace seeded from {} (eval-only: .git kept for ticket 15)",
+                src.display()
+            );
+        } else {
+            copy_workspace(src, &workdir)?;
+            println!("workspace seeded from {}", src.display());
+        }
     }
     if rehearsal && chain.is_none() && workspace.is_none() {
         // The real launch, no agent: the reference candidate passes the
