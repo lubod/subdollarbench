@@ -101,4 +101,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [100](100.md) | Rules `.54`: a fault is not a score | merged |
 | [101](101.md) | The Board shows every finished career | merged |
 | [102](102.md) | The host and the grid: hooks, holds, restarts, canary | merged |
-| [103](103.md) | Find grader bugs before paid runs | blockers |
+| [103](103.md) | Find grader bugs before paid runs | merged |
