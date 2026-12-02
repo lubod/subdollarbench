@@ -241,8 +241,19 @@ def waived(campaign, stage):
             if not line or line.startswith("#"):
                 continue
             parts = line.split()
-            if len(parts) >= 2 and parts[0] == campaign and parts[1] == str(stage):
-                return True
+            if len(parts) < 2 or parts[0] != campaign or parts[1] != str(stage):
+                continue
+            if len(parts) >= 3:
+                rec = parts[2]
+                path = rec if os.path.isabs(rec) else os.path.join(ROOT, rec)
+                if not os.path.isfile(path):
+                    continue
+                text = open(path).read()
+                passes = len(re.findall(
+                    r"\[regrade\] " + re.escape(campaign) + r" \(pass \d+\)", text))
+                if passes < 2:
+                    continue
+            return True
     except OSError:
         pass
     return False
@@ -268,45 +279,51 @@ def verdict_for(name, st, passed):
         f = {"line": f}
     text = " ".join(str(f.get(k) or "") for k in ("line", "detail", "stderr_tail")).strip()
     detail = f.get("detail") or ""
-    kind = (f.get("kind") or "").lower()
     if UNDECIDED.search(text):
         return "unclear", "ticket 15 undecided", text
     statements = repro_statements(detail)
     if not statements:
-        # No repro by design, or a build/scenario failure: read its message.
-        if "coverage measurement failed" in text and not re.search(
-            r"error\[|error:|failed to compile|could not compile|cannot borrow|"
-            r"cannot find|unresolved",
-            text,
-        ):
-            return "unclear", f"the coverage tooling failed: {text[:160]}", text
-        if SCENARIO_MODEL.search(text) and not re.search(r"harness|provider fault", text, re.I):
-            return "model", f"scenario: {text[:160]}", text
-        if kind in ("own_stage", "regression", "catch-up") and text:
-            if re.search(r"harness|provider fault", text, re.I):
-                return "unclear", text[:160], text
-            return "model", f"{kind}: {text[:160]}", text
-        return "unclear", "no reproduction", text
+        # R103-10: with no SQL reproduction, only the candidate's own
+        # compile error or a coverage number below the gate is model.
+        if re.search(r"error\[E\d+\]|error: could not compile|--locked", text):
+            return "model", f"candidate's compile: {text[:160]}", text
+        if re.search(r"coverage\s+\d+(?:\.\d+)?%\s+is\s+below\s+the\s+\d+%\s+gate", text):
+            return "model", f"candidate's coverage: {text[:160]}", text
+        return "unclear", f"scenario: {text[:160]}" if text else "no reproduction", text
     # R103-7: never execute ATTACH/PRAGMA; the contract check does not.
     unsafe = [s for s in statements if UNSAFE.match(s)]
+    exp, cand = expected_got(detail)
+    if unsafe:
+        violations = contract(statements, passed | {st.get("id")})
+        if violations:
+            v = violations[0]
+            return "harness", f"contract: {v.get('rule')}: {v.get('detail')}", text
+        return "unclear", f"refused unsafe reproduction: {unsafe[0][:60]}", text
+    got_sqlite = sqlite_outcome(statements)
+    # R103-11: a deliberate syntax probe: when the harness expects a
+    # syntax error and SQLite gives one too, the contract check does not
+    # apply; the candidate's different answer is the model's. Other error
+    # classes keep the contract check: an undeclared alias is a harness
+    # bug even though SQLite also answers no_column.
+    if exp == ("err", "syntax") and got_sqlite == exp:
+        if cand is not None and cand != exp:
+            return "model", f"SQLite/Expected {exp}; candidate {cand}", text
+        if cand is not None:
+            return "unclear", f"candidate and SQLite/Expected agree ({exp})", text
+        return "unclear", f"Expected {exp}; the candidate did not answer", text
     violations = contract(statements, passed | {st.get("id")})
     if violations:
         v = violations[0]
         return "harness", f"contract: {v.get('rule')}: {v.get('detail')}", text
-    if unsafe:
-        return "unclear", f"refused unsafe reproduction: {unsafe[0][:60]}", text
-    got_sqlite = sqlite_outcome(statements)
-    exp, cand = expected_got(detail)
     if exp is None:
-        if got_sqlite is not None and re.search(r"\bgot\b", text, re.I):
-            return "model", f"SQLite {got_sqlite}; the candidate differed", text
+        # R103-10: without an Expected/Got block, the word "got" is not
+        # enough to call the model wrong.
         return "unclear", f"SQLite {got_sqlite}, no Expected/Got block", text
     if got_sqlite != exp:
         return "harness", f"SQLite says {got_sqlite}, Expected {exp}", text
     if cand is not None and cand == got_sqlite:
         return "unclear", f"the candidate and SQLite/Expected agree ({exp})", text
     return "model", f"SQLite/Expected {exp}; candidate {cand or 'differed'}", text
-
 
 def audit_campaign(name, path, rollup):
     findings = []
@@ -319,9 +336,6 @@ def audit_campaign(name, path, rollup):
             if st.get("passed"):
                 passed.add(st.get("id"))
     harness_fault = rollup.get("harness_fault")
-    # An operator's cancellation is an interrupted run, not a verdict.
-    if harness_fault and re.search(r"cancelled by user|stopped by the user", str(harness_fault), re.I):
-        return []
     for st in rollup.get("stages") or []:
         if st.get("passed"):
             continue
@@ -443,7 +457,7 @@ def self_test():
     # SQLite matches Expected, the candidate differs: model (Got is read).
     cell("campaign_fixture_model", [stage(
         3, "Update", "Kind: expected OK 0, got ERR no_column",
-        "Minimum reproduction. Start from an empty database and send these statements in order, one per line:\n\n"
+        "Minimal reproduction. Start from an empty database and send these statements in order, one per line:\n\n"
         "   1. CREATE TABLE t (k INTEGER, v TEXT)\n"
         "   2. INSERT INTO t VALUES (1, 'a')\n"
         "   3. UPDATE t SET v = 'b' WHERE k = 2\n"
@@ -456,7 +470,7 @@ def self_test():
         "llvm-cov: command not found")])
     cell("campaign_fixture_coverage_model", [stage(
         15, "Tests", "own stage: [tests] coverage measurement failed (cargo test or llvm-cov): "
-        "error: cannot borrow `r` as mutable")])
+        "error[E0502]: cannot borrow `r` as mutable")])
     # Expected and Got agree: a tie, not a model failure (the Got block is
     # read, not left None).
     cell("campaign_fixture_tie", [stage(
@@ -478,10 +492,33 @@ def self_test():
     # Python's rowcount -1 on DDL is OK 0, not a difference.
     cell("campaign_fixture_rowcount", [stage(
         0, "Genesis", "Protocol: no answer within 10s to statement",
-        "Minimum reproduction. Start from an empty database and send these statements in order, one per line:\n\n"
+        "Minimal reproduction. Start from an empty database and send these statements in order, one per line:\n\n"
         "   1. CREATE TABLE t (k INTEGER, v TEXT)\n"
         + tail % 1 +
         "\nExpected:\n  OK 0\n")])
+    # R103-11: a deliberate syntax probe; SQLite also says syntax.
+    cell("campaign_fixture_syntax", [stage(
+        1, "Expressions", "ErrorClass: expected ERR syntax, got ERR internal",
+        "ErrorClass: expected ERR syntax, got ERR internal\n" + joined +
+        "   1. INSERT INTO s1c0bcc97cb1c6714_name VALUES (1,;\n"
+        + tail % 1 +
+        "\nExpected:\n  ERR syntax\n\nGot:\n  ERR internal statement failed\n")])
+    # R103-10: the ticket-18 scenario message is unclear, not model.
+    cell("campaign_fixture_ticket18", [stage(
+        18, "Hostile input and limits", "own stage: [security] the 5.0s statement "
+        "was cancelled after 0.18s; the guard did not run the workload")])
+    # R103-10: no Expected/Got block; the word "got" is not enough.
+    cell("campaign_fixture_noblock", [stage(
+        2, "Sorting", "State: got 7 rows, expected 5",
+        "State: got 7 rows, expected 5\n" + joined +
+        "   1. CREATE TABLE t (k INTEGER, v TEXT)\n"
+        "   2. INSERT INTO t VALUES (1, 'a')\n"
+        "   3. SELECT k FROM t\n")
+    ])
+    # R103-10: a cancelled run is unclear, not dropped.
+    cell("campaign_fixture_cancelled", [stage(
+        18, "Security", "own stage: [security] connection closed before a response")],
+        harness_fault="stage 19 (Replication and failover): Benchmark run was cancelled by user")
     # A skipped ticket is not a failure.
     cell("campaign_fixture_skipped", [
         stage(0, "Genesis", "own stage: [BUILD] broken"),
@@ -530,11 +567,15 @@ def self_test():
                        ("campaign_fixture_coverage_bug", "unclear"),
                        ("campaign_fixture_coverage_model", "model"),
                        ("campaign_fixture_rowcount", "model"),
-                       ("campaign_fixture_smoke", "model"),
-                       ("campaign_fixture_status", "model"),
+                       ("campaign_fixture_smoke", "unclear"),
+                       ("campaign_fixture_status", "unclear"),
                        ("campaign_fixture_attach", "harness"),
                        ("campaign_fixture_pragma", "harness"),
-                       ("campaign_fixture_norepro", "model")]:
+                       ("campaign_fixture_norepro", "unclear"),
+                       ("campaign_fixture_syntax", "model"),
+                       ("campaign_fixture_cancelled", "unclear"),
+                       ("campaign_fixture_ticket18", "unclear"),
+                       ("campaign_fixture_noblock", "unclear")]:
         got = by.get(name, {}).get("verdict")
         if got != want:
             bad.append(f"{name}: {got} (want {want})")
@@ -543,6 +584,26 @@ def self_test():
         bad.append("campaign_fixture_skipped: a skipped ticket was audited")
     if os.path.exists(evil):
         bad.append("ATTACH was executed")
+    # R103-10: a waiver may name a two-pass regrade record; a bad or
+    # missing record does not waive.
+    oldw = waivers
+    rec = os.path.join(root, "regrade.txt")
+    open(rec, "w").write(
+        "[regrade] campaign_fixture_ticket18 (pass 1): 1 difference(s)\n"
+        "[regrade] campaign_fixture_ticket18 (pass 2): 1 difference(s)\n")
+    wfile = os.path.join(root, "waivers.txt")
+    open(wfile, "w").write("campaign_fixture_ticket18 18 %s\n" % rec)
+    globals()["waivers"] = wfile
+    try:
+        if not waived("campaign_fixture_ticket18", 18):
+            bad.append("a two-pass regrade waiver did not waive")
+        open(wfile, "w").write(
+            "campaign_fixture_ticket18 18 %s\n"
+            % os.path.join(root, "missing-record.txt"))
+        if waived("campaign_fixture_ticket18", 18):
+            bad.append("a missing regrade record waived")
+    finally:
+        globals()["waivers"] = oldw
     import shutil
     shutil.rmtree(root, ignore_errors=True)
     if bad:
