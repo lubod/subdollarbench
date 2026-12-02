@@ -59,7 +59,8 @@ FUNCTIONS = {"length", "upper", "lower", "abs", "coalesce"}
 NUMERIC = {"integer", "real", "int", "numeric"}
 CLAUSE = {"where", "group", "having", "order", "limit", "offset", "join",
           "inner", "left", "right", "full", "cross", "on", "using", "as",
-          "set", "values", "select", "union", "intersect", "except"}
+          "set", "values", "select", "union", "intersect", "except",
+          "glob"}
 TOKEN_RE = re.compile(r"""
     (?P<ws>\s+)
   | (?P<str>'(?:[^']|'')*')
@@ -318,6 +319,13 @@ def type_of(tokens, i, schema, aliases):
         return "text"
     if t[0] == "num":
         return "integer"
+    if t == ("punc", "("):
+        end = matching(tokens, i)
+        inner = tokens[i + 1:end]
+        # A scalar subquery's column type is not a scalar expression here.
+        if inner and kw(inner[0], "select"):
+            return None
+        return expr_type(inner, schema, aliases)
     if t == ("punc", ")"):
         start = i
         depth = 0
@@ -567,7 +575,13 @@ def check_values(tokens, schema):
         j += 1
         while j < len(tokens) and tokens[j] == ("punc", "("):
             end = matching(tokens, j)
-            vals = top_level_commas(tokens[j + 1:end])
+            vals = [v for v in top_level_commas(tokens[j + 1:end]) if v]
+            if len(vals) != len(names):
+                raise Violation(
+                    "columns",
+                    "INSERT has %d value(s) for %d column(s) (ticket 0)"
+                    % (len(vals), len(names)),
+                )
             for col, val in zip(names, vals):
                 if not val:
                     continue
@@ -602,6 +616,143 @@ def check_values(tokens, schema):
                     "type",
                     "UPDATE value for %s is %s, the column is %s" % (col, t, want),
                 )
+
+
+def check_function_args(tokens, schema, aliases):
+    """Stated functions take the stated argument types (ticket 1/7)."""
+    for i, t in enumerate(tokens):
+        if t[0] != "id":
+            continue
+        name = t[1].lower()
+        if name not in ALLOWED_FUNCTIONS:
+            continue
+        if i + 1 >= len(tokens) or tokens[i + 1] != ("punc", "("):
+            continue
+        end = matching(tokens, i + 1)
+        args = [a for a in top_level_commas(tokens[i + 2:end]) if a]
+        types = [type_of(a, len(a) - 1, schema, aliases) for a in args]
+        if name in ("upper", "lower", "length"):
+            for ty in types:
+                if ty and ty != "text":
+                    raise Violation(
+                        "type",
+                        "%s() of a %s expression (ticket 1 states %s of TEXT)"
+                        % (name, ty, name),
+                    )
+        elif name in ("abs", "sum"):
+            for ty in types:
+                if ty and ty not in NUMERIC:
+                    raise Violation(
+                        "type",
+                        "%s() of a %s expression (ticket 1 states %s of INTEGER)"
+                        % (name, ty, name),
+                    )
+        elif name == "coalesce":
+            seen = {ty for ty in types if ty}
+            if len({ty in NUMERIC for ty in seen}) > 1:
+                raise Violation(
+                    "type",
+                    "coalesce() mixes %s (ticket 1: never mix types)"
+                    % ", ".join(sorted(seen)),
+                )
+
+
+def check_not_predicate(tokens, schema, aliases):
+    """NOT takes a predicate, not a bare TEXT value (ticket 1)."""
+    for i, t in enumerate(tokens):
+        if not kw(t, "not") or i + 1 >= len(tokens):
+            continue
+        j = i + 1
+        if tokens[j] == ("punc", "("):
+            end = matching(tokens, j)
+            inner = tokens[j + 1:end]
+            operand = expr_type(inner, schema, aliases)
+        else:
+            inner = [tokens[j]]
+            operand = type_of(tokens, j, schema, aliases)
+        if any(
+            x[0] == "op" and x[1] in ("=", "<>", "!=", "<", "<=", ">", ">=")
+            for x in inner
+        ) or any(
+            kw(x, "and", "or", "is", "in", "exists", "not", "like", "between")
+            for x in inner
+        ):
+            continue
+        if operand == "text":
+            raise Violation(
+                "type",
+                "NOT of a TEXT expression (ticket 1 states NOT of a predicate)",
+            )
+
+
+def check_limit(tokens):
+    """LIMIT/OFFSET take an integer (ticket 2)."""
+    for i, t in enumerate(tokens):
+        if not kw(t, "limit", "offset"):
+            continue
+        if i + 1 >= len(tokens) or tokens[i + 1][0] != "num":
+            raise Violation(
+                "type",
+                "%s takes an integer (ticket 2)" % t[1].upper(),
+            )
+
+
+def top_level_tokens(tokens):
+    """The depth-0 tokens; a parenthesised group is one placeholder pair."""
+    out = []
+    depth = 0
+    for t in tokens:
+        if t == ("punc", "("):
+            depth += 1
+            if depth == 1:
+                out.append(t)
+            continue
+        if t == ("punc", ")"):
+            depth -= 1
+            if depth == 0:
+                out.append(t)
+            continue
+        if depth == 0:
+            out.append(t)
+    return out
+
+
+def scope_tables(tokens):
+    """The tables named by the statement's own FROM/JOIN/UPDATE/INTO."""
+    tables = set()
+    refs, _comma = table_refs(top_level_tokens(tokens))
+    for table, _alias in refs:
+        if table:
+            tables.add(table)
+    return tables
+
+
+def check_ambiguous(tokens, schema):
+    """A bare column must belong to one table of the statement's scope."""
+    scope = scope_tables(tokens)
+    depth = 0
+    for i, t in enumerate(tokens):
+        if t == ("punc", "("):
+            depth += 1
+            continue
+        if t == ("punc", ")"):
+            depth -= 1
+            continue
+        if depth != 0 or t[0] != "id":
+            continue
+        low = t[1].lower()
+        if low in ALLOWED_KEYWORDS or low in ALLOWED_FUNCTIONS:
+            continue
+        if i > 0 and tokens[i - 1] == ("punc", "."):
+            continue
+        if i + 1 < len(tokens) and tokens[i + 1] == ("punc", "."):
+            continue
+        owners = [table for table in scope if low in schema.get(table, {})]
+        if len(owners) > 1:
+            raise Violation(
+                "column",
+                "ambiguous column %r (ticket 8: name its table)" % low,
+            )
 
 
 def check_arithmetic(tokens, schema, aliases):
@@ -701,7 +852,11 @@ def check_statement(sql, passed, schema):
     # DML forms resolve them.
     if form in ("select", "insert", "update", "delete", "explain"):
         resolve_names(tokens, schema, aliases, output_aliases)
+        check_ambiguous(tokens, schema)
     check_types(tokens, schema, aliases)
+    check_function_args(tokens, schema, aliases)
+    check_not_predicate(tokens, schema, aliases)
+    check_limit(tokens)
     check_in_types(tokens, schema, aliases)
     check_arithmetic(tokens, schema, aliases)
     check_values(tokens, schema)

@@ -1879,6 +1879,55 @@ fn r103_e1_contract_check_clean() {
     }
 }
 
+/// R103-12: argument types, arity, predicates, LIMIT and ambiguity are
+/// checked, each reviewer case named.
+#[test]
+fn r103_e1_contract_check_rejects_types_and_names() {
+    let schema = vec![
+        (
+            "CREATE TABLE t (id INTEGER, s TEXT)".to_string(),
+            "create".to_string(),
+        ),
+        (
+            "CREATE TABLE u (id INTEGER, s TEXT)".to_string(),
+            "create".to_string(),
+        ),
+    ];
+    let cases: Vec<(&str, &str, &str)> = vec![
+        ("SELECT SUM(s) AS x FROM t", "type", "SUM"),
+        ("SELECT upper(id) AS x FROM t", "type", "upper"),
+        ("SELECT COALESCE(id, 'x') AS x FROM t", "type", "COALESCE"),
+        ("INSERT INTO t VALUES (1)", "columns", "value"),
+        ("SELECT id FROM t WHERE (s) = (1)", "type", "comparison"),
+        ("SELECT id FROM t WHERE NOT s", "type", "NOT"),
+        ("SELECT id FROM t LIMIT 'x'", "type", "LIMIT"),
+        ("SELECT id FROM t GLOB 'x'", "column", "GLOB"),
+        (
+            "SELECT id FROM t a INNER JOIN u b ON a.id = b.id",
+            "column",
+            "ambiguous",
+        ),
+    ];
+    for (sql, rule, named) in cases {
+        let mut stmts = schema.clone();
+        stmts.push((sql.to_string(), "scenario".to_string()));
+        let violations = run_checker(&(0..=20).collect::<Vec<_>>(), &stmts);
+        let hit = violations.iter().any(|v| {
+            v["rule"].as_str() == Some(rule)
+                && v["detail"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(&named.to_ascii_lowercase())
+        });
+        assert!(
+            hit,
+            "the checker did not name {named} in {rule} for {sql:?}: {:?}",
+            violations
+        );
+    }
+}
+
 /// R103 E1: the code before rounds 99 A1, A2 and A3 fails the checker,
 /// each violation named.
 #[test]
