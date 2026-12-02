@@ -1052,3 +1052,9 @@ so no capped run key was minted), and that the old omp harness's shared
 holds it; only `~/.omp` sessions were searched for reads), but egress
 can't be checked. The key is not rotated. Open: capped run keys per cell
 (`src/cost/keys.rs`) as the forward fix.
+**Update 2026-12-02** (operator: "limited keys per run"; merged `dde0c7b`): every
+non-rehearsal cell gets a capped key per ticket (max(2x budget, $2), 24 h,
+revoked at the end); without one the ticket is an infra fault, never the
+account key. Gate `sdb-gates/aab4170b6f1a.ready.txt` PASS; read-only review,
+no blocker. Not yet seen in a real cell: check the first pilot ticket's
+`[KEY] minted` line and that the key is revoked.
