@@ -1041,3 +1041,14 @@ The benchmark answers "what does a dollar buy" (round 23):
   accepts a fast correct join; an undecided ticket 15 reverts to the
   previous accepted tree, and is a fault if that can't build. **Every
   `.53` model is rerun under `.54`, and `.53` is not published.**
+
+## 44. The account key stays (2026-12-02)
+
+Operator, 2026-12-02: "I keep it as it is". Round 102's review (R102-18)
+found that every paid cell since at least 2026-11-26 ran with the account
+key in the agent's container (no `OPENROUTER_MGMT_KEY` reached the cell,
+so no capped run key was minted), and that the old omp harness's shared
+`~/.omp` holds the key in 352 files. No leak was found (no workspace file
+holds it; only `~/.omp` sessions were searched for reads), but egress
+can't be checked. The key is not rotated. Open: capped run keys per cell
+(`src/cost/keys.rs`) as the forward fix.
