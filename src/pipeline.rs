@@ -5263,10 +5263,10 @@ impl BenchmarkPipeline {
             // into the real portal/ after every saved run — in tests it
             // wiped the served board from an isolated runs dir.
         }
-        // Revoke the capped run key on the happy path. Early returns above
-        // (cancel/infra-error) revoke via the same call — see the helper:
-        // best-effort, logged, never fails the batch. Panic-unwind skips
-        // revoke (documented residual: 24h expiry bounds it).
+        // Revoke the capped run key on the happy path, awaited and logged.
+        // Early returns and panics revoke through the guard's spawned task,
+        // which a process exit can drop: the key's $2 cap and 24-hour expiry
+        // bound that case. Best-effort; never fails the batch.
         if let Some(hash) = revoke_guard.hash.take() {
             match crate::cost::keys::revoke_run_key(&hash).await {
                 Ok(()) => logger.log(&format!(

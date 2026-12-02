@@ -371,13 +371,17 @@ if [[ "$REHEARSAL" != "1" && -f "$ROOT/.env" ]]; then
     # Run keys (DECISIONS #44): the agent gets a capped key minted per
     # ticket, never the account key; the management key mints it. Without
     # it, or if a mint fails, the ticket is an infra fault, not a score.
-    MGMT_KEY="$(grep -m1 '^OPENROUTER_MGMT_KEY=' "$ROOT/.env" | cut -d= -f2- | tr -d '\"' | tr -d "'")"
+    MGMT_KEY="$(grep -m1 '^OPENROUTER_MGMT_KEY=' "$ROOT/.env" | cut -d= -f2- | tr -d '\"' | tr -d "'" || true)"
     if [[ -n "${MGMT_KEY:-}" ]]; then
         export OPENROUTER_MGMT_KEY="$MGMT_KEY"
     fi
 fi
 if [[ "$REHEARSAL" != "1" ]]; then
     export SDB_REQUIRE_RUN_KEY=1
+    if [[ -z "${OPENROUTER_MGMT_KEY:-}" ]]; then
+        echo "[cell] FATAL: no OPENROUTER_MGMT_KEY in .env or the environment; a paid cell needs capped run keys (DECISIONS #44)" >&2
+        exit 1
+    fi
 fi
 
 cell_gate "$ROOT" "$BUDGET" "$SMOKE" "$REHEARSAL" || exit 1
