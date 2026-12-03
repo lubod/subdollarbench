@@ -282,6 +282,16 @@
       "cache_write_per_million": 0.15,
       "added": "2026-11-26",
       "source": "OpenRouter /api/v1/models/nvidia/nemotron-3.5-super-vl/endpoints"
+    },
+    {
+      "id": "nvidia/nemotron-3.5-super-vl:free",
+      "provider": "nvidia",
+      "prompt_per_million": 0.0,
+      "completion_per_million": 0.0,
+      "cache_read_per_million": 0.0,
+      "cache_write_per_million": 0.0,
+      "added": "2026-12-03",
+      "source": "OpenRouter /api/v1/models/nvidia/nemotron-3.5-super-vl:free/endpoints"
     }
   ]
 }
