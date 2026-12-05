@@ -1790,6 +1790,16 @@ case "$1" in
   run)
     : > "$started"
     case "$scenario" in
+      late_session)
+        # The file appears empty first; the writer lands the assistant line
+        # after the docker process has exited (R104 F5).
+        if [ -n "$sessions" ]; then
+          mkdir -p "$sessions"
+          : > "$sessions/session.jsonl"
+          ( sleep 0.5; seed_success_session ) &
+        fi
+        exit 0
+        ;;
       success|network|openrouter|relative)
         seed_success_session
         printf '%s\n' '[BENCH-EVENT] {"v":1,"kind":"message","role":"assistant","text":"hello from extension","thinking":"plan"}'
@@ -1965,6 +1975,20 @@ fn omp_driver() {
             "session fallback must extract the fenced write"
         );
         assert!(!session_dir.exists(), "scenario cleans its own session dir");
+        passed += 1;
+    }
+
+    // 1b. The session file exists empty when the process exits; the writer
+    //     lands the assistant line after it (R104 F5: the read waits).
+    {
+        let (res, _logs, _, _) =
+            run_omp_scenario("late_session", &root, covtest_limits(10, 1.0, 10), None);
+        let st = res.expect("a late session writer must still be read");
+        assert_eq!(
+            st.steps_taken, 1,
+            "the session read must wait for the writer"
+        );
+        assert_eq!(st.prompt_tokens, 11);
         passed += 1;
     }
 

@@ -963,6 +963,12 @@ impl OmpRunner {
         // the primary console feed; the tailer below renders assistant/tool
         // session lines as token stats only once the feed proves live.
         let extension_feed = Arc::new(AtomicBool::new(false));
+        // R104 F5: if the process exits before the session writer lands
+        // its last line, the final read waits for it below. Keep the
+        // directory and snapshot after the tailer takes its own copies.
+        let wait_session_dir = session_dir.clone();
+        let wait_existing = existing_files.clone();
+        let wait_start = start_time;
         // Spawn thread to tail the active session .jsonl file in real-time
         let stall = Arc::new(Mutex::new(None::<ToolStall>));
         let tail_ctx = TailSessionContext {
@@ -1188,11 +1194,36 @@ impl OmpRunner {
             }));
         }
         let _ = std::fs::remove_file(canonical_workdir.join("AGENTS.md"));
-        let final_path = active_file.lock().unwrap().clone();
+        let wait_for_writer =
+            status.as_ref().map(|s| s.success()).unwrap_or(false) && !stopped_by_limit;
+        let mut final_path = active_file.lock().unwrap().clone();
         let mut stats = match final_path.as_deref() {
             Some(p) => Self::extract_latest_session_stats(Some(p)).unwrap_or_default(),
             None => OmpSessionStats::default(),
         };
+        // R104 F5: the writer may land the session file (or its assistant
+        // line) just after the process exits. Wait briefly instead of
+        // grading the run as 0 steps.
+        if wait_for_writer && stats.steps_taken == 0 {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(25));
+                if final_path.is_none() {
+                    final_path = Self::find_new_session_file(
+                        std::slice::from_ref(&wait_session_dir),
+                        &wait_existing,
+                        wait_start,
+                    );
+                }
+                if let Some(p) = final_path.as_deref() {
+                    let again = Self::extract_latest_session_stats(Some(p)).unwrap_or_default();
+                    if again.steps_taken > 0 || again.total_tokens > 0 {
+                        stats = again;
+                        break;
+                    }
+                }
+            }
+        }
         stats.cost_usd = accumulated_cost.lock().map(|l| *l).unwrap_or(0.0);
         stats.max_call_usd = max_call_usd.lock().map(|l| *l).unwrap_or(0.0);
         stats.stall = stall.lock().ok().and_then(|s| s.clone());
