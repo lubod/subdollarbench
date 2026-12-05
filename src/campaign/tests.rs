@@ -468,6 +468,7 @@ fn backfill_reads_rounds_from_the_console_and_classifies_the_failure() {
         tier: 1,
         points: 1.0,
         run_id: "r3".into(),
+        seed_run_id: None,
         git_commit: None,
         git_stat: None,
         rounds: vec![],
@@ -495,6 +496,7 @@ fn backfill_reads_rounds_from_the_console_and_classifies_the_failure() {
         tier: 3,
         points: 0.0,
         run_id: "r8".into(),
+        seed_run_id: None,
         git_commit: None,
         git_stat: None,
         rounds: vec![],
@@ -925,6 +927,7 @@ fn ladder_derives_every_ticket() {
             0.0
         },
         run_id: format!("r{id}"),
+        seed_run_id: None,
         git_commit: None,
         git_stat: None,
         rounds: vec![],
@@ -1010,6 +1013,7 @@ fn stage_result(id: u32, passed: bool) -> StageResult {
 fn outcome(passed: bool, result_ids: &[(u32, bool)]) -> StageOutcome {
     StageOutcome {
         run_id: "r".into(),
+        seed_run_id: None,
         passed,
         pass_rate: if passed { 100.0 } else { 0.0 },
         passed_stages: result_ids.iter().filter(|(_, p)| *p).count() as u32,
@@ -3486,6 +3490,7 @@ fn failed_record(id: u32, title: &str, line: &str, detail: &str) -> StageRecord 
         tier: 3,
         points: 0.0,
         run_id: "r".into(),
+        seed_run_id: None,
         git_commit: None,
         git_stat: None,
         rounds: Vec::new(),

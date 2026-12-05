@@ -1223,6 +1223,7 @@ fn r88_pipeline_config(
         workdir: base.join("workspace"),
         eval_only: false,
         run_id: Some(run_id.to_string()),
+        seed_run_id: None,
         save_results: false,
         review_model: None,
         // Tests use workers 8 and above (0-7 are the live cells' slots).
@@ -1251,6 +1252,7 @@ fn r88_stage_outcome(out: crate::pipeline::PipelineOutput) -> crate::campaign::S
     let br = &out.benchmark_result;
     crate::campaign::StageOutcome {
         run_id: out.manifest.run_id.clone(),
+        seed_run_id: None,
         passed: br.pass_rate >= 100.0 && !out.disqualified,
         pass_rate: br.pass_rate,
         passed_stages: br.passed_stages,

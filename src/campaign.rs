@@ -1170,6 +1170,9 @@ pub struct StageAttempt<'a> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StageOutcome {
     pub run_id: String,
+    /// R104 F4: the recorded run id whose seed this attempt replayed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_run_id: Option<String>,
     pub passed: bool,
     pub pass_rate: f64,
     pub passed_stages: u32,
@@ -1257,6 +1260,9 @@ pub struct StageRecord {
     #[serde(default)]
     pub points: f64,
     pub run_id: String,
+    /// R104 F4: the recorded run id whose seed this attempt replayed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_run_id: Option<String>,
     pub git_commit: Option<String>,
     /// R48 F2: seconds this ticket waited for the host grading lock.
     #[serde(default)]
@@ -3923,6 +3929,7 @@ fn skipped_record(stage: &StageSpec) -> StageRecord {
         tier: stage.tier,
         points: 0.0,
         run_id: format!("{}_skipped", stage.id),
+        seed_run_id: None,
         git_commit: None,
         git_stat: None,
         rounds: Vec::new(),
@@ -3994,6 +4001,7 @@ fn push_attempt_record(
         tier: stage.tier,
         points,
         run_id: out.run_id.clone(),
+        seed_run_id: out.seed_run_id.clone(),
         git_commit: out.git_commit.clone(),
         git_stat: out.git_stat.clone(),
         rounds: out.rounds.clone(),

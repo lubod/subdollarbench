@@ -114,6 +114,7 @@ async fn upd_driver() {
         workdir: pipe_dir,
         eval_only: true,
         run_id: Some("r36_image_test".to_string()),
+        seed_run_id: None,
         save_results: false,
         review_model: None,
         worker: 0,
