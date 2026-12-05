@@ -2944,6 +2944,10 @@ pub struct CampaignRunOptions {
     /// R104 F4: the recorded campaign id to reuse as the stage run id
     /// base, so the verifier seed and the statements replay exactly.
     pub seed_id: Option<String>,
+    /// R104 F1/R104-1: the previous phase cell's state for a replayed
+    /// catch-up's passed set; the phase's own tickets keep the saved
+    /// end-of-phase chain state.
+    pub catch_up_state: Option<LadderState>,
 }
 
 /// R86 F2: the phase's remaining wall in whole minutes (None when the
@@ -3432,6 +3436,14 @@ where
             let catch_up_budget = pool_budget(headroom, target_weight, catch_up_weight);
             let remaining_wall =
                 remaining_wall_min(wall_start.elapsed(), opts.wall_min, rollup.grading_wait_s);
+            // R104-1: a replayed catch-up takes its passed set from the
+            // previous phase's state; the phase's own tickets keep the
+            // saved end-of-phase chain.
+            let catch_up_src = if replay_mode {
+                opts.catch_up_state.as_ref()
+            } else {
+                None
+            };
             let attempt = StageAttempt {
                 stage,
                 variant,
@@ -3444,14 +3456,20 @@ where
                     remaining_wall,
                 ),
                 lite_profile: lite_profile.clone(),
-                passed_lite: liters.iter().map(|(k, v)| (*k, v.clone())).collect(),
-                passed: passed_all.iter().copied().collect(),
-                outcomes: outcomes_vec(&outcomes),
+                passed_lite: catch_up_src
+                    .map(|s| s.liters.iter().map(|(k, v)| (*k, v.clone())).collect())
+                    .unwrap_or_else(|| liters.iter().map(|(k, v)| (*k, v.clone())).collect()),
+                passed: catch_up_src
+                    .map(|s| s.passed.iter().copied().collect())
+                    .unwrap_or_else(|| passed_all.iter().copied().collect()),
+                outcomes: catch_up_src
+                    .map(|s| s.outcomes.iter().map(|(k, v)| (*k, v.clone())).collect())
+                    .unwrap_or_else(|| outcomes_vec(&outcomes)),
                 weight: CATCH_UP_WEIGHT,
                 cap_headroom_usd: (opts.budget_usd > 0.0).then_some(headroom),
                 hints: chain_hints.clone(),
                 catch_up: true,
-                rollback_first: dirty,
+                rollback_first: catch_up_src.map(|s| s.dirty).unwrap_or(dirty),
             };
             // Q9: the shown phase ceiling includes the catch-up's possible
             // 0.4 x tier, so a full phase plus a catch-up cannot read >max.
@@ -3462,9 +3480,11 @@ where
             rollup.grading_wait_s += out.grading_wait_s;
             largest_call_usd = largest_call_usd.max(out.max_call_usd);
             let (regressed, severity) = detect_regressions(&best, &out.stage_results);
-            for r in &out.stage_results {
-                let e = best.entry(r.stage).or_insert(false);
-                *e = *e || r.passed;
+            if !replay_mode {
+                for r in &out.stage_results {
+                    let e = best.entry(r.stage).or_insert(false);
+                    *e = *e || r.passed;
+                }
             }
             total_cost += out.api_cost_usd;
             push_attempt_record(
@@ -3476,17 +3496,21 @@ where
                 severity,
                 "catch-up",
             );
-            if out.passed {
-                outcomes.insert(target, LadderOutcome::Lite);
-                passed_all.insert(target);
-                if variant == StageVariant::Lite {
-                    liters.insert(target, lite_profile);
+            // A replay's verdict is evidence, not a change to the saved
+            // phase state the phase's own tickets are graded from.
+            if !replay_mode {
+                if out.passed {
+                    outcomes.insert(target, LadderOutcome::Lite);
+                    passed_all.insert(target);
+                    if variant == StageVariant::Lite {
+                        liters.insert(target, lite_profile);
+                    }
+                    reached = Some(reached.map(|r| r.max(target)).unwrap_or(target));
+                    dirty = false;
+                } else {
+                    outcomes.insert(target, LadderOutcome::Failed);
+                    dirty = true;
                 }
-                reached = Some(reached.map(|r| r.max(target)).unwrap_or(target));
-                dirty = false;
-            } else {
-                outcomes.insert(target, LadderOutcome::Failed);
-                dirty = true;
             }
             rollup.reached = reached;
             rollup.total_cost_usd = total_cost;

@@ -81,11 +81,40 @@ def last_by_id(stages):
     return out
 
 
-def compare_stages(saved, regraded):
+def git_tree(workspace, commit):
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", workspace, "rev-parse", commit + "^{tree}"],
+            text=True, stderr=subprocess.DEVNULL)
+        return out.strip()
+    except Exception:
+        return None
+
+
+def not_comparable_catch_ups(workspace, stages):
+    """R104-2: a catch-up's code is not the end-of-phase code; compare
+    the commit tree with the workspace HEAD tree. A different (or
+    unknown) tree is not comparable."""
+    head = git_tree(workspace, "HEAD")
+    out = {}
+    for st in stages or []:
+        if (st.get("status") or "") != "catch-up":
+            continue
+        commit = st.get("git_commit")
+        tree = git_tree(workspace, commit) if commit else None
+        if tree is None or head is None or tree != head:
+            out[st.get("id")] = commit or "(unknown)"
+    return out
+
+
+def compare_stages(saved, regraded, skip=()):
     a = last_by_id(saved)
     b = last_by_id(regraded)
     diffs = []
+    skip = set(skip)
     for sid in sorted(a, key=lambda x: (x is None, x)):
+        if sid in skip:
+            continue
         old = a[sid]
         new = b.get(sid)
         if new is None:
@@ -158,7 +187,7 @@ def seed_diffs(saved, regraded):
     return out
 
 
-def regrade_cell(cell_dir, pass_no, state_dir=None):
+def regrade_cell(cell_dir, pass_no, state_dir=None, same_seed=False):
     """Run one saved phase cell through the eval-only pipeline."""
     rollup = load(os.path.join(cell_dir, "campaign.json"))
     if not rollup:
@@ -182,6 +211,13 @@ def regrade_cell(cell_dir, pass_no, state_dir=None):
     # 1 starts from an empty state.
     env["SDB_REGRADE_STATE_DIR"] = state_dir or os.path.join(
         cell_dir, "__no_prior_state__")
+    # R104-1: a same-seed replay starts from the phase-start store (a
+    # same-seed retest against the end store collides with its tables);
+    # a retest keeps the saved cell's end store, as the original regrade
+    # did and as master's record passes ticket 20.
+    env["SDB_REGRADE_STORE_DIR"] = (
+        (state_dir or os.path.join(cell_dir, "__no_prior_state__"))
+        if same_seed else cell_dir)
     ids = catch_up_ids(rollup)
     if ids:
         env["SDB_REGRADE_CATCH_UPS"] = ",".join(str(i) for i in ids)
@@ -231,10 +267,12 @@ def regrade_cell(cell_dir, pass_no, state_dir=None):
     return regraded
 
 
-def report(cell_dir, diffs, pass_no, seed_id=None):
+def report(cell_dir, diffs, pass_no, seed_id=None, not_comparable=None):
     name = os.path.basename(cell_dir)
     mode = f", same-seed {seed_id}" if seed_id else ", retest"
     print(f"[regrade] {name} (pass {pass_no}{mode}): {len(diffs)} difference(s)")
+    for sid, commit in sorted((not_comparable or {}).items()):
+        print(f"  ticket {sid}: not comparable (other code at {commit})")
     for d in diffs:
         print(f"  ticket {d['ticket']} ({d['title']}): recorded "
               f"{'pass' if d['recorded'] else 'fail'}, regraded "
@@ -265,20 +303,23 @@ def regrade_one(cell_dir):
         seed_id = (saved_rollup.get("campaign_id") or os.path.basename(cell)) \
             if same_seed else None
         state_dir = cells[idx - 1] if idx > 0 else None
-        regraded = regrade_cell(cell, 1, state_dir)
-        diffs = compare_stages(saved_rollup.get("stages"), regraded.get("stages"))
+        not_comparable = not_comparable_catch_ups(
+            os.path.join(cell, "workspace"), saved_rollup.get("stages"))
+        regraded = regrade_cell(cell, 1, state_dir, same_seed)
+        diffs = compare_stages(saved_rollup.get("stages"),
+                               regraded.get("stages"), not_comparable)
         if same_seed:
             diffs += seed_diffs(saved_rollup.get("stages"), regraded.get("stages"))
-        report(cell, diffs, 1, seed_id)
+        report(cell, diffs, 1, seed_id, not_comparable)
         diffs_all.extend(diffs)
         if twice:
-            regraded2 = regrade_cell(cell, 2, state_dir)
+            regraded2 = regrade_cell(cell, 2, state_dir, same_seed)
             diffs2 = compare_stages(saved_rollup.get("stages"),
-                                    regraded2.get("stages"))
+                                    regraded2.get("stages"), not_comparable)
             if same_seed:
                 diffs2 += seed_diffs(saved_rollup.get("stages"),
                                      regraded2.get("stages"))
-            report(cell, diffs2, 2, seed_id)
+            report(cell, diffs2, 2, seed_id, not_comparable)
             diffs_all.extend(diffs2)
             if compare_stages(regraded.get("stages"), regraded2.get("stages")):
                 print(f"[regrade] {cell}: the two passes disagree", file=sys.stderr)
@@ -353,6 +394,40 @@ def self_test():
     diffs = compare_stages(catch_saved["stages"], no_catch["stages"])
     if not diffs or diffs[0]["ticket"] != 1:
         print("[self-test] a missing catch-up was not named", file=sys.stderr)
+        return 1
+    # R104-2: a catch-up on older code is not comparable, not a change.
+    repo = os.path.join(root, "coderepo")
+    os.makedirs(repo)
+    subprocess.run(["git", "-C", repo, "init", "-q"], check=True)
+    open(os.path.join(repo, "f"), "w").write("one\n")
+    subprocess.run(["git", "-C", repo, "add", "f"], check=True)
+    subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t",
+                    "commit", "-qm", "one"], check=True)
+    old_commit = subprocess.check_output(
+        ["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+    open(os.path.join(repo, "f"), "w").write("two\n")
+    subprocess.run(["git", "-C", repo, "add", "f"], check=True)
+    subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t",
+                    "commit", "-qm", "two"], check=True)
+    old_catch = {"stages": [{"id": 3, "title": "Update", "passed": False,
+                             "status": "catch-up", "git_commit": old_commit}]}
+    nc = not_comparable_catch_ups(repo, old_catch["stages"])
+    if 3 not in nc:
+        print(f"[self-test] the older catch-up code was comparable: {nc}", file=sys.stderr)
+        return 1
+    regraded_pass = {"stages": [{"id": 3, "title": "Update", "passed": True}]}
+    if not compare_stages(old_catch["stages"], regraded_pass["stages"]):
+        print("[self-test] a changed catch-up verdict was not named", file=sys.stderr)
+        return 1
+    if compare_stages(old_catch["stages"], regraded_pass["stages"], nc):
+        print("[self-test] an older-code catch-up was a difference", file=sys.stderr)
+        return 1
+    head = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"],
+                                   text=True).strip()
+    same_catch = {"stages": [{"id": 3, "passed": False, "status": "catch-up",
+                              "git_commit": head}]}
+    if not_comparable_catch_ups(repo, same_catch["stages"]):
+        print("[self-test] the end-code catch-up was not comparable", file=sys.stderr)
         return 1
     # R104 F4: same-seed requires the recorded run id; a retest differs.
     same_run = {"stages": [

@@ -803,35 +803,39 @@ pub async fn run(
                     );
                 }
             }
-            // R104 F1: a replay starts from the previous phase cell's
-            // end state, not this cell's end-of-phase state.
-            let state_src = if eval_only {
-                std::env::var("SDB_REGRADE_STATE_DIR")
-                    .ok()
-                    .filter(|s| !s.is_empty())
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_else(|| src.to_path_buf())
-            } else {
-                src.to_path_buf()
-            };
+            // R104-1: the phase's own tickets keep the saved cell's
+            // end-of-phase chain state; the catch-up passed set comes from
+            // SDB_REGRADE_STATE_DIR (the previous cell) via the options.
+            let state_src = src.to_path_buf();
             // R103 E2: a saved campaign cell is a regrade: its workspace
             // (with `.git`, for ticket 15), store, sentinels, baseline and
             // ladder state are the phase's own, not a predecessor's copy.
             copy_workspace_all(&src.join("workspace"), &workdir)?;
-            // R104 F1/F4 review: the replay's data store is the phase's
-            // start store (the previous career cell), not this cell's
-            // end-of-phase store. A same-seed replay would otherwise
-            // collide with the tables the recorded run left behind.
+            // R104 F1/F4 review: a same-seed replay starts from the
+            // phase-start store (the previous career cell), not this
+            // cell's end-of-phase store, whose tables would collide. A
+            // retest keeps the saved end store: master's regrade passes
+            // ticket 20 on it, and ticket 20 fails on the phase-start
+            // store alone.
+            let store_src = if eval_only {
+                std::env::var("SDB_REGRADE_STORE_DIR")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| state_src.clone())
+            } else {
+                src.to_path_buf()
+            };
             for name in ["sql-data", "sql-data.snap", "sql-sentinels.snap"] {
-                let s = state_src.join(name);
+                let s = store_src.join(name);
                 if s.is_dir() {
                     copy_store(&s, &cdir.join(name))?;
                 }
             }
-            if state_src.join("baseline.json").is_file() {
-                let _ = std::fs::copy(state_src.join("baseline.json"), cdir.join("baseline.json"));
+            if store_src.join("baseline.json").is_file() {
+                let _ = std::fs::copy(store_src.join("baseline.json"), cdir.join("baseline.json"));
             }
-            for f in subdollarbench::verifier::sql::store::sentinel_files(&state_src) {
+            for f in subdollarbench::verifier::sql::store::sentinel_files(&store_src) {
                 if let Some(name) = f.file_name() {
                     let _ = std::fs::copy(&f, cdir.join(name));
                 }
@@ -945,6 +949,17 @@ pub async fn run(
             std::env::var("SDB_REGRADE_SEED_ID")
                 .ok()
                 .filter(|s| !s.is_empty())
+        } else {
+            None
+        },
+        catch_up_state: if eval_only {
+            std::env::var("SDB_REGRADE_STATE_DIR")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .and_then(|d| {
+                    std::fs::read_to_string(std::path::Path::new(&d).join("ladder_state.json")).ok()
+                })
+                .and_then(|t| serde_json::from_str::<campaign::LadderState>(&t).ok())
         } else {
             None
         },

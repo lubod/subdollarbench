@@ -15,6 +15,7 @@ async fn f2_a_provider_billing_fault_stays_fault_and_stops() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let c = calls.clone();
@@ -76,6 +77,7 @@ async fn r65_f2_billing_trip_is_harness_fault() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let rollup = run_campaign(
         &lc,
@@ -168,6 +170,7 @@ async fn r67_f2_rollup_billed() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let rollup = run_campaign(
         &lc,
@@ -1187,6 +1190,7 @@ async fn r23_d1_stage_record_carries_the_dollar_stop() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let rollup = run_campaign(
         &lc,
@@ -1290,6 +1294,7 @@ async fn r37_f6_rollup_uses_first_ticket_image_and_refuses_mixed() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let first = run_campaign(
         &lc,
@@ -1356,6 +1361,7 @@ async fn r43_f3_chained_mixed_image() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let state = LadderState::default();
     let rollup = run_campaign_phase_on_image(
@@ -1415,6 +1421,7 @@ async fn r23_d2_a_cheap_ticket_raises_the_next_budget() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let cheap = r23_d2_seen_budgets(&lc, &opts, 0.001).await;
     let expensive = r23_d2_seen_budgets(&lc, &opts, 0.20).await;
@@ -1441,6 +1448,7 @@ async fn r23_d2_a_lite_draws_from_the_same_pool() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let seen = std::cell::RefCell::new(Vec::new());
     let rollup = run_campaign(
@@ -1492,6 +1500,7 @@ async fn r23_d2_the_pool_keeps_the_phase_under_the_cap() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let rollup = run_campaign(
         &lc,
@@ -1534,6 +1543,7 @@ async fn r23_d3_the_cap_uses_api_spend_not_effective() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let rollup = run_campaign(
         &lc,
@@ -1572,6 +1582,7 @@ async fn r23_8_stage_api_cost_sums_to_total() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let rollup = run_campaign(
         &lc,
@@ -1672,6 +1683,7 @@ async fn r23_1_last_ticket_keeps_its_lite() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let seen = std::cell::RefCell::new(Vec::<(u32, StageVariant, f64)>::new());
     let rollup = run_campaign(
@@ -2127,6 +2139,7 @@ async fn test_ladder_cap_counts_api_dollars_not_the_effective_ratio() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let seen = std::cell::RefCell::new(Vec::<(u32, f64)>::new());
     let rollup = run_campaign(
@@ -2169,6 +2182,7 @@ async fn test_a_full_attempts_largest_call_skips_its_lite() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let seen = std::cell::RefCell::new(Vec::<(u32, StageVariant)>::new());
     let rollup = run_campaign(
@@ -2227,6 +2241,7 @@ async fn test_ladder_floor_stop_sets_cap_reached_not_over_budget() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let rollup = run_campaign(
         &lc,
@@ -2519,6 +2534,7 @@ async fn test_orchestrator_pass_stop_and_rollup() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let mut calls = 0;
     let snaps = std::cell::RefCell::new(Vec::new());
@@ -3413,6 +3429,7 @@ async fn a_phase_filters_its_stages_and_skips_needs_from_the_chain() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let state = phase1_state();
     let seen = std::cell::RefCell::new(Vec::<u32>::new());
@@ -3595,6 +3612,7 @@ async fn a_catch_up_scores_four_tenths_and_unblocks_the_phase() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let seen = std::cell::RefCell::new(Vec::<(u32, Option<StageVariant>, Option<String>)>::new());
     let rollup = run_campaign_phase(
@@ -3657,6 +3675,7 @@ async fn r104_f1_replay_catch_ups_runs_a_passed_catch_up() {
         wall_min: None,
         replay_catch_ups: vec![4],
         seed_id: None,
+        catch_up_state: None,
     };
     let seen = std::cell::RefCell::new(Vec::<u32>::new());
     run_campaign_phase(
@@ -3705,6 +3724,7 @@ async fn r86_f1_catch_up_gets_scaled_turns() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let seen = std::cell::RefCell::new(Vec::<(u32, u32, f64)>::new());
     let rollup = run_campaign_phase(
@@ -3766,6 +3786,7 @@ async fn r86_f2_timeout_scales_within_the_wall() {
                 wall_min: wall,
                 replay_catch_ups: Vec::new(),
                 seed_id: None,
+                catch_up_state: None,
             };
             let seen = std::cell::RefCell::new(Vec::<(u32, u64, f64)>::new());
             let _ = run_campaign(
@@ -3828,6 +3849,7 @@ async fn a_catch_up_is_capped_at_two_and_skipped_without_headroom() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let rollup = run_campaign_phase(
         &lc,
@@ -3904,6 +3926,7 @@ async fn q1_a_skipped_4_5_6_chain_uses_three_slots() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let seen = std::cell::RefCell::new(Vec::<u32>::new());
     let rollup = run_campaign_phase(
@@ -3951,6 +3974,7 @@ async fn q3_a_catch_up_harness_fault_stops_the_phase() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let seen = std::cell::RefCell::new(Vec::<u32>::new());
     let rollup = run_campaign_phase(
@@ -3991,6 +4015,7 @@ async fn f2_a_graded_catch_up_crash_does_not_stop_the_cell() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let seen = std::cell::RefCell::new(Vec::<u32>::new());
     let rollup = run_campaign_phase(
@@ -4265,6 +4290,7 @@ async fn the_29_t8_and_t11_failures_catch_up_at_phase_starts() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     for (phase_id, failed) in [(3u32, 8u32), (4u32, 11u32)] {
         let phase = lc.spec.phases.iter().find(|p| p.id == phase_id).unwrap();
@@ -4307,6 +4333,7 @@ async fn a_phase2_attempt_sees_phase1s_pass_lite_and_rollback() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let mut state = phase1_state();
     state.liters.insert(5, vec!["crash-acked-only".into()]);
@@ -4392,6 +4419,7 @@ async fn test_orchestrator_continue_ladder_lite_needs_and_points() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let seen = std::cell::RefCell::new(Vec::<(u32, StageVariant, bool)>::new());
     let passed_lite = std::cell::RefCell::new(Vec::<Vec<(u32, Vec<String>)>>::new());
@@ -4506,6 +4534,7 @@ async fn test_orchestrator_budget_stop_is_not_a_failure() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let rollup = run_campaign(
         &lc,
@@ -4534,6 +4563,7 @@ async fn test_orchestrator_records_regression_and_agent_failure() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     // Stage 0 green; stage 1 regresses stage 1 (was green, now red).
     let rollup = run_campaign(
@@ -4576,6 +4606,7 @@ async fn f2_a_graded_agent_crash_fails_and_runs_the_lite() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let rollup = run_campaign(
         &lc,
@@ -4629,6 +4660,7 @@ async fn test_orchestrator_stops_on_harness_fault() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let c = calls.clone();
@@ -5188,6 +5220,7 @@ async fn r89_f6_catch_up_takes_its_share() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let seen = std::cell::RefCell::new(Vec::<(u32, f64)>::new());
     let _ = run_campaign_phase(
@@ -5259,6 +5292,7 @@ async fn r89_f7_unreached_ticket_is_caught_up_later() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let stopped = run_campaign_phase(
         &lc,
@@ -5299,6 +5333,7 @@ async fn r89_f7_unreached_ticket_is_caught_up_later() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let seen = std::cell::RefCell::new(Vec::<u32>::new());
     let _ = run_campaign_phase(
@@ -5971,6 +6006,7 @@ async fn r94_m2_cell_records_its_row() {
         wall_min: None,
         replay_catch_ups: Vec::new(),
         seed_id: None,
+        catch_up_state: None,
     };
     let rollup = run_campaign(
         &lc,
