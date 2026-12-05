@@ -15,7 +15,10 @@
 # rather than a retest. Catch-ups recorded in the saved cell are replayed
 # even when they passed. The replay seed is the recorded stage run id; the
 # pipeline's repair-round seeds (`_repairN`) are not replayed because an
-# eval-only regrade has no agent repair rounds.
+# eval-only regrade has no agent repair rounds. Every ticket is graded
+# against the saved cell's end-of-phase workspace; only the last ticket was
+# originally graded on the code it ran with. R104-3: a later round will
+# replay each ticket at its commit.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 exec python3 - "$ROOT" "$@" <<'PY'
