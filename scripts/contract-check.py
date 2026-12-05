@@ -310,6 +310,35 @@ def column_of(qualifier, column, schema, aliases):
     return None
 
 
+def enclosing_scopes(tokens, i, schema, aliases):
+    """The table scopes around token i, innermost first: a subquery's own
+    tables shadow the outer query (R104 F2)."""
+    stack = []
+    for j in range(i):
+        if tokens[j] == ("punc", "("):
+            stack.append(j)
+        elif tokens[j] == ("punc", ")"):
+            if stack:
+                stack.pop()
+    scopes = []
+    for open_i in reversed(stack):
+        close = matching(tokens, open_i)
+        if close <= i:
+            continue
+        if open_i + 1 < len(tokens) and kw(tokens[open_i + 1], "select"):
+            scopes.append(scope_tables(tokens[open_i + 1:close]))
+    scopes.append(scope_tables(tokens))
+    return scopes
+
+
+def scoped_column_type(name, tokens, i, schema, aliases):
+    for scope in enclosing_scopes(tokens, i, schema, aliases):
+        for table in scope:
+            if name in schema.get(table, {}):
+                return schema[table][name]
+    return bare_column_type(name, schema)
+
+
 def type_of(tokens, i, schema, aliases):
     """The type of the operand ending at index i (inclusive)."""
     if i < 0:
@@ -360,7 +389,7 @@ def type_of(tokens, i, schema, aliases):
         if i > 0 and tokens[i - 1] == ("punc", ".") and i > 1 and ident(tokens[i - 2]):
             q = tokens[i - 2][1].lower()
             return column_of(q, name, schema, aliases)
-        return bare_column_type(name, schema)
+        return scoped_column_type(name, tokens, i, schema, aliases)
     return None
 
 
