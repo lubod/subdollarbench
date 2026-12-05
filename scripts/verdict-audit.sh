@@ -30,7 +30,8 @@ args = sys.argv[2:]
 runs_dir = os.path.join(ROOT, "runs")
 # R104 F3: a regrade's run directory holds only its own cell; the career's
 # earlier phase cells stay in the main runs directory (or a named one).
-career_dirs = [os.path.join(ROOT, "runs")]
+# An explicit --career-runs-dir is searched before the default.
+career_dirs = []
 rules = ""
 json_out = False
 check = False
@@ -40,18 +41,24 @@ inputs = []
 i = 0
 while i < len(args):
     a = args[i]
+    def value(option):
+        if i + 1 >= len(args):
+            print(f"[verdict-audit] {option} needs a value", file=sys.stderr)
+            raise SystemExit(2)
+        return args[i + 1]
+
     if a == "--runs-dir":
-        runs_dir = args[i + 1]; i += 2
+        runs_dir = value(a); i += 2
     elif a == "--career-runs-dir":
-        career_dirs.append(args[i + 1]); i += 2
+        career_dirs.append(value(a)); i += 2
     elif a == "--rules":
-        rules = args[i + 1]; i += 2
+        rules = value(a); i += 2
     elif a == "--json":
         json_out = True; i += 1
     elif a == "--check":
         check = True; i += 1
     elif a == "--waivers":
-        waivers = args[i + 1]; i += 2
+        waivers = value(a); i += 2
     elif a == "--self-test":
         do_self_test = True; i += 1
     elif a.startswith("--"):
@@ -81,7 +88,12 @@ def load_cell(path):
 
 def career_cell(cid):
     """A career cell by id, from the audit's directory or a career one."""
-    for d in [runs_dir] + career_dirs:
+    dirs = [runs_dir] + career_dirs + [os.path.join(ROOT, "runs")]
+    seen = set()
+    for d in dirs:
+        if d in seen:
+            continue
+        seen.add(d)
         r = load_cell(os.path.join(d, cid))
         if r:
             return r
@@ -264,7 +276,8 @@ def waived(campaign, stage):
                     continue
                 text = open(path).read()
                 passes = len(re.findall(
-                    r"\[regrade\] " + re.escape(campaign) + r" \(pass \d+\)", text))
+                    r"\[regrade\] " + re.escape(campaign)
+                    + r" \(pass \d+(?:, [^)]*)?\)", text))
                 if passes < 2:
                     continue
             return True
@@ -603,8 +616,8 @@ def self_test():
     oldw = waivers
     rec = os.path.join(root, "regrade.txt")
     open(rec, "w").write(
-        "[regrade] campaign_fixture_ticket18 (pass 1): 1 difference(s)\n"
-        "[regrade] campaign_fixture_ticket18 (pass 2): 1 difference(s)\n")
+        "[regrade] campaign_fixture_ticket18 (pass 1, retest): 1 difference(s)\n"
+        "[regrade] campaign_fixture_ticket18 (pass 2, same-seed x): 1 difference(s)\n")
     wfile = os.path.join(root, "waivers.txt")
     open(wfile, "w").write("campaign_fixture_ticket18 18 %s\n" % rec)
     globals()["waivers"] = wfile
@@ -616,6 +629,11 @@ def self_test():
             % os.path.join(root, "missing-record.txt"))
         if waived("campaign_fixture_ticket18", 18):
             bad.append("a missing regrade record waived")
+        open(wfile, "w").write("campaign_fixture_ticket18 18 %s\n" % rec)
+        open(rec, "w").write(
+            "[regrade] campaign_fixture_ticket18 (pass 1, retest): 1 difference(s)\n")
+        if waived("campaign_fixture_ticket18", 18):
+            bad.append("a one-pass regrade record waived")
     finally:
         globals()["waivers"] = oldw
     # R104 F3: the regrade's career cells can live in another runs dir;
