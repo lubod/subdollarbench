@@ -3460,10 +3460,10 @@ where
                     .map(|s| s.liters.iter().map(|(k, v)| (*k, v.clone())).collect())
                     .unwrap_or_else(|| liters.iter().map(|(k, v)| (*k, v.clone())).collect()),
                 passed: catch_up_src
-                    .map(|s| s.passed.iter().copied().collect())
+                    .map(|s| s.passed.to_vec())
                     .unwrap_or_else(|| passed_all.iter().copied().collect()),
                 outcomes: catch_up_src
-                    .map(|s| s.outcomes.iter().map(|(k, v)| (*k, v.clone())).collect())
+                    .map(|s| s.outcomes.iter().map(|(k, v)| (*k, *v)).collect())
                     .unwrap_or_else(|| outcomes_vec(&outcomes)),
                 weight: CATCH_UP_WEIGHT,
                 cap_headroom_usd: (opts.budget_usd > 0.0).then_some(headroom),
