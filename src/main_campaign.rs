@@ -915,6 +915,16 @@ pub async fn run(
         effort: effort.clone(),
         budget_usd,
         wall_min,
+        // R104 F1/F4: a regrade replays the saved catch-ups and, with
+        // --same-seed, reuses the recorded campaign id as the stage run id
+        // base. Normal paid and smoke cells leave both unset.
+        replay_catch_ups: std::env::var("SDB_REGRADE_CATCH_UPS")
+            .ok()
+            .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+            .unwrap_or_default(),
+        seed_id: std::env::var("SDB_REGRADE_SEED_ID")
+            .ok()
+            .filter(|s| !s.is_empty()),
     };
 
     write_status(&cdir, "running", Some(0), None);
@@ -988,6 +998,7 @@ pub async fn run(
         std::sync::atomic::Ordering::SeqCst,
     );
     let concurrent_max_stage = concurrent_max.clone();
+    let job_seed_id = opts.seed_id.clone();
     let rollup = campaign::run_campaign_phase_on_image(
         &lc,
         &opts,
@@ -1015,6 +1026,7 @@ pub async fn run(
                 hints: attempt.hints.clone(),
                 catch_up: attempt.catch_up,
                 rollback_first: attempt.rollback_first,
+                seed_id: job_seed_id.clone(),
             };
             let stage = job.stage.clone();
             let lc = lc.clone();
@@ -1188,6 +1200,8 @@ struct StageJob {
     hints: Option<String>,
     catch_up: bool,
     rollback_first: bool,
+    /// R104 F4: the recorded campaign id to reuse as the run id base.
+    seed_id: Option<String>,
 }
 
 /// Copy a candidate-owned store tree: regular files and directories only.
@@ -1306,7 +1320,8 @@ async fn run_one_stage(
     };
     // P2: the phase-start career hints ride on every attempt's preamble.
     let preamble = with_hints(preamble, job.hints.as_deref());
-    let run_id = format!("{campaign_id}_s{}_{variant_tag}", stage.id);
+    let seed_base = job.seed_id.as_deref().unwrap_or(campaign_id);
+    let run_id = format!("{seed_base}_s{}_{variant_tag}", stage.id);
     let stage_dir = cdir.join(format!("s{}_{variant_tag}", stage.id));
     std::fs::create_dir_all(&stage_dir)?;
     bump_current_stage(cdir, stage.id);
@@ -2088,6 +2103,7 @@ mod tests {
             hints: None,
             catch_up: false,
             rollback_first: false,
+            seed_id: None,
         };
         let last_green: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let err = run_one_stage(

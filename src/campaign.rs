@@ -2932,6 +2932,12 @@ pub struct CampaignRunOptions {
     /// Optional wall-clock cap in minutes (sdb-sql runs are multi-hour);
     /// the ladder stops with `over_wall` when reached.
     pub wall_min: Option<u64>,
+    /// R104 F1: regrade catch-up tickets to replay even when their saved
+    /// outcome passed (a normal phase only retries failed/skipped ones).
+    pub replay_catch_ups: Vec<u32>,
+    /// R104 F4: the recorded campaign id to reuse as the stage run id
+    /// base, so the verifier seed and the statements replay exactly.
+    pub seed_id: Option<String>,
 }
 
 /// R86 F2: the phase's remaining wall in whole minutes (None when the
@@ -3357,12 +3363,27 @@ where
     // chain). Up to CATCH_UP_SLOTS (3) are retried before the first ticket.
     let mut catch_up_fault = false;
     let mut attempted = HashSet::new();
+    let replay_catch_ups = opts.replay_catch_ups.clone();
+    let replay_mode = !replay_catch_ups.is_empty();
+    let mut replay_left = replay_catch_ups.clone();
     if let Some(phase) = phase {
-        for _slot in 0..CATCH_UP_SLOTS {
+        let slots = CATCH_UP_SLOTS.max(replay_left.len());
+        for _slot in 0..slots {
             if !cap_allows(opts.budget_usd, total_cost, largest_call_usd) {
                 break;
             }
-            let targets = catch_up_targets(&lc.spec, phase, &outcomes, &passed_all);
+            let targets = if replay_mode {
+                if replay_left.is_empty() {
+                    break;
+                }
+                let id = replay_left.remove(0);
+                if attempted.contains(&id) {
+                    continue;
+                }
+                vec![(id, 0.0)]
+            } else {
+                catch_up_targets(&lc.spec, phase, &outcomes, &passed_all)
+            };
             let Some((target, _blocked_points)) =
                 targets.into_iter().find(|(id, _)| !attempted.contains(id))
             else {

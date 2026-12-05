@@ -2,7 +2,7 @@
 # R103 E2: regrade saved careers on the current code.
 #
 # Usage: scripts/regrade.sh <campaign id...> [--runs-dir DIR] [--twice]
-#        [--worker N] [--bin PATH] [--keep]
+#        [--same-seed] [--worker N] [--bin PATH] [--keep]
 #        scripts/regrade.sh --self-test
 #
 # Each campaign id names a phase cell of a finished career. The script
@@ -10,7 +10,10 @@
 # .git, for ticket 15) into an eval-only campaign run, and compares every
 # ticket's verdict with the recorded one. A changed verdict exits 1 and
 # names the ticket and its repro. --twice repeats the regrade and checks
-# the two passes agree.
+# the two passes agree; --same-seed reuses the recorded campaign id as
+# the stage run id base, so the pass is a replay (identical statements)
+# rather than a retest. Catch-ups recorded in the saved cell are replayed
+# even when they passed.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 exec python3 - "$ROOT" "$@" <<'PY'
@@ -26,6 +29,7 @@ args = sys.argv[2:]
 ids = []
 runs_dir = os.path.join(ROOT, "runs")
 twice = False
+same_seed = False
 worker = 8
 bin_path = os.environ.get("SDB_REGRADE_BIN", os.path.join(ROOT, "target", "release", "subdollarbench"))
 keep = False
@@ -38,6 +42,8 @@ while i < len(args):
         runs_dir = args[i + 1]; i += 2
     elif a == "--twice":
         twice = True; i += 1
+    elif a == "--same-seed":
+        same_seed = True; i += 1
     elif a == "--worker":
         worker = int(args[i + 1]); i += 2
     elif a == "--bin":
@@ -102,6 +108,39 @@ def compare_stages(saved, regraded):
     return diffs
 
 
+def catch_up_ids(rollup):
+    """The saved cell's catch-up tickets, deduped, in record order."""
+    out = []
+    for st in rollup.get("stages") or []:
+        if (st.get("status") or "").lower() != "catch-up":
+            continue
+        sid = st.get("id")
+        if sid is not None and sid not in out:
+            out.append(sid)
+    return out
+
+
+def seed_diffs(saved, regraded):
+    """R104 F4: a same-seed pass must reuse each stage's recorded run id."""
+    a = last_by_id(saved)
+    b = last_by_id(regraded)
+    out = []
+    for sid in sorted(a, key=lambda x: (x is None, x)):
+        old = a[sid] or {}
+        new = b.get(sid) or {}
+        old_run = old.get("run_id")
+        new_run = new.get("run_id")
+        if old_run and new_run and old_run != new_run:
+            out.append({
+                "ticket": sid,
+                "title": old.get("title") or "",
+                "recorded": bool(old.get("passed")),
+                "regraded": bool(new.get("passed")),
+                "repro": "same-seed run id %s -> %s" % (old_run, new_run),
+            })
+    return out
+
+
 def regrade_cell(cell_dir, pass_no):
     """Run one saved phase cell through the eval-only pipeline."""
     rollup = load(os.path.join(cell_dir, "campaign.json"))
@@ -117,6 +156,12 @@ def regrade_cell(cell_dir, pass_no):
     env["SDB_RUNS_DIR"] = tmp
     env["SDB_CAMPAIGN_TEST_WORKER_MAX"] = "99"
     env["SDB_REGRADE_PASS"] = str(pass_no)
+    if same_seed:
+        env["SDB_REGRADE_SEED_ID"] = (
+            rollup.get("campaign_id") or os.path.basename(cell_dir))
+    ids = catch_up_ids(rollup)
+    if ids:
+        env["SDB_REGRADE_CATCH_UPS"] = ",".join(str(i) for i in ids)
     cmd = [
         bin_path, "campaign", "run",
         "--name", "sdb-sql",
@@ -163,9 +208,10 @@ def regrade_cell(cell_dir, pass_no):
     return regraded
 
 
-def report(cell_dir, diffs, pass_no):
+def report(cell_dir, diffs, pass_no, seed_id=None):
     name = os.path.basename(cell_dir)
-    print(f"[regrade] {name} (pass {pass_no}): {len(diffs)} difference(s)")
+    mode = f", same-seed {seed_id}" if seed_id else ", retest"
+    print(f"[regrade] {name} (pass {pass_no}{mode}): {len(diffs)} difference(s)")
     for d in diffs:
         print(f"  ticket {d['ticket']} ({d['title']}): recorded "
               f"{'pass' if d['recorded'] else 'fail'}, regraded "
@@ -191,16 +237,23 @@ def regrade_one(cell_dir):
         raise RuntimeError(f"{cell_dir}: no campaign.json")
     diffs_all = []
     for cell in career_cells(cell_dir, rollup):
+        saved_rollup = load(os.path.join(cell, "campaign.json"))
+        seed_id = (saved_rollup.get("campaign_id") or os.path.basename(cell)) \
+            if same_seed else None
         regraded = regrade_cell(cell, 1)
-        diffs = compare_stages(load(os.path.join(cell, "campaign.json")).get("stages"),
-                               regraded.get("stages"))
-        report(cell, diffs, 1)
+        diffs = compare_stages(saved_rollup.get("stages"), regraded.get("stages"))
+        if same_seed:
+            diffs += seed_diffs(saved_rollup.get("stages"), regraded.get("stages"))
+        report(cell, diffs, 1, seed_id)
         diffs_all.extend(diffs)
         if twice:
             regraded2 = regrade_cell(cell, 2)
-            diffs2 = compare_stages(load(os.path.join(cell, "campaign.json")).get("stages"),
+            diffs2 = compare_stages(saved_rollup.get("stages"),
                                     regraded2.get("stages"))
-            report(cell, diffs2, 2)
+            if same_seed:
+                diffs2 += seed_diffs(saved_rollup.get("stages"),
+                                     regraded2.get("stages"))
+            report(cell, diffs2, 2, seed_id)
             diffs_all.extend(diffs2)
             if compare_stages(regraded.get("stages"), regraded2.get("stages")):
                 print(f"[regrade] {cell}: the two passes disagree", file=sys.stderr)
@@ -254,6 +307,40 @@ def self_test():
     # The two-pass comparison sees a disagreement.
     if not compare_stages(same["stages"], changed["stages"]):
         print("[self-test] two disagreeing passes were not caught", file=sys.stderr)
+        return 1
+    # R104 F1: a saved catch-up is collected and compared even though it
+    # passed (the normal phase never retries a pass).
+    catch_saved = {"stages": [
+        {"id": 1, "title": "Expressions", "passed": True, "status": "catch-up",
+         "run_id": "campaign_fake_s1_full"},
+        {"id": 7, "title": "Aggregates", "passed": True, "status": "passed",
+         "run_id": "campaign_fake_s7_full"},
+    ]}
+    if catch_up_ids(catch_saved) != [1]:
+        print(f"[self-test] the catch-up was not collected: {catch_up_ids(catch_saved)}",
+              file=sys.stderr)
+        return 1
+    if compare_stages(catch_saved["stages"], catch_saved["stages"]):
+        print("[self-test] an identical catch-up regrade reported a difference",
+              file=sys.stderr)
+        return 1
+    no_catch = {"stages": [catch_saved["stages"][1]]}
+    diffs = compare_stages(catch_saved["stages"], no_catch["stages"])
+    if not diffs or diffs[0]["ticket"] != 1:
+        print("[self-test] a missing catch-up was not named", file=sys.stderr)
+        return 1
+    # R104 F4: same-seed requires the recorded run id; a retest differs.
+    same_run = {"stages": [
+        {"id": 7, "title": "Aggregates", "passed": True,
+         "run_id": "campaign_fake_s7_full"}]}
+    if seed_diffs(catch_saved["stages"], same_run["stages"]):
+        print("[self-test] a matching same-seed run id was reported", file=sys.stderr)
+        return 1
+    new_run = {"stages": [
+        {"id": 7, "title": "Aggregates", "passed": True,
+         "run_id": "campaign_new_s7_full"}]}
+    if not seed_diffs(catch_saved["stages"], new_run["stages"]):
+        print("[self-test] a changed same-seed run id was not reported", file=sys.stderr)
         return 1
     shutil.rmtree(root, ignore_errors=True)
     print("[self-test] regrade differences are named, with repro; the two passes are compared")

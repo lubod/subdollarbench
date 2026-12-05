@@ -1440,6 +1440,8 @@ async fn r88_f2_phase_bill_equals_the_proxy_log() {
         effort: "low".to_string(),
         budget_usd: 10.0,
         wall_min: None,
+        replay_catch_ups: Vec::new(),
+        seed_id: None,
     };
     let phase = lc.spec.phases.first().unwrap();
     let run_id = format!("r88-f2-phase-{}", std::process::id());
