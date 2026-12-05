@@ -592,3 +592,10 @@ not planned.
   (`..._20261129_075510_w1`, $0.380 billed, no ledger row, not a result).
   No container, network, process or lock left. `runs/.grid-hold` stays
   set until `.54` is ready. Nothing is queued.
+
+- **2026-12-05: no paid cell before round 105 (rules `.55`).** An external
+  review, verified, found two score bugs (an infra fault scored as a pass on
+  ticket 15/17/19; lite catch-ups of 5/11/12 graded full) and three smaller
+  ones (ticket 18 fuzz close, ticket 15 coverage, the wrong port in
+  `AGENTS.md`). Then: the bar, a canary and a muse regrade on `.55`, then the
+  pilot. The `.54` free pilot continues as evidence.
