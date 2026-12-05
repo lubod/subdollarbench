@@ -102,4 +102,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [101](101.md) | The Board shows every finished career | merged |
 | [102](102.md) | The host and the grid: hooks, holds, restarts, canary | merged |
 | [103](103.md) | Find grader bugs before paid runs | merged |
-| [104](104.md) | The free-ladder tools, after their first use | draft |
+| [104](104.md) | The free-ladder tools, after their first use | open |
