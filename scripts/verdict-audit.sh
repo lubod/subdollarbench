@@ -28,6 +28,9 @@ import tempfile
 ROOT = sys.argv[1]
 args = sys.argv[2:]
 runs_dir = os.path.join(ROOT, "runs")
+# R104 F3: a regrade's run directory holds only its own cell; the career's
+# earlier phase cells stay in the main runs directory (or a named one).
+career_dirs = [os.path.join(ROOT, "runs")]
 rules = ""
 json_out = False
 check = False
@@ -39,6 +42,8 @@ while i < len(args):
     a = args[i]
     if a == "--runs-dir":
         runs_dir = args[i + 1]; i += 2
+    elif a == "--career-runs-dir":
+        career_dirs.append(args[i + 1]); i += 2
     elif a == "--rules":
         rules = args[i + 1]; i += 2
     elif a == "--json":
@@ -71,6 +76,15 @@ def load_cell(path):
     st = load(os.path.join(path, "status.json"))
     if st and st.get("rollup"):
         return st["rollup"]
+    return None
+
+
+def career_cell(cid):
+    """A career cell by id, from the audit's directory or a career one."""
+    for d in [runs_dir] + career_dirs:
+        r = load_cell(os.path.join(d, cid))
+        if r:
+            return r
     return None
 
 
@@ -331,7 +345,7 @@ def audit_campaign(name, path, rollup):
     # own ticket is the feature under test even though it failed.
     passed = {st.get("id") for st in rollup.get("stages") or [] if st.get("passed")}
     for cid in (rollup.get("career") or {}).get("cells") or []:
-        r = load_cell(os.path.join(runs_dir, cid))
+        r = career_cell(cid)
         for st in (r or {}).get("stages") or []:
             if st.get("passed"):
                 passed.add(st.get("id"))
@@ -604,6 +618,41 @@ def self_test():
             bad.append("a missing regrade record waived")
     finally:
         globals()["waivers"] = oldw
+    # R104 F3: the regrade's career cells can live in another runs dir;
+    # the earlier phase's passed ticket 2 makes ORDER BY legal and the
+    # failure model instead of a contract harness finding.
+    archive = os.path.join(root, "archive")
+    os.makedirs(os.path.join(archive, "campaign_f3_archive"))
+    json.dump({"stages": [{"id": 2, "title": "Sorting", "passed": True}]},
+              open(os.path.join(archive, "campaign_f3_archive", "campaign.json"), "w"))
+    repro = ("RowCount: expected 1 rows, got 1\n" + joined +
+             "   1. CREATE TABLE t (id INTEGER, s TEXT)\n"
+             "   2. INSERT INTO t VALUES (1, 'a')\n"
+             "   3. SELECT id FROM t ORDER BY id\n"
+             + tail % 3 +
+             "\nExpected:\n  ROWS 1\n  id\n  1\n  END 1\n"
+             "\nGot:\n  ROWS 1\n  id\n  2\n  END 1\n")
+    regrade_rollup = {
+        "name": "sdb-sql", "model": "m", "rules_version": rules, "phase": 3,
+        "harness_fault": None,
+        "career": {"cells": ["campaign_f3_archive", "campaign_f3_regrade"]},
+        "stages": [stage(9, "Constraints", "RowCount: expected 1 rows, got 1",
+                         repro)],
+    }
+    old_career = career_dirs
+    try:
+        globals()["career_dirs"] = [archive]
+        fs = audit_campaign("campaign_f3_regrade", archive, regrade_rollup)
+        if not fs or fs[0]["verdict"] != "model":
+            bad.append("the archive career cell was not read: %s"
+                       % (fs[0]["verdict"] if fs else "no finding"))
+        globals()["career_dirs"] = []
+        fs = audit_campaign("campaign_f3_regrade", archive, regrade_rollup)
+        if not fs or fs[0]["verdict"] != "harness":
+            bad.append("without the archive cell the passed set was not short: %s"
+                       % (fs[0]["verdict"] if fs else "no finding"))
+    finally:
+        globals()["career_dirs"] = old_career
     import shutil
     shutil.rmtree(root, ignore_errors=True)
     if bad:
