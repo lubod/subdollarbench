@@ -803,24 +803,6 @@ pub async fn run(
                     );
                 }
             }
-            // R103 E2: a saved campaign cell is a regrade: its workspace
-            // (with `.git`, for ticket 15), store, sentinels, baseline and
-            // ladder state are the phase's own, not a predecessor's copy.
-            copy_workspace_all(&src.join("workspace"), &workdir)?;
-            for name in ["sql-data", "sql-data.snap", "sql-sentinels.snap"] {
-                let s = src.join(name);
-                if s.is_dir() {
-                    copy_store(&s, &cdir.join(name))?;
-                }
-            }
-            if src.join("baseline.json").is_file() {
-                let _ = std::fs::copy(src.join("baseline.json"), cdir.join("baseline.json"));
-            }
-            for f in subdollarbench::verifier::sql::store::sentinel_files(src) {
-                if let Some(name) = f.file_name() {
-                    let _ = std::fs::copy(&f, cdir.join(name));
-                }
-            }
             // R104 F1: a replay starts from the previous phase cell's
             // end state, not this cell's end-of-phase state.
             let state_src = if eval_only {
@@ -832,6 +814,28 @@ pub async fn run(
             } else {
                 src.to_path_buf()
             };
+            // R103 E2: a saved campaign cell is a regrade: its workspace
+            // (with `.git`, for ticket 15), store, sentinels, baseline and
+            // ladder state are the phase's own, not a predecessor's copy.
+            copy_workspace_all(&src.join("workspace"), &workdir)?;
+            // R104 F1/F4 review: the replay's data store is the phase's
+            // start store (the previous career cell), not this cell's
+            // end-of-phase store. A same-seed replay would otherwise
+            // collide with the tables the recorded run left behind.
+            for name in ["sql-data", "sql-data.snap", "sql-sentinels.snap"] {
+                let s = state_src.join(name);
+                if s.is_dir() {
+                    copy_store(&s, &cdir.join(name))?;
+                }
+            }
+            if state_src.join("baseline.json").is_file() {
+                let _ = std::fs::copy(state_src.join("baseline.json"), cdir.join("baseline.json"));
+            }
+            for f in subdollarbench::verifier::sql::store::sentinel_files(&state_src) {
+                if let Some(name) = f.file_name() {
+                    let _ = std::fs::copy(&f, cdir.join(name));
+                }
+            }
             chain_state = std::fs::read_to_string(state_src.join("ladder_state.json"))
                 .ok()
                 .and_then(|t| serde_json::from_str::<campaign::LadderState>(&t).ok());
