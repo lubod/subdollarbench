@@ -1183,8 +1183,12 @@ impl OmpRunner {
                 .and_then(|l| l.clone())
                 .map(|p| Self::extract_latest_session_stats(Some(&p)).unwrap_or_default())
                 .unwrap_or_default();
-            stats.cost_usd = accumulated_cost.lock().map(|l| *l).unwrap_or(0.0);
-            stats.max_call_usd = max_call_usd.lock().map(|l| *l).unwrap_or(0.0);
+            stats.cost_usd = stats
+                .cost_usd
+                .max(accumulated_cost.lock().map(|l| *l).unwrap_or(0.0));
+            stats.max_call_usd = stats
+                .max_call_usd
+                .max(max_call_usd.lock().map(|l| *l).unwrap_or(0.0));
             stats.stop_reason = Some("crash".to_string());
             let _ = std::fs::remove_file(canonical_workdir.join("AGENTS.md"));
             return Err(anyhow::Error::new(OmpBillingError {
@@ -1194,8 +1198,11 @@ impl OmpRunner {
             }));
         }
         let _ = std::fs::remove_file(canonical_workdir.join("AGENTS.md"));
-        let wait_for_writer =
-            status.as_ref().map(|s| s.success()).unwrap_or(false) && !stopped_by_limit;
+        // R104 F5: a clean exit or a READY conclusion may race the
+        // session writer; a limit stop kills the container and has no
+        // late writer to wait for.
+        let wait_for_writer = (status.as_ref().map(|s| s.success()).unwrap_or(false) || ready_seen)
+            && !stopped_by_limit;
         let mut final_path = active_file.lock().unwrap().clone();
         let mut stats = match final_path.as_deref() {
             Some(p) => Self::extract_latest_session_stats(Some(p)).unwrap_or_default(),
@@ -1205,7 +1212,7 @@ impl OmpRunner {
         // line) just after the process exits. Wait briefly instead of
         // grading the run as 0 steps.
         if wait_for_writer && stats.steps_taken == 0 {
-            let deadline = Instant::now() + Duration::from_secs(1);
+            let deadline = Instant::now() + Duration::from_secs(2);
             while Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(25));
                 if final_path.is_none() {
@@ -1224,8 +1231,12 @@ impl OmpRunner {
                 }
             }
         }
-        stats.cost_usd = accumulated_cost.lock().map(|l| *l).unwrap_or(0.0);
-        stats.max_call_usd = max_call_usd.lock().map(|l| *l).unwrap_or(0.0);
+        stats.cost_usd = stats
+            .cost_usd
+            .max(accumulated_cost.lock().map(|l| *l).unwrap_or(0.0));
+        stats.max_call_usd = stats
+            .max_call_usd
+            .max(max_call_usd.lock().map(|l| *l).unwrap_or(0.0));
         stats.stall = stall.lock().ok().and_then(|s| s.clone());
 
         // R81 F3: ./start.sh is the only entrypoint.
