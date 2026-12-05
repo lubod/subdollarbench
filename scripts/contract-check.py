@@ -311,8 +311,8 @@ def column_of(qualifier, column, schema, aliases):
 
 
 def enclosing_scopes(tokens, i, schema, aliases):
-    """The table scopes around token i, innermost first: a subquery's own
-    tables shadow the outer query (R104 F2)."""
+    """The (tables, aliases) scopes around token i, innermost first: a
+    subquery's own names shadow the outer query (R104 F2)."""
     stack = []
     for j in range(i):
         if tokens[j] == ("punc", "("):
@@ -326,17 +326,41 @@ def enclosing_scopes(tokens, i, schema, aliases):
         if close <= i:
             continue
         if open_i + 1 < len(tokens) and kw(tokens[open_i + 1], "select"):
-            scopes.append(scope_tables(tokens[open_i + 1:close]))
-    scopes.append(scope_tables(tokens))
+            part = tokens[open_i + 1:close]
+            scopes.append((scope_tables(part), scope_aliases(part)))
+    scopes.append((scope_tables(tokens), scope_aliases(tokens)))
     return scopes
 
 
 def scoped_column_type(name, tokens, i, schema, aliases):
-    for scope in enclosing_scopes(tokens, i, schema, aliases):
-        for table in scope:
-            if name in schema.get(table, {}):
-                return schema[table][name]
+    for tables, _aliases in enclosing_scopes(tokens, i, schema, aliases):
+        owners = [table for table in tables if name in schema.get(table, {})]
+        if len(owners) == 1:
+            return schema[owners[0]][name]
+        if len(owners) > 1:
+            # Ambiguous in this scope: no type, never a hash-order pick.
+            return None
     return bare_column_type(name, schema)
+
+
+def scoped_qualifier_table(qualifier, tokens, i, schema):
+    """The table a qualifier names in the innermost visible scope."""
+    for tables, aliases in enclosing_scopes(tokens, i, schema, {}):
+        if qualifier in aliases:
+            return aliases[qualifier]
+        if qualifier in tables:
+            return qualifier
+    return qualifier if qualifier in schema else None
+
+
+def scoped_qualified_type(qualifier, column, tokens, i, schema):
+    for tables, aliases in enclosing_scopes(tokens, i, schema, {}):
+        if qualifier in aliases:
+            return schema.get(aliases[qualifier], {}).get(column)
+        if qualifier in tables:
+            return schema.get(qualifier, {}).get(column)
+    return None
+
 
 
 def type_of(tokens, i, schema, aliases):
@@ -385,10 +409,11 @@ def type_of(tokens, i, schema, aliases):
     if ident(t):
         name = t[1].lower()
         if i + 2 < len(tokens) and tokens[i + 1] == ("punc", ".") and ident(tokens[i + 2]):
-            return column_of(name, tokens[i + 2][1].lower(), schema, aliases)
+            return scoped_qualified_type(
+                name, tokens[i + 2][1].lower(), tokens, i + 2, schema)
         if i > 0 and tokens[i - 1] == ("punc", ".") and i > 1 and ident(tokens[i - 2]):
             q = tokens[i - 2][1].lower()
-            return column_of(q, name, schema, aliases)
+            return scoped_qualified_type(q, name, tokens, i, schema)
         return scoped_column_type(name, tokens, i, schema, aliases)
     return None
 
@@ -553,7 +578,7 @@ def resolve_names(tokens, schema, aliases, output_aliases):
             # A qualified column: the qualifier was checked separately; the
             # column must exist in the qualifier's table.
             q = tokens[i - 2][1].lower() if i > 1 and ident(tokens[i - 2]) else ""
-            table = q if q in schema else aliases.get(q)
+            table = scoped_qualifier_table(q, tokens, i, schema)
             if table not in schema or low not in schema[table]:
                 raise Violation(
                     "column",
@@ -747,13 +772,24 @@ def top_level_tokens(tokens):
 
 
 def scope_tables(tokens):
-    """The tables named by the statement's own FROM/JOIN/UPDATE/INTO."""
-    tables = set()
+    """The tables named by the statement's own FROM/JOIN/UPDATE/INTO, in
+    order and deduped."""
+    tables = []
     refs, _comma = table_refs(top_level_tokens(tokens))
     for table, _alias in refs:
-        if table:
-            tables.add(table)
+        if table and table not in tables:
+            tables.append(table)
     return tables
+
+
+def scope_aliases(tokens):
+    """The aliases declared by the statement's own FROM/JOIN/UPDATE/INTO."""
+    aliases = {}
+    refs, _comma = table_refs(top_level_tokens(tokens))
+    for table, alias in refs:
+        if table and alias:
+            aliases[alias] = table
+    return aliases
 
 
 def check_ambiguous(tokens, schema):
