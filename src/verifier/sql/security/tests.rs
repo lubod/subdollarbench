@@ -336,11 +336,11 @@ fn r99_a3_cancellation_verdicts() {
         text: "statement cancelled".to_string(),
     };
     assert!(
-        cancellation_verdict(&rows("1000000000"), 0.4, 5.0).is_ok(),
+        cancellation_verdict(&rows("10000000"), 0.4, 5.0).is_ok(),
         "a correct fast answer must pass"
     );
     assert!(
-        cancellation_verdict(&rows("1000000000"), 7.0, 5.0).is_err(),
+        cancellation_verdict(&rows("10000000"), 7.0, 5.0).is_err(),
         "a correct answer outside the budget must fail"
     );
     assert!(

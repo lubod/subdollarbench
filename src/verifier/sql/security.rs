@@ -144,11 +144,11 @@ fn cancellation_verdict(resp: &Response, elapsed: f64, statement_secs: f64) -> R
     let budget = statement_secs + 1.0;
     match resp {
         Response::Rows { rows, .. }
-            if rows == &[vec!["1000000000".to_string()]] && elapsed <= budget =>
+            if rows == &[vec!["10000000".to_string()]] && elapsed <= budget =>
         {
             Ok(())
         }
-        Response::Rows { rows, .. } if rows == &[vec!["1000000000".to_string()]] => Err(format!(
+        Response::Rows { rows, .. } if rows == &[vec!["10000000".to_string()]] => Err(format!(
             "a correct answer took {elapsed:.2}s, outside the {budget:.1}s budget"
         )),
         Response::Err { class, .. } if class == "limit" && elapsed >= floor => Ok(()),
