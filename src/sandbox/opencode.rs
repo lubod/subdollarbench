@@ -772,20 +772,32 @@ impl OpenCodeRunner {
         ]
     }
 
+    /// R105 G5: the caller and the test both build the worker-templated
+    /// inputs here, so the port is templated exactly once.
+    fn agents_md_inputs(
+        task: Option<crate::config::TaskType>,
+        prompt: &str,
+        worker: u8,
+    ) -> (u16, String, String) {
+        let (base_port, base_cmd, raw_guidance) = OmpRunner::task_guidance(task, prompt);
+        let target_port = crate::web::server::worker_port(base_port, worker);
+        let test_cmd = crate::config::template_ports_for_worker(base_cmd, base_port, worker);
+        let guidance = crate::config::template_ports_for_worker(raw_guidance, base_port, worker);
+        (target_port, test_cmd, guidance)
+    }
+
     fn write_agents_md(
         workdir: &std::path::Path,
         snippet: &str,
         port: u16,
         test: &str,
         effort: &str,
-        worker: u8,
     ) {
         let content = include_str!("../prompts/opencode_agents.md")
             .replace("{{GUIDANCE}}", snippet)
             .replace("{{PORT}}", &port.to_string())
             .replace("{{TEST}}", test)
             .replace("{{EFFORT}}", effort);
-        let content = crate::config::template_ports_for_worker(&content, port, worker);
         let _ = crate::workspace::write_owned(workdir, "AGENTS.md", &content, None);
     }
 }
@@ -1157,11 +1169,9 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
         let proxy_base = billing.base_url();
 
         // Same task text + entrypoint contract as OMP (shared helper).
-        let (base_port, base_cmd, raw_guidance) = OmpRunner::task_guidance(spec.task, prompt);
-        let target_port = crate::web::server::worker_port(base_port, worker);
-        let test_cmd = crate::config::template_ports_for_worker(base_cmd, base_port, worker);
-        let guidance_snippet =
-            crate::config::template_ports_for_worker(raw_guidance, base_port, worker);
+        // R105 G5: the ports are templated once, here.
+        let (target_port, test_cmd, guidance_snippet) =
+            Self::agents_md_inputs(spec.task, prompt, worker);
         let effort_note = format!("reasoning effort requested: {}", effort_level);
         let effective_prompt = include_str!("../prompts/opencode_effective.md")
             .replace("{{PROMPT}}", prompt)
@@ -1175,7 +1185,6 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
             target_port,
             &test_cmd,
             &effort_level,
-            worker,
         );
         // Recovery prompt: attempts after a cutoff get the tool-first nudge
         // (the model already saw the full brief on turn 1). Selected in

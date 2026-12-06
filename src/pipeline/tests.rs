@@ -2081,6 +2081,23 @@ fn suite_variants_carry_the_lite_grammar_into_later_suites() {
 
 /// R105 G2: a catch-up's own ticket decides the lite variant and the
 /// sentinel file, not the highest passed ticket in its wanted list.
+/// R105 G5: a host command that never returns is stopped at its timeout
+/// (the psql cross-check path); a fault, not a held grading slot.
+#[test]
+fn r105_g5_psql_timeout() {
+    let mut cmd = std::process::Command::new("sleep");
+    cmd.arg("30");
+    let started = std::time::Instant::now();
+    let err = run_host_command_timeout(&mut cmd, std::time::Duration::from_millis(150))
+        .expect_err("a hanging command must time out");
+    assert!(err.contains("timed out"), "{err}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "the timeout did not return promptly: {:?}",
+        started.elapsed()
+    );
+}
+
 /// R105 G4: only the harness's coverage line is a reading, never a test
 /// name such as `coverage_2`.
 #[test]

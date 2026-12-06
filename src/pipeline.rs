@@ -706,6 +706,36 @@ fn is_zero_output_non_result(eval_only: bool, total_tokens: u64, workspace_files
 }
 
 /// Last `n` bytes of tool output, never splitting a UTF-8 char.
+/// R105 G5: a host command with a wall-clock cap; a hang is an infra
+/// fault, never a held grading slot. The child is killed at the deadline.
+fn run_host_command_timeout(
+    cmd: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    use std::process::Stdio;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return child.wait_with_output().map_err(|e| format!("wait: {e}"));
+            }
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("timed out after {} s", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("wait: {e}"));
+            }
+        }
+    }
+}
+
 fn output_tail(s: &str, n: usize) -> String {
     let t = s.trim();
     if t.len() <= n {
@@ -3570,29 +3600,32 @@ impl BenchmarkPipeline {
                                         .map(|o| o.status.success())
                                         .unwrap_or(false);
                                     if image {
-                                        let out = std::process::Command::new("docker")
-                                            .args([
-                                                "run",
-                                                "--rm",
-                                                "--network",
-                                                "host",
-                                                "-e",
-                                                &format!("PGPASSWORD={password}"),
-                                                "postgres:16-alpine",
-                                                "psql",
-                                                "-h",
-                                                "127.0.0.1",
-                                                "-p",
-                                                &pg_port.to_string(),
-                                                "-U",
-                                                "sdb",
-                                                "-d",
-                                                "sdb",
-                                                "-tAc",
-                                                "SELECT 1",
-                                            ])
-                                            .output()
-                                            .map_err(|e| format!("psql: {e}"))?;
+                                        let mut cmd = std::process::Command::new("docker");
+                                        cmd.args([
+                                            "run",
+                                            "--rm",
+                                            "--network",
+                                            "host",
+                                            "-e",
+                                            &format!("PGPASSWORD={password}"),
+                                            "postgres:16-alpine",
+                                            "psql",
+                                            "-h",
+                                            "127.0.0.1",
+                                            "-p",
+                                            &pg_port.to_string(),
+                                            "-U",
+                                            "sdb",
+                                            "-d",
+                                            "sdb",
+                                            "-tAc",
+                                            "SELECT 1",
+                                        ]);
+                                        let out = run_host_command_timeout(
+                                            &mut cmd,
+                                            std::time::Duration::from_secs(20),
+                                        )
+                                        .map_err(|e| format!("[INFRA] psql: {e}"))?;
                                         if !out.status.success() {
                                             return Err(format!(
                                                 "stock psql failed: {}",
@@ -3648,6 +3681,10 @@ impl BenchmarkPipeline {
                                 }
                                 match body {
                                     Ok(report) => logger.log(&format!("  [PG] {report}")),
+                                    Err(e) if e.starts_with("[INFRA]") => {
+                                        logger.log(&format!("  [PG] INFRA: {e}"));
+                                        infra_error = true;
+                                    }
                                     Err(e) => {
                                         logger.log(&format!("  [PG] FAILED: {e}"));
                                         late_failure = Some((20, format!("[pg] {e}")));
