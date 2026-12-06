@@ -689,7 +689,8 @@ fn test_coverage_parsers() {
     assert_eq!(parse_self_coverage("coverage: 81.2%\n"), Some(81.2));
     assert_eq!(parse_self_coverage("coverage: 50.00%\n"), Some(50.0));
     assert_eq!(parse_self_coverage("# Coverage\nlines: 80.0%"), None);
-    assert_eq!(parse_self_coverage("Coverage summary: 100%"), Some(100.0));
+    // R105 G4: only the harness's own `coverage:` line is a reading.
+    assert_eq!(parse_self_coverage("Coverage summary: 100%"), None);
     assert_eq!(parse_self_coverage("nothing"), None);
 }
 
