@@ -2081,6 +2081,32 @@ fn suite_variants_carry_the_lite_grammar_into_later_suites() {
 
 /// R105 G2: a catch-up's own ticket decides the lite variant and the
 /// sentinel file, not the highest passed ticket in its wanted list.
+/// R105 G4: only the harness's coverage line is a reading, never a test
+/// name such as `coverage_2`.
+#[test]
+fn r105_g4_coverage_line_is_the_harness_s() {
+    let text = "test coverage_2 ... ok\ntest coverage_of_things ... ok\ncoverage: 87.50%\n";
+    assert_eq!(parse_self_coverage(text), Some(87.5));
+    let test_name_only = "test coverage_2 ... ok\ntest server ... ok\n";
+    assert_eq!(parse_self_coverage(test_name_only), None);
+}
+
+/// R105 G4: the ticket text states that only CARGO_BIN_EXE launches are
+/// measured; a ./start.sh subprocess is the uninstrumented release bin.
+#[test]
+fn r105_g4_start_sh_coverage() {
+    let prompt = include_str!("../../campaigns/sdb-sql/stages/15_tests_ci/prompt.md");
+    assert!(
+        prompt.contains("CARGO_BIN_EXE_*") && prompt.contains("./start.sh"),
+        "the prompt must state which launches the coverage counts"
+    );
+    assert!(
+        prompt.contains("not the instrumented copy")
+            || prompt.contains("not part of the measured lines"),
+        "the prompt must give the reason"
+    );
+}
+
 #[test]
 fn r105_g2_catch_up_uses_its_own_ticket() {
     let passed_lite = vec![(13u32, vec!["two-nodes-promote".to_string()])];

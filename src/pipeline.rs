@@ -1057,15 +1057,15 @@ PY
 
 /// The harness's coverage line ("coverage: 87.5%").
 fn parse_self_coverage(text: &str) -> Option<f64> {
+    // R105 G4: only the harness's own summary line decides; a test name
+    // such as `coverage_2 ... ok` is not a reading.
     for line in text.lines() {
-        let low = line.to_ascii_lowercase();
-        let Some(pos) = low.find("coverage") else {
+        let Some(rest) = line.trim().strip_prefix("coverage:") else {
             continue;
         };
-        let rest = &line[pos..];
         let num: String = rest
+            .trim()
             .chars()
-            .skip_while(|c| !(c.is_ascii_digit() || *c == '.'))
             .take_while(|c| c.is_ascii_digit() || *c == '.')
             .collect();
         if let Ok(v) = num.parse::<f64>() {

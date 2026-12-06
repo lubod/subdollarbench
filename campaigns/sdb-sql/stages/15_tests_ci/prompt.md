@@ -12,7 +12,13 @@ signal, and tests that catch regressions.
    in under **120 s**.
 2. **Coverage (measured by the harness)**: the harness runs your crate's
    own tests with `-C instrument-coverage` (`cargo test --release
-   --offline --locked --tests`) and measures line coverage of `src/`,
+   --offline --locked --tests`) and measures line coverage of `src/`.
+   The measurement counts the test binaries and the bins Cargo builds for
+   them (`CARGO_BIN_EXE_*`); a server started as a subprocess through
+   `./start.sh` runs your release binary in `target/release`, which is not
+   the instrumented copy the harness builds under `/tmp/sdb-cov-target`,
+   so its runtime is not part of the measured lines. Launch it through
+   `CARGO_BIN_EXE_*` if you want its coverage counted.
    tests excluded, with llvm-tools. The gate is **80%**.
 3. **Sensitivity** (the point of the ticket): in a scratch copy the harness
    reverses the **ticket-7 (aggregates)** and **ticket-8 (joins)** diffs.
