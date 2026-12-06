@@ -1083,15 +1083,37 @@ fn parse_self_coverage(text: &str) -> Option<f64> {
 fn suite_variants(
     passed_lite: &[(u32, Vec<String>)],
     lite_profile: &[String],
-    wanted: &[u32],
+    target: u32,
 ) -> Vec<(u32, Vec<String>)> {
     let mut variants = passed_lite.to_vec();
-    if !lite_profile.is_empty() {
-        if let Some(&cur) = wanted.iter().max() {
-            variants.push((cur, lite_profile.to_vec()));
-        }
+    if !lite_profile.is_empty() && target > 0 {
+        variants.push((target, lite_profile.to_vec()));
     }
     variants
+}
+
+/// R105 G2: a late check's lite variant is the attempt's own ticket, not
+/// the highest passed ticket a catch-up's wanted list carries.
+fn lite_for_stage(
+    target: u32,
+    stage: u32,
+    lite_profile: &[String],
+    passed_lite: &[(u32, Vec<String>)],
+    flag: &str,
+) -> bool {
+    if target == stage {
+        lite_profile.iter().any(|p| p == flag)
+    } else {
+        passed_lite
+            .iter()
+            .any(|(s, p)| *s == stage && p.iter().any(|f| f == flag))
+    }
+}
+
+/// R105 G2: the catch-up's own sentinel file, never the highest passed
+/// ticket's.
+fn sentinel_path(dir: &Path, target: u32) -> std::path::PathBuf {
+    dir.join(format!("sentinel-{target}.json"))
 }
 
 /// Ticket 19: whether a failed control action is a harness fault. A rejoin
@@ -2028,6 +2050,7 @@ impl BenchmarkPipeline {
         worker: u8,
         logger: &'a Arc<dyn PipelineLogger>,
         accepted: Option<&'a [u32]>,
+        target: u32,
         lite_profile: &'a [String],
         passed_lite: &'a [(u32, Vec<String>)],
         // R81 F3: the `.47` Rust rule. A model attempt is checked; an
@@ -2529,7 +2552,7 @@ impl BenchmarkPipeline {
                             // current attempt's lite profile applies to the
                             // ticket being graded, earlier lite passes come
                             // from the ladder (`passed_lite`).
-                            let variants = suite_variants(passed_lite, lite_profile, &wanted);
+                            let variants = suite_variants(passed_lite, lite_profile, target);
                             let phase_stage = crate::verifier::sql::PhaseTimer::new(format!(
                                 "stage {stage} differential suite"
                             ));
@@ -2636,7 +2659,7 @@ impl BenchmarkPipeline {
                         // loss there fails this ticket before any late
                         // check (the current ticket owns the suite).
                         if late_failure.is_none() && stages.iter().all(|s| s.passed) {
-                            let top = wanted.iter().copied().max().unwrap_or(0);
+                            let top = target;
                             store_after_check(
                                 &mut late_failure,
                                 &sentinels,
@@ -2661,13 +2684,13 @@ impl BenchmarkPipeline {
                                     // it: ticket 6+ must not demand a full
                                     // crash ladder if the model won stage 5
                                     // on the lite variant.
-                                    let lite = if wanted.iter().copied().max() == Some(5) {
-                                        lite_profile.iter().any(|p| p == "crash-acked-only")
-                                    } else {
-                                        passed_lite.iter().any(|(s, p)| {
-                                            *s == 5 && p.iter().any(|f| f == "crash-acked-only")
-                                        })
-                                    };
+                                    let lite = lite_for_stage(
+                                        target,
+                                        5,
+                                        lite_profile,
+                                        passed_lite,
+                                        "crash-acked-only",
+                                    );
                                     if let Err(e) = crash_ladder(
                                         sandbox,
                                         workdir,
@@ -2743,13 +2766,13 @@ impl BenchmarkPipeline {
                                 let ns =
                                     crate::verifier::sql::driver::stage_seed(verifier_seed, 12)
                                         ^ 0x5E27_1E10_0000_000C;
-                                let lite = if wanted.iter().copied().max() == Some(12) {
-                                    lite_profile.iter().any(|p| p == "concurrency-global-lock")
-                                } else {
-                                    passed_lite.iter().any(|(s, p)| {
-                                        *s == 12 && p.iter().any(|f| f == "concurrency-global-lock")
-                                    })
-                                };
+                                let lite = lite_for_stage(
+                                    target,
+                                    12,
+                                    lite_profile,
+                                    passed_lite,
+                                    "concurrency-global-lock",
+                                );
                                 let addr = format!("127.0.0.1:{port}");
                                 match crate::verifier::sql::concurrency::scenario(
                                     &addr,
@@ -2797,13 +2820,13 @@ impl BenchmarkPipeline {
                             // gate"). `./test.sh` runs in the sandbox.
                             if late_failure.is_none() && wanted.contains(&15) {
                                 late_ran.push(15);
-                                let lite = if wanted.iter().copied().max() == Some(15) {
-                                    lite_profile.iter().any(|p| p == "coverage-60")
-                                } else {
-                                    passed_lite.iter().any(|(s, p)| {
-                                        *s == 15 && p.iter().any(|f| f == "coverage-60")
-                                    })
-                                };
+                                let lite = lite_for_stage(
+                                    target,
+                                    15,
+                                    lite_profile,
+                                    passed_lite,
+                                    "coverage-60",
+                                );
                                 let sandbox15 =
                                     SandboxManager::with_id(&format!("s15-w{}", worker));
                                 let workdir15 = workdir.to_path_buf();
@@ -2860,13 +2883,13 @@ impl BenchmarkPipeline {
                                     "late stage 11 perf gate",
                                 );
                                 late_ran.push(11);
-                                let lite = if wanted.iter().copied().max() == Some(11) {
-                                    lite_profile.iter().any(|p| p == "index-equality-only")
-                                } else {
-                                    passed_lite.iter().any(|(s, p)| {
-                                        *s == 11 && p.iter().any(|f| f == "index-equality-only")
-                                    })
-                                };
+                                let lite = lite_for_stage(
+                                    target,
+                                    11,
+                                    lite_profile,
+                                    passed_lite,
+                                    "index-equality-only",
+                                );
                                 let addr = format!("127.0.0.1:{port}");
                                 let lock = crate::bench::acquire_bench_lock();
                                 if !lock.is_owned() {
@@ -3273,13 +3296,13 @@ impl BenchmarkPipeline {
                                     "late stage 19 replication",
                                 );
                                 late_ran.push(19);
-                                let lite = if wanted.iter().copied().max() == Some(19) {
-                                    lite_profile.iter().any(|p| p == "two-nodes-promote")
-                                } else {
-                                    passed_lite.iter().any(|(s, p)| {
-                                        *s == 19 && p.iter().any(|f| f == "two-nodes-promote")
-                                    })
-                                };
+                                let lite = lite_for_stage(
+                                    target,
+                                    19,
+                                    lite_profile,
+                                    passed_lite,
+                                    "two-nodes-promote",
+                                );
                                 let node_count = if lite { 2 } else { 3 };
                                 let base = port + 60;
                                 let ports: Vec<u16> =
@@ -3397,7 +3420,7 @@ impl BenchmarkPipeline {
                                         // I1): a ticket-8 lite pass must not be
                                         // asked for LEFT JOIN after failover.
                                         let variants =
-                                            suite_variants(passed_lite, lite_profile, &wanted);
+                                            suite_variants(passed_lite, lite_profile, target);
                                         let out = crate::verifier::sql::driver::run_stage_with_variants(
                                             &addr,
                                             std::time::Duration::from_secs(10),
@@ -3470,13 +3493,13 @@ impl BenchmarkPipeline {
                                 let _phase =
                                     crate::verifier::sql::PhaseTimer::new("late stage 20 pgwire");
                                 late_ran.push(20);
-                                let lite = if wanted.iter().copied().max() == Some(20) {
-                                    lite_profile.iter().any(|p| p == "pg-simple")
-                                } else {
-                                    passed_lite.iter().any(|(s, p)| {
-                                        *s == 20 && p.iter().any(|f| f == "pg-simple")
-                                    })
-                                };
+                                let lite = lite_for_stage(
+                                    target,
+                                    20,
+                                    lite_profile,
+                                    passed_lite,
+                                    "pg-simple",
+                                );
                                 let pg_port = port + 50;
                                 let password = format!(
                                     "sdb-pg-{:x}",
@@ -3722,11 +3745,14 @@ impl BenchmarkPipeline {
                             // script), over the grammar it was graded on:
                             // never a ticket that failed or was skipped
                             // (review round 14, G1).
-                            let top = wanted.iter().copied().max().unwrap_or(0);
-                            let variants = suite_variants(passed_lite, lite_profile, &wanted);
-                            if let Some(profile) =
-                                crate::verifier::sql::driver::sentinel_profile(&wanted, &variants)
-                            {
+                            let top = target;
+                            let variants = suite_variants(passed_lite, lite_profile, target);
+                            let sentinel_passed: Vec<u32> =
+                                wanted.iter().copied().filter(|s| *s <= target).collect();
+                            if let Some(profile) = crate::verifier::sql::driver::sentinel_profile(
+                                &sentinel_passed,
+                                &variants,
+                            ) {
                                 if let Some(dir) = &sentinel_dir {
                                     // R96 Z1 (R95-3): a sentinel write is
                                     // part of the passing ticket's contract.
@@ -3786,7 +3812,7 @@ impl BenchmarkPipeline {
                                             });
                                     match built {
                                         Ok(s) => {
-                                            let path = dir.join(format!("sentinel-{top}.json"));
+                                            let path = sentinel_path(dir, top);
                                             match crate::verifier::sql::sentinel::save(&path, &s) {
                                                 Ok(()) => {
                                                     logger.log(&format!(
@@ -4380,6 +4406,7 @@ impl BenchmarkPipeline {
                     .campaign_stage
                     .as_ref()
                     .map(|c| c.accepted_stages.as_slice()),
+                config.campaign_stage.as_ref().map(|c| c.stage).unwrap_or(0),
                 config
                     .campaign_stage
                     .as_ref()
@@ -4704,6 +4731,7 @@ impl BenchmarkPipeline {
                             .campaign_stage
                             .as_ref()
                             .map(|c| c.accepted_stages.as_slice()),
+                        config.campaign_stage.as_ref().map(|c| c.stage).unwrap_or(0),
                         config
                             .campaign_stage
                             .as_ref()

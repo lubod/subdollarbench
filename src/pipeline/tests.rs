@@ -2065,8 +2065,7 @@ async fn test_pipeline_eval_only_sql_stage15_tests_ci_lite_live() {
 #[test]
 fn suite_variants_carry_the_lite_grammar_into_later_suites() {
     let passed_lite = vec![(8u32, vec!["join-inner-only".to_string()])];
-    let wanted: Vec<u32> = (0..=19).collect();
-    let variants = suite_variants(&passed_lite, &["two-nodes-promote".to_string()], &wanted);
+    let variants = suite_variants(&passed_lite, &["two-nodes-promote".to_string()], 19);
     assert_eq!(
         variants,
         vec![
@@ -2075,9 +2074,62 @@ fn suite_variants_carry_the_lite_grammar_into_later_suites() {
         ]
     );
     assert_eq!(
-        suite_variants(&passed_lite, &[], &wanted),
+        suite_variants(&passed_lite, &[], 19),
         vec![(8u32, vec!["join-inner-only".to_string()])]
     );
+}
+
+/// R105 G2: a catch-up's own ticket decides the lite variant and the
+/// sentinel file, not the highest passed ticket in its wanted list.
+#[test]
+fn r105_g2_catch_up_uses_its_own_ticket() {
+    let passed_lite = vec![(13u32, vec!["two-nodes-promote".to_string()])];
+    let variants = suite_variants(&passed_lite, &["concurrency-global-lock".to_string()], 12);
+    assert_eq!(
+        variants,
+        vec![
+            (13u32, vec!["two-nodes-promote".to_string()]),
+            (12u32, vec!["concurrency-global-lock".to_string()]),
+        ],
+        "the catch-up's own lite profile must be at ticket 12"
+    );
+    assert!(lite_for_stage(
+        12,
+        12,
+        &["concurrency-global-lock".to_string()],
+        &passed_lite,
+        "concurrency-global-lock"
+    ));
+    assert!(!lite_for_stage(
+        12,
+        12,
+        &[],
+        &passed_lite,
+        "concurrency-global-lock"
+    ));
+    assert!(lite_for_stage(
+        5,
+        5,
+        &["crash-acked-only".to_string()],
+        &[],
+        "crash-acked-only"
+    ));
+    assert!(lite_for_stage(
+        11,
+        11,
+        &["index-equality-only".to_string()],
+        &[],
+        "index-equality-only"
+    ));
+    let dir = std::env::temp_dir().join(format!("r105-g2-sentinel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let higher = dir.join("sentinel-13.json");
+    std::fs::write(&higher, "higher").unwrap();
+    let target = sentinel_path(&dir, 12);
+    assert_eq!(target.file_name().unwrap(), "sentinel-12.json");
+    assert_eq!(std::fs::read_to_string(&higher).unwrap(), "higher");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -5236,6 +5288,7 @@ fn main() {
         8,
         &logger,
         Some(&accepted),
+        0,
         &[],
         &[],
         true,
@@ -5304,6 +5357,7 @@ async fn r81_f3_lang_failure_unit() {
         8,
         &logger,
         Some(&accepted),
+        0,
         &[],
         &[],
         true,
@@ -5409,6 +5463,7 @@ async fn r81_f3_rust_server_pipeline_unit() {
         8,
         &logger,
         Some(&[]),
+        0,
         &[],
         &[],
         true,
