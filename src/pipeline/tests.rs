@@ -447,6 +447,7 @@ fn covtest_config(workdir: PathBuf, worker: u8, tag: &str) -> BenchmarkConfig {
         workdir,
         eval_only: true,
         run_id: Some(format!("test_covtest_{tag}_{}", std::process::id())),
+        seed_run_id: None,
         save_results: false,
         review_model: None,
         worker,
@@ -707,6 +708,7 @@ async fn test_pipeline_cancelled_early() {
         workdir: std::env::temp_dir().join(format!("test_pipe_cancel_{}", std::process::id())),
         eval_only: true,
         run_id: Some("test_cancel_run".to_string()),
+        seed_run_id: None,
         save_results: false,
         review_model: None,
         worker: 14,
@@ -740,6 +742,7 @@ async fn test_pipeline_buffers_and_writes_console_log() {
         workdir: temp_workdir.clone(),
         eval_only: true,
         run_id: Some(run_id.clone()),
+        seed_run_id: None,
         save_results: true,
         review_model: None,
         // Dedicated worker 114: this test only asserts the archive path;

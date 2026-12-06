@@ -1928,6 +1928,88 @@ fn r103_e1_contract_check_rejects_types_and_names() {
     }
 }
 
+/// R104 F2: a bare column inside a correlated subquery resolves to the
+/// subquery's own table first; the outer table's same-named column does
+/// not hide the inner type.
+#[test]
+fn r104_f2_contract_check_correlated_types() {
+    let stmts = vec![
+        (
+            "CREATE TABLE outer_t (id INTEGER, txt INTEGER)".to_string(),
+            "create".to_string(),
+        ),
+        (
+            "CREATE TABLE inner_t (id8 INTEGER, txt TEXT)".to_string(),
+            "create".to_string(),
+        ),
+        (
+            "SELECT * FROM outer_t WHERE EXISTS (SELECT * FROM inner_t WHERE inner_t.id8 = txt)"
+                .to_string(),
+            "scenario".to_string(),
+        ),
+    ];
+    let violations = run_checker(&(0..=20).collect::<Vec<_>>(), &stmts);
+    assert!(
+        violations.iter().any(|v| {
+            v["rule"].as_str() == Some("type")
+                && v["detail"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("comparison mixes")
+        }),
+        "the correlated reference was not typed: {:?}",
+        violations
+    );
+    // The item's qualified outer reference: t.txt is TEXT, t2.id8 INTEGER.
+    let qualified = vec![
+        (
+            "CREATE TABLE t (id INTEGER, txt TEXT)".to_string(),
+            "create".to_string(),
+        ),
+        (
+            "CREATE TABLE t2 (id8 INTEGER, name TEXT)".to_string(),
+            "create".to_string(),
+        ),
+        (
+            "SELECT * FROM t WHERE EXISTS (SELECT * FROM t2 WHERE t2.id8 = t.txt)".to_string(),
+            "scenario".to_string(),
+        ),
+    ];
+    let violations = run_checker(&(0..=20).collect::<Vec<_>>(), &qualified);
+    assert!(
+        violations.iter().any(|v| {
+            v["rule"].as_str() == Some("type")
+                && v["detail"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("comparison mixes")
+        }),
+        "the qualified outer reference was not typed: {:?}",
+        violations
+    );
+    // A shadowed alias: the inner `t` names u; integer = integer is legal.
+    let shadowed = vec![
+        (
+            "CREATE TABLE t (id INTEGER, txt TEXT)".to_string(),
+            "create".to_string(),
+        ),
+        (
+            "CREATE TABLE u (id8 INTEGER, txt INTEGER)".to_string(),
+            "create".to_string(),
+        ),
+        (
+            "SELECT * FROM t WHERE EXISTS (SELECT * FROM u t WHERE t.id8 = t.txt)".to_string(),
+            "scenario".to_string(),
+        ),
+    ];
+    let violations = run_checker(&(0..=20).collect::<Vec<_>>(), &shadowed);
+    assert!(
+        violations.is_empty(),
+        "the shadowed alias was mis-resolved: {:?}",
+        violations
+    );
+}
+
 /// R103 E1: the code before rounds 99 A1, A2 and A3 fails the checker,
 /// each violation named.
 #[test]

@@ -28,6 +28,10 @@ import tempfile
 ROOT = sys.argv[1]
 args = sys.argv[2:]
 runs_dir = os.path.join(ROOT, "runs")
+# R104 F3: a regrade's run directory holds only its own cell; the career's
+# earlier phase cells stay in the main runs directory (or a named one).
+# An explicit --career-runs-dir is searched before the default.
+career_dirs = []
 rules = ""
 json_out = False
 check = False
@@ -37,16 +41,24 @@ inputs = []
 i = 0
 while i < len(args):
     a = args[i]
+    def value(option):
+        if i + 1 >= len(args):
+            print(f"[verdict-audit] {option} needs a value", file=sys.stderr)
+            raise SystemExit(2)
+        return args[i + 1]
+
     if a == "--runs-dir":
-        runs_dir = args[i + 1]; i += 2
+        runs_dir = value(a); i += 2
+    elif a == "--career-runs-dir":
+        career_dirs.append(value(a)); i += 2
     elif a == "--rules":
-        rules = args[i + 1]; i += 2
+        rules = value(a); i += 2
     elif a == "--json":
         json_out = True; i += 1
     elif a == "--check":
         check = True; i += 1
     elif a == "--waivers":
-        waivers = args[i + 1]; i += 2
+        waivers = value(a); i += 2
     elif a == "--self-test":
         do_self_test = True; i += 1
     elif a.startswith("--"):
@@ -71,6 +83,20 @@ def load_cell(path):
     st = load(os.path.join(path, "status.json"))
     if st and st.get("rollup"):
         return st["rollup"]
+    return None
+
+
+def career_cell(cid):
+    """A career cell by id, from the audit's directory or a career one."""
+    dirs = [runs_dir] + career_dirs + [os.path.join(ROOT, "runs")]
+    seen = set()
+    for d in dirs:
+        if d in seen:
+            continue
+        seen.add(d)
+        r = load_cell(os.path.join(d, cid))
+        if r:
+            return r
     return None
 
 
@@ -250,7 +276,8 @@ def waived(campaign, stage):
                     continue
                 text = open(path).read()
                 passes = len(re.findall(
-                    r"\[regrade\] " + re.escape(campaign) + r" \(pass \d+\)", text))
+                    r"\[regrade\] " + re.escape(campaign)
+                    + r" \(pass \d+(?:, [^)]*)?\)", text))
                 if passes < 2:
                     continue
             return True
@@ -331,7 +358,7 @@ def audit_campaign(name, path, rollup):
     # own ticket is the feature under test even though it failed.
     passed = {st.get("id") for st in rollup.get("stages") or [] if st.get("passed")}
     for cid in (rollup.get("career") or {}).get("cells") or []:
-        r = load_cell(os.path.join(runs_dir, cid))
+        r = career_cell(cid)
         for st in (r or {}).get("stages") or []:
             if st.get("passed"):
                 passed.add(st.get("id"))
@@ -589,8 +616,8 @@ def self_test():
     oldw = waivers
     rec = os.path.join(root, "regrade.txt")
     open(rec, "w").write(
-        "[regrade] campaign_fixture_ticket18 (pass 1): 1 difference(s)\n"
-        "[regrade] campaign_fixture_ticket18 (pass 2): 1 difference(s)\n")
+        "[regrade] campaign_fixture_ticket18 (pass 1, retest): 1 difference(s)\n"
+        "[regrade] campaign_fixture_ticket18 (pass 2, same-seed x): 1 difference(s)\n")
     wfile = os.path.join(root, "waivers.txt")
     open(wfile, "w").write("campaign_fixture_ticket18 18 %s\n" % rec)
     globals()["waivers"] = wfile
@@ -602,8 +629,48 @@ def self_test():
             % os.path.join(root, "missing-record.txt"))
         if waived("campaign_fixture_ticket18", 18):
             bad.append("a missing regrade record waived")
+        open(wfile, "w").write("campaign_fixture_ticket18 18 %s\n" % rec)
+        open(rec, "w").write(
+            "[regrade] campaign_fixture_ticket18 (pass 1, retest): 1 difference(s)\n")
+        if waived("campaign_fixture_ticket18", 18):
+            bad.append("a one-pass regrade record waived")
     finally:
         globals()["waivers"] = oldw
+    # R104 F3: the regrade's career cells can live in another runs dir;
+    # the earlier phase's passed ticket 2 makes ORDER BY legal and the
+    # failure model instead of a contract harness finding.
+    archive = os.path.join(root, "archive")
+    os.makedirs(os.path.join(archive, "campaign_f3_archive"))
+    json.dump({"stages": [{"id": 2, "title": "Sorting", "passed": True}]},
+              open(os.path.join(archive, "campaign_f3_archive", "campaign.json"), "w"))
+    repro = ("RowCount: expected 1 rows, got 1\n" + joined +
+             "   1. CREATE TABLE t (id INTEGER, s TEXT)\n"
+             "   2. INSERT INTO t VALUES (1, 'a')\n"
+             "   3. SELECT id FROM t ORDER BY id\n"
+             + tail % 3 +
+             "\nExpected:\n  ROWS 1\n  id\n  1\n  END 1\n"
+             "\nGot:\n  ROWS 1\n  id\n  2\n  END 1\n")
+    regrade_rollup = {
+        "name": "sdb-sql", "model": "m", "rules_version": rules, "phase": 3,
+        "harness_fault": None,
+        "career": {"cells": ["campaign_f3_archive", "campaign_f3_regrade"]},
+        "stages": [stage(9, "Constraints", "RowCount: expected 1 rows, got 1",
+                         repro)],
+    }
+    old_career = career_dirs
+    try:
+        globals()["career_dirs"] = [archive]
+        fs = audit_campaign("campaign_f3_regrade", archive, regrade_rollup)
+        if not fs or fs[0]["verdict"] != "model":
+            bad.append("the archive career cell was not read: %s"
+                       % (fs[0]["verdict"] if fs else "no finding"))
+        globals()["career_dirs"] = []
+        fs = audit_campaign("campaign_f3_regrade", archive, regrade_rollup)
+        if not fs or fs[0]["verdict"] != "harness":
+            bad.append("without the archive cell the passed set was not short: %s"
+                       % (fs[0]["verdict"] if fs else "no finding"))
+    finally:
+        globals()["career_dirs"] = old_career
     import shutil
     shutil.rmtree(root, ignore_errors=True)
     if bad:
