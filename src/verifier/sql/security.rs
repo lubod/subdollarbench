@@ -230,7 +230,7 @@ fn fuzz_checks(addr: &str, cfg: &SecurityConfig) -> Result<(), String> {
     let mut c = auth(addr, cfg)?;
     c.set_step("byte fuzzing");
     let mut x = 0x9E37_79B9_7F4A_7C15u64;
-    for i in 0..60usize {
+    for _ in 0..60usize {
         x ^= x << 13;
         x ^= x >> 7;
         x ^= x << 17;
