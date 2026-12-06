@@ -1532,6 +1532,26 @@ mod tests {
         drop(env);
     }
 
+    /// R105 G1: ticket 15's coverage time-out and tickets 17/19's own
+    /// infra faults are fault verdicts with 0 points, never a pass.
+    #[test]
+    fn r105_g1_infra_fault_is_never_a_pass() {
+        for stage in [15u32, 17, 19] {
+            let (passed, verdict) = main_campaign::stage_verdict(100.0, false, true, false);
+            assert!(!passed, "ticket {stage} infra fault passed");
+            assert_eq!(verdict, "fault", "ticket {stage}");
+            let (passed, verdict) = main_campaign::stage_verdict(100.0, false, false, true);
+            assert!(!passed, "ticket {stage} harness fault passed");
+            assert_eq!(verdict, "fault", "ticket {stage} harness");
+        }
+        let (passed, verdict) = main_campaign::stage_verdict(100.0, false, false, false);
+        assert!(passed);
+        assert_eq!(verdict, "pass");
+        let (passed, verdict) = main_campaign::stage_verdict(99.0, false, false, false);
+        assert!(!passed);
+        assert_eq!(verdict, "fail");
+    }
+
     /// R103-2: a non-smoke run may not seed from a saved cell and skip
     /// --chain; the paid form is refused.
     #[tokio::test]
