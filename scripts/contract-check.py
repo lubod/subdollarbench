@@ -837,6 +837,14 @@ def check_statement(sql, passed, schema):
     _refs, comma_join = table_refs(tokens)
     if comma_join and 8 not in passed:
         raise Violation("syntax", "a comma join needs ticket 8", 8)
+    # R105 G3: ticket 8 states joins over two or three tables.
+    top_refs, _top_comma = table_refs(top_level_tokens(tokens))
+    top_tables = {table for table, _alias in top_refs if table}
+    if len(top_tables) > 3:
+        raise Violation(
+            "syntax",
+            "a join uses %d tables (ticket 8: two or three)" % len(top_tables),
+        )
     for table, _alias in _refs:
         if table and table not in schema and not is_create:
             raise Violation(
