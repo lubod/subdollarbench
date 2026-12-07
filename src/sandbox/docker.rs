@@ -1183,23 +1183,25 @@ impl SandboxManager {
     /// start.sh that does not run the built binary.
     pub fn rust_workspace_violation(workdir: &Path) -> Option<String> {
         let cargo = workdir.join("Cargo.toml");
-        if !cargo.is_file() {
-            return Some("no Cargo.toml at the workspace root".to_string());
-        }
-        let Ok(text) = fs::read_to_string(&cargo) else {
-            return Some("Cargo.toml is not readable".to_string());
+        // R108 S2: a candidate can leave a link or FIFO here; never follow
+        // it and never block on it. The read is capped.
+        let Some(text) = crate::workspace::read_regular(&cargo, 1024 * 1024) else {
+            return Some(if fs::symlink_metadata(&cargo).is_ok() {
+                "Cargo.toml is not readable".to_string()
+            } else {
+                "no Cargo.toml at the workspace root".to_string()
+            });
         };
         if let Some(why) = Self::cargo_dependency_violation(&text) {
             return Some(why);
         }
         let start = workdir.join("start.sh");
-        if !start.is_file() {
-            return Some(
-                "./start.sh is missing (the Dockerfile entrypoint is not graded)".to_string(),
-            );
-        }
-        let Ok(script) = fs::read_to_string(&start) else {
-            return Some("./start.sh is not readable".to_string());
+        let Some(script) = crate::workspace::read_regular(&start, 1024 * 1024) else {
+            return Some(if fs::symlink_metadata(&start).is_ok() {
+                "./start.sh is not readable".to_string()
+            } else {
+                "./start.sh is missing (the Dockerfile entrypoint is not graded)".to_string()
+            });
         };
         if !script.contains("target/release") {
             return Some("./start.sh does not start the binary under target/release/".to_string());

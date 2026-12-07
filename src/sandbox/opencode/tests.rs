@@ -3236,3 +3236,124 @@ fn r100_b6_poisoned_lock_only_its_test() {
     let _guard = r85_env_lock();
     assert!(R85_ENV_LOCK.is_poisoned());
 }
+
+/// R108 S2: the host reads of a candidate's files never follow a link and
+/// never block on a FIFO; the profile/judge/archive/docker/opencode paths
+/// and the stale-dir sweep are all covered.
+#[test]
+fn r108_s2_host_reads_refuse_links_and_fifos() {
+    use crate::report::archive::RunArchiver;
+    use crate::report::judge::RunJudge;
+    use std::time::Duration;
+
+    fn mkfifo(path: &std::path::Path) {
+        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    }
+
+    let base = std::env::temp_dir().join(format!("r108-s2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let ws = base.join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    let secret = base.join("secret.txt");
+    std::fs::write(&secret, "HOST-ONLY\n").unwrap();
+    std::os::unix::fs::symlink(&secret, ws.join("link.rs")).unwrap();
+    mkfifo(&ws.join("fifo.rs"));
+    std::fs::write(ws.join("ok.rs"), "fn ok() {}\n").unwrap();
+
+    // The judge: the link's host text and the FIFO never reach the prompt.
+    let files = RunJudge::collect_workspace(&ws);
+    let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(!names.contains(&"link.rs"), "a link was read: {names:?}");
+    assert!(!names.contains(&"fifo.rs"), "a fifo was read: {names:?}");
+    assert!(
+        files
+            .iter()
+            .any(|(n, c)| n == "ok.rs" && c.contains("fn ok")),
+        "the regular file was not read: {files:?}"
+    );
+    assert!(
+        files.iter().all(|(_, c)| !c.contains("HOST-ONLY")),
+        "a host file leaked through a link"
+    );
+
+    // The archive copy: a link and a FIFO are skipped, the regular file is
+    // copied.
+    let dst = base.join("copy");
+    RunArchiver::copy_dir_recursive(&ws, &dst).unwrap();
+    assert!(!dst.join("link.rs").exists());
+    assert!(!dst.join("fifo.rs").exists());
+    assert_eq!(
+        std::fs::read_to_string(dst.join("ok.rs")).unwrap(),
+        "fn ok() {}\n"
+    );
+
+    // The GUI read: link and FIFO are refused; the regular file is read.
+    let runs = base.join("runs");
+    let run_ws = runs.join("run").join("workspace");
+    std::fs::create_dir_all(&run_ws).unwrap();
+    std::os::unix::fs::symlink(&secret, run_ws.join("link.rs")).unwrap();
+    mkfifo(&run_ws.join("fifo.rs"));
+    std::fs::write(run_ws.join("ok.rs"), "fn ok() {}\n").unwrap();
+    assert!(RunArchiver::get_workspace_file(&runs, "run", "link.rs").is_none());
+    assert!(RunArchiver::get_workspace_file(&runs, "run", "fifo.rs").is_none());
+    assert_eq!(
+        RunArchiver::get_workspace_file(&runs, "run", "ok.rs").as_deref(),
+        Some("fn ok() {}\n")
+    );
+
+    // The stale sweep: `.perf` is not a staging dir; `x.tmp` is.
+    let stale = base.join("stale");
+    std::fs::create_dir_all(stale.join(".perf")).unwrap();
+    std::fs::create_dir_all(stale.join("x.tmp")).unwrap();
+    RunArchiver::cleanup_stale_tmp_dirs_older_than(&stale, Duration::ZERO);
+    assert!(
+        stale.join(".perf").is_dir(),
+        "a dot directory was deleted as staging"
+    );
+    assert!(
+        !stale.join("x.tmp").exists(),
+        "the .tmp staging dir survived"
+    );
+
+    // Docker's Cargo/start read: a link or FIFO is a clear violation, not a
+    // block and not a host read.
+    let proj = base.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(
+        proj.join("Cargo.toml"),
+        "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&secret, proj.join("start.sh")).unwrap();
+    let why = crate::sandbox::docker::SandboxManager::rust_workspace_violation(&proj)
+        .expect("a start.sh link is a violation");
+    assert!(why.contains("start.sh"), "{why}");
+    assert!(!why.contains("HOST-ONLY"), "{why}");
+    std::fs::remove_file(proj.join("start.sh")).unwrap();
+    mkfifo(&proj.join("start.sh"));
+    let why = crate::sandbox::docker::SandboxManager::rust_workspace_violation(&proj)
+        .expect("a start.sh fifo is a violation");
+    assert!(why.contains("start.sh"), "{why}");
+
+    // opencode.db: a link and a FIFO are refused without blocking.
+    let mut stats = OmpSessionStats::default();
+    let mut logs = Vec::new();
+    let link_db = base.join("opencode-link.db");
+    std::os::unix::fs::symlink(&secret, &link_db).unwrap();
+    OpenCodeRunner::reconcile_db_usage(&link_db, &mut stats, "m", &mut |l| logs.push(l));
+    assert!(
+        logs.iter().any(|l| l.contains("not a regular file")),
+        "a db link was not refused: {logs:?}"
+    );
+    let fifo_db = base.join("opencode-fifo.db");
+    mkfifo(&fifo_db);
+    logs.clear();
+    OpenCodeRunner::reconcile_db_usage(&fifo_db, &mut stats, "m", &mut |l| logs.push(l));
+    assert!(
+        logs.iter().any(|l| l.contains("not a regular file")),
+        "a db fifo was not refused: {logs:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

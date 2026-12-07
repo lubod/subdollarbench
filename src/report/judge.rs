@@ -104,10 +104,18 @@ impl RunJudge {
             } else {
                 format!("{}/{}", prefix, name)
             };
-            if path.is_dir() {
+            // R108 S2: entry.file_type() is a no-follow stat; a link is
+            // skipped, and read_regular refuses a FIFO without blocking and
+            // caps the read to the budget (plus one to mark truncation).
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
                 Self::collect_dir(&path, &rel, out, budget);
-            } else if path.is_file() {
-                if let Ok(content) = std::fs::read_to_string(&path) {
+            } else if ft.is_file() {
+                if let Some(content) =
+                    crate::workspace::read_regular(&path, budget.saturating_add(1))
+                {
                     let take = (*budget).min(content.len());
                     let boundary = content.floor_char_boundary(take);
                     let mut clipped = content[..boundary].to_string();

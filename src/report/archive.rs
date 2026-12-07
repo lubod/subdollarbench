@@ -13,6 +13,11 @@ use crate::verifier::StageResult;
 /// this only ever removes genuine debris.
 pub const STAGING_STALE_AFTER: Duration = Duration::from_secs(3600);
 
+/// R108 S2: the most the harness reads or archives from one candidate
+/// file. A workspace source file is small; a larger one is refused, never
+/// read into the host unbounded.
+pub const MAX_WORKSPACE_FILE_BYTES: usize = 1024 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileInfo {
     pub name: String,
@@ -380,14 +385,15 @@ impl RunArchiver {
         serde_json::from_str::<RunManifest>(&content).ok()
     }
 
-    /// True for in-progress/stale staging dirs (`.tmp` suffix, dot dirs)
-    /// that readers must never treat as completed runs.
+    /// True for in-progress/stale staging dirs (`.tmp` suffix) that
+    /// readers must never treat as completed runs. R108 S2: a dot dir such
+    /// as `runs/.perf` is not staging and must survive the stale sweep.
     fn is_staging_dir(path: &Path) -> bool {
         let name = path
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or_default();
-        name.ends_with(".tmp") || name.starts_with('.')
+        name.ends_with(".tmp")
     }
 
     /// Remove abandoned `<id>.tmp` leftovers from crashed archives. Called on
@@ -458,15 +464,21 @@ impl RunArchiver {
             return None;
         }
         let ws_dir = runs_dir.join(clean_id).join("workspace");
-        let file_path = ws_dir.join(filename);
-        if let (Ok(can_ws), Ok(can_file)) = (ws_dir.canonicalize(), file_path.canonicalize()) {
-            if !can_file.starts_with(&can_ws) {
+        let mut cur = ws_dir.clone();
+        for part in Path::new(filename).components() {
+            let std::path::Component::Normal(p) = part else {
                 return None;
+            };
+            cur.push(p);
+            match fs::symlink_metadata(&cur) {
+                Ok(m) if m.file_type().is_symlink() => return None,
+                Ok(_) => {}
+                Err(_) => return None,
             }
-            fs::read_to_string(can_file).ok()
-        } else {
-            None
         }
+        // R108 S2: the final component was checked above; read_regular
+        // refuses a FIFO without blocking and caps the read.
+        crate::workspace::read_regular(&cur, MAX_WORKSPACE_FILE_BYTES)
     }
 
     pub fn scan_workspace_files(workspace_dir: &Path) -> Vec<FileInfo> {
@@ -516,9 +528,9 @@ impl RunArchiver {
         for entry in fs::read_dir(src)? {
             let entry = entry?;
             let ft = entry.file_type()?;
-            if ft.is_symlink() {
-                continue;
-            }
+            // R108 S2: only regular files and directories are copied. A
+            // link (ft is the link itself), FIFO or device is skipped, and
+            // a file over the cap is not copied.
             let dest_path = dst.join(entry.file_name());
             if ft.is_dir() {
                 let name = entry.file_name();
@@ -528,7 +540,14 @@ impl RunArchiver {
                 }
                 fs::create_dir_all(&dest_path)?;
                 Self::copy_dir_recursive(&entry.path(), &dest_path)?;
-            } else {
+            } else if ft.is_file() {
+                let meta = match fs::symlink_metadata(entry.path()) {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                if !meta.file_type().is_file() || meta.len() > MAX_WORKSPACE_FILE_BYTES as u64 {
+                    continue;
+                }
                 let _ = fs::copy(entry.path(), dest_path);
             }
         }
