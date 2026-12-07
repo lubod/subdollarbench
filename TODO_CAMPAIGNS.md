@@ -599,3 +599,7 @@ not planned.
   ones (ticket 18 fuzz close, ticket 15 coverage, the wrong port in
   `AGENTS.md`). Then: the bar, a canary and a muse regrade on `.55`, then the
   pilot. The `.54` free pilot continues as evidence.
+- **2026-12-07: round 106 (rules `.56`) replaces 105 as the gate before the
+  pilot** (DECISIONS #45). Then: rebuild `target/release` (still 2026-12-03),
+  the `.56` bar, canary, regrade and audit, then the muse pilot on the
+  operator's word. GUI deploy after round 109.

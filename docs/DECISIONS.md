@@ -1058,3 +1058,17 @@ revoked at the end); without one the ticket is an infra fault, never the
 account key. Gate `sdb-gates/aab4170b6f1a.ready.txt` PASS; read-only review,
 no blocker. Not yet seen in a real cell: check the first pilot ticket's
 `[KEY] minted` line and that the key is revoked.
+
+## 45. The second external review: four rounds before publishing, anti-cheat after the line-up (2026-12-07)
+
+Operator, 2026-12-07, "yes to all" on the reviewer's plan:
+- **Round 106 (rules `.56`)** completes the `.55` fixes (the psql check,
+  an infra fault ending its ticket, ticket 18's send-side close and limit,
+  ticket 15's marked coverage line and hanging suite). No paid cell before
+  it merges.
+- **Rounds 107-109** (tools, host safety, web UI) run alongside the pilot
+  and the line-up; **the GUI deploy waits for round 109**.
+- **Round 110** (reporting) before anything is published.
+- **Round 111 (rules `.57`, anti-cheat)** after the line-up, so line-up
+  careers then rerun under `.57`; until then round 107's audit flags the
+  known cheating forms for a manual check.

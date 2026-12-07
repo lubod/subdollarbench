@@ -104,3 +104,9 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [103](103.md) | Find grader bugs before paid runs | merged |
 | [104](104.md) | The free-ladder tools, after their first use | merged |
 | [105](105.md) | Grading fixes before the paid pilot (rules .55) | merged |
+| [106](106.md) | The .55 grading follow-ups (rules .56) | open |
+| [107](107.md) | The test tools, second pass | draft |
+| [108](108.md) | Host safety | draft |
+| [109](109.md) | The web UI | draft |
+| [110](110.md) | Reporting and statistics | draft |
+| [111](111.md) | Anti-cheat and verifier rigour (rules .57, after the line-up) | draft |
