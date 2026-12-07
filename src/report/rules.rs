@@ -15,6 +15,35 @@ use std::path::{Path, PathBuf};
 mod graded_hash;
 
 /// Bump this whenever grading changes. History:
+/// - `2026-12-07.56`: round 106, the `.55` grading follow-ups from a
+///   second external review (2026-12-07, `4200487..f98cb06`), checked by
+///   the reviewer against the code; no `.55` paid cell had run. (H1)
+///   Ticket 20's stock psql check runs in a named, run-labeled container
+///   with `PGCONNECT_TIMEOUT` and an inner `timeout`, and the host waits
+///   with both pipes drained: a candidate's PG server that accepts and
+///   never answers is the model's ticket-20 failure, only a docker that
+///   misses the host cap is infra, and the killed run's container is
+///   removed. (H2) An infra fault in a ticket's own late check ends its
+///   checks: the faulting stage is red before `pass_rate` is computed
+///   (never a 100% `solved` manifest) and no sentinel is written. (H3) A
+///   connection close seen on the next send after `ERR syntax` reconnects
+///   like one seen on the read, so ticket 18's fuzzing does not fail a
+///   server that closes cleanly. (H4) Ticket 18's `ERR limit` has an
+///   upper bound: after the 5 s statement plus the 1 s margin it fails
+///   like a late answer; table `d`, loaded but unjoined, is gone. (H5)
+///   The harness's coverage line and suite markers carry a per-run random
+///   token, so a test printing `coverage: 99.9%` cannot set the reading,
+///   and a time-out of the model's own `cargo test` is ticket 15's
+///   failure, not a fault that holds the grid.
+///   Why: the second review found three `.55` fixes incomplete and two
+///   scoring/holding gaps — operator, 2026-12-07: "yes to all".
+///   Score impact: an infra-faulted ticket now scores 0 points and is
+///   never `solved`; a stalled PG server and a hanging suite can lose
+///   points as the model's failures instead of holding the grid; a close
+///   after `ERR syntax` and a spoofed coverage line no longer fail
+///   wrongly; ticket 18's limit can no longer pass arbitrarily late.
+///   Careers restart at phase 1 under `.56`; the score rules, tiers and
+///   cap are unchanged.
 /// - `2026-12-05.55`: round 105's grading fixes from the external review
 ///   (2026-12-05, checked by the reviewer and a read-only verifier; no
 ///   `.54` paid cell had run). (G1) A ticket whose own check hit an
@@ -1014,7 +1043,7 @@ mod graded_hash;
 /// - `2026-09-22.2`: DNS candidate joins run network (ref-dns reachable);
 ///   fail-fast forwarding guidance in the DNS prompt; stage-5 latency logging.
 ///
-pub const RULES_VERSION: &str = "2026-12-05.55";
+pub const RULES_VERSION: &str = "2026-12-07.56";
 
 /// R27 F3: the rules-page statement of the cap's price basis. Kept as a
 /// constant so the page, the proposal and the test cannot drift.
