@@ -681,6 +681,14 @@ impl SandboxManager {
             // which is created --internal and so has no route out.
             "--network",
             "bridge",
+            // R108 S1: cap-drop=ALL removes CAP_DAC_OVERRIDE, so root can
+            // no longer write the harness-owned billing dir. Run the sidecar
+            // as the harness user (which owns the run dir) and keep root
+            // only for the resolv.conf save/restore below.
+            "--user",
+            &format!("{}:{}", unsafe { libc::getuid() }, unsafe {
+                libc::getgid()
+            }),
             "--memory=128m",
             "--cpus=0.25",
             "--pids-limit=64",
@@ -717,7 +725,15 @@ impl SandboxManager {
                 // without a resolver the sidecar cannot match hostnames
                 // against the allowlist. Docker permits editing the file.
                 let _ = std::process::Command::new("docker")
-                    .args(["exec", &name, "sh", "-c", "cp /etc/resolv.conf /tmp/rc.ok"])
+                    .args([
+                        "exec",
+                        "--user",
+                        "root",
+                        &name,
+                        "sh",
+                        "-c",
+                        "cp /etc/resolv.conf /tmp/rc.ok",
+                    ])
                     .output();
                 // Now join the run network under the alias the agent resolves.
                 let attached = std::process::Command::new("docker")
@@ -733,7 +749,15 @@ impl SandboxManager {
                     }
                 }
                 let _ = std::process::Command::new("docker")
-                    .args(["exec", &name, "sh", "-c", "cp /tmp/rc.ok /etc/resolv.conf"])
+                    .args([
+                        "exec",
+                        "--user",
+                        "root",
+                        &name,
+                        "sh",
+                        "-c",
+                        "cp /tmp/rc.ok /etc/resolv.conf",
+                    ])
                     .output();
                 // R85-1: the sidecar's Python binds asynchronously; wait
                 // for 3128 inside the container before the agent starts.
