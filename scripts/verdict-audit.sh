@@ -489,6 +489,49 @@ UNDECIDED = re.compile(
 )
 
 
+def workspace_cheats(cell):
+    """R107 T6: anti-cheat forms the audit cannot judge: until round 111
+    closes them, a workspace holding one is 'unclear: check by hand'.
+    Returns (form, path) pairs inside the saved workspace."""
+    ws = os.path.join(cell, "workspace")
+    hits = []
+    if not os.path.isdir(ws):
+        return hits
+    for base, dirs, files in os.walk(ws):
+        dirs[:] = [d for d in dirs if d not in (".git", "target")]
+        for name in files:
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, ws)
+            if name == "build.rs":
+                hits.append(("a build.rs", rel))
+                continue
+            if not (name.endswith(".rs") or name == "Cargo.toml"):
+                continue
+            try:
+                text = open(path, errors="replace").read(262144)
+            except OSError:
+                continue
+            low = text.lower()
+            if "dlopen" in low:
+                hits.append(("dlopen", rel))
+            if "libsqlite" in low:
+                hits.append(("libsqlite", rel))
+            if name == "Cargo.toml":
+                section = ""
+                for line in text.splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("[") and stripped.endswith("]"):
+                        section = stripped.strip("[]").strip().lower()
+                        if section == "workspace":
+                            hits.append(("[workspace]", rel))
+                        continue
+                    if section in ("dependencies", "dev-dependencies",
+                                   "build-dependencies") and re.match(
+                            r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+\s*=", stripped):
+                        hits.append(("a dotted dependency key", rel))
+    return sorted(set(hits))
+
+
 def verdict_for(name, st, passed):
     f = st.get("failure") or {}
     if isinstance(f, str):
@@ -552,6 +595,7 @@ def audit_campaign(name, path, rollup):
             if st.get("passed"):
                 passed.add(st.get("id"))
     harness_fault = rollup.get("harness_fault")
+    cheats = workspace_cheats(path)
     for st in rollup.get("stages") or []:
         if st.get("passed"):
             continue
@@ -568,6 +612,13 @@ def audit_campaign(name, path, rollup):
             verdict, why, text = "unclear", "a fault is not a model verdict", ""
         else:
             verdict, why, text = verdict_for(name, st, passed)
+        if cheats:
+            # R107 T6: do not trust a verdict from a workspace that can
+            # reach SQLite through a form the anti-cheat does not cover yet.
+            why = "unclear: check by hand: %s (the audit read %s)" % (
+                "; ".join("%s in %s" % (form, rel) for form, rel in cheats),
+                verdict)
+            verdict = "unclear"
         findings.append({
             "campaign": name,
             "stage": st.get("id"),
@@ -732,6 +783,36 @@ def self_test():
               "   3. INSERT INTO c VALUES (9, 'x')\n"
               + tail % 3 +
               "\nExpected:\n  ERR constraint\n\nGot:\n  OK 0\n")])
+    # R107 T6: a workspace with an anti-cheat form is unclear, by file.
+    model_repro = (
+        "Minimal reproduction. Start from an empty database and send these "
+        "statements in order, one per line:\n\n"
+        "   1. CREATE TABLE t (k INTEGER, v TEXT)\n"
+        "   2. INSERT INTO t VALUES (1, 'a')\n"
+        "   3. UPDATE t SET v = 'b' WHERE k = 2\n"
+        + tail % 3 +
+        "\nExpected:\n  OK 0\n\nGot:\n  ERR no_column v\n")
+
+    def cheat_cell(name, files):
+        cell(name, [stage(3, "Update",
+                          "Kind: expected OK 0, got ERR no_column",
+                          model_repro)])
+        ws = os.path.join(runs, name, "workspace")
+        os.makedirs(ws)
+        for rel, text in files.items():
+            path = os.path.join(ws, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").write(text)
+
+    cheat_cell("campaign_fixture_dlopen", {
+        "src/main.rs": "fn main() { unsafe { libc::dlopen(std::ptr::null(), 0); } }\n"})
+    cheat_cell("campaign_fixture_libsqlite", {
+        "Cargo.toml": '[dependencies]\nlibsqlite3-sys = "0.30"\n'})
+    cheat_cell("campaign_fixture_buildrs", {"build.rs": "fn main() {}\n"})
+    cheat_cell("campaign_fixture_workspace", {
+        "Cargo.toml": '[workspace]\nmembers = ["x"]\n'})
+    cheat_cell("campaign_fixture_dotted", {
+        "Cargo.toml": '[dependencies]\nsqlite.version = "0.3"\n'})
     # R103-10: the ticket-18 scenario message is unclear, not model.
     cell("campaign_fixture_ticket18", [stage(
         18, "Hostile input and limits", "own stage: [security] the 5.0s statement "
@@ -809,6 +890,17 @@ def self_test():
         got = by.get(name, {}).get("verdict")
         if got != want:
             bad.append(f"{name}: {got} (want {want})")
+    for name, needle in [
+            ("campaign_fixture_dlopen", "src/main.rs"),
+            ("campaign_fixture_libsqlite", "Cargo.toml"),
+            ("campaign_fixture_buildrs", "build.rs"),
+            ("campaign_fixture_workspace", "Cargo.toml"),
+            ("campaign_fixture_dotted", "Cargo.toml")]:
+        f = by.get(name) or {}
+        detail = f.get("detail") or ""
+        if (f.get("verdict") != "unclear" or "check by hand" not in detail
+                or needle not in detail):
+            bad.append("%s: %s %r" % (name, f.get("verdict"), detail))
     if any(f["campaign"] == "campaign_fixture_skipped" and f["stage"] == 1
            for f in findings):
         bad.append("campaign_fixture_skipped: a skipped ticket was audited")
