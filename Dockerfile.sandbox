@@ -97,7 +97,7 @@ RUN chown -R ubuntu:ubuntu /workspace \
 # replace the symlink with a wrapper that runs it through the private
 # runtime above, so `bun` stays off the candidate's PATH.
 ARG OMP_VERSION=18.18.3
-RUN npm install -g @oh-my-pi/pi-coding-agent@${OMP_VERSION} \
+RUN npm install -g "@oh-my-pi/pi-coding-agent@${OMP_VERSION}" \
     && rm -f /usr/local/bin/omp \
     && printf '#!/bin/sh\nexec /opt/omp-runtime/bin/bun /usr/local/lib/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js "$@"\n' \
         > /usr/local/bin/omp \

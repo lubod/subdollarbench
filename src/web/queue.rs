@@ -14,7 +14,6 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
 use tokio::sync::broadcast;
 /// Read-through from the engine in GUI-proxy mode.
 /// Returns Some(response) when proxied; None in single-process mode.
@@ -28,11 +27,8 @@ pub async fn proxy_read(state: &AppState, path: &str, query: &str) -> Option<Res
         path,
         query
     );
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap_or_default();
-    match client.get(&url).send().await {
+    // R109 W3: the state's one client; no per-poll pool.
+    match state.http.get(&url).send().await {
         Ok(resp) => {
             let status = resp.status();
             let headers = resp.headers().clone();
@@ -644,10 +640,7 @@ pub async fn proxy_mutation(
         return None;
     }
     let url = format!("{}{}", state.engine_url.trim_end_matches('/'), path);
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .unwrap_or_default();
+    let client = &state.http;
     let mut rb = match method {
         "DELETE" => client.delete(&url),
         _ => client.post(&url),
@@ -1521,12 +1514,10 @@ pub async fn execute_run_body(
             reference_fixture: false,
         };
 
-        let pipe_res = BenchmarkPipeline::execute(
-            pipe_config,
-            logger.clone(),
-            Some(state.cancel_requested.clone()),
-        )
-        .await;
+        // R109 W4: per-run cancel uses this run's own flag; a global
+        // stop-all also aborts the worker handles.
+        let pipe_res =
+            BenchmarkPipeline::execute(pipe_config, logger.clone(), Some(run_cancel.clone())).await;
 
         match pipe_res {
             Ok(output) => {
@@ -2153,8 +2144,11 @@ pub fn push_queue_item(state: &AppState, kind: QueueKind) -> String {
         .cloned()
     {
         let sid = id.clone();
+        // R109 W2: the in-memory entry keeps the key for dispatch; the
+        // durable mirror must not store it in bench.db.
+        let stored = item.redacted();
         db_mirror(state, "enqueue", move |store| {
-            db_try(&format!("enqueue {sid}"), store.enqueue_run(&item));
+            db_try(&format!("enqueue {sid}"), store.enqueue_run(&stored));
         });
     }
     if !evicted.is_empty() {
@@ -2384,6 +2378,7 @@ mod tests {
             store: Arc::new(tempfile_mem_store()),
             db_fallback: false,
             engine_url: String::new(),
+            http: reqwest::Client::new(),
         }
     }
 
@@ -2615,7 +2610,8 @@ mod tests {
             .lock()
             .unwrap()
             .push_back(running_item("q_handle"));
-        let handle = tokio::spawn(async { tokio::time::sleep(Duration::from_millis(30)).await });
+        let handle =
+            tokio::spawn(async { tokio::time::sleep(std::time::Duration::from_millis(30)).await });
         state.worker_handles.lock().unwrap().insert(0, handle);
         assert_eq!(reconcile_queue(&state), 0);
         assert_eq!(state.queue.lock().unwrap()[0].status, QueueStatus::Running);
@@ -2765,6 +2761,40 @@ mod tests {
         let id = push_queue_item(&state, run_kind("redis"));
         assert!(id.starts_with('q'));
         assert_eq!(state.queue.lock().unwrap().len(), 1);
+    }
+
+    /// R109 W2: the in-memory queue keeps the caller's key for dispatch,
+    /// but bench.db must not store it.
+    #[test]
+    fn r109_w2_queue_stores_no_key() {
+        let state = test_state();
+        let mut req = test_queue_item("fixture").run_request().unwrap().clone();
+        let secret = "sk-or-v1-r109-queue-secret-0000000000000000";
+        req.api_key = Some(secret.to_string());
+        let id = push_queue_item(&state, QueueKind::Run(req));
+        let stored = state
+            .store
+            .load_queue(true)
+            .into_iter()
+            .find(|i| i.id == id)
+            .expect("the mirrored row");
+        assert!(
+            stored.run_request().unwrap().api_key.is_none(),
+            "bench.db stored the API key"
+        );
+        let mem = state
+            .queue
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+            .expect("the in-memory item");
+        assert_eq!(
+            mem.run_request().unwrap().api_key.as_deref(),
+            Some(secret),
+            "dispatch lost the key"
+        );
     }
 
     #[test]

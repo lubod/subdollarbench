@@ -4701,7 +4701,6 @@ function copyRunId() {
       if (res.ok) { checkBreaker(); refreshQueue(); }
       else alert('Resume failed');
     }
-    setInterval(() => { refreshBoard(); }, 4000);
     loadRulesVersion().then(() => { applyHash(); refreshBoard(); });
     refreshQueue();
     fetchOmpStatus();

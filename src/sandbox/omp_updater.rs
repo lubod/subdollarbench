@@ -157,6 +157,20 @@ pub async fn check_status(force_refresh: bool) -> OmpVersionStatus {
     status
 }
 
+/// R109 W2: the build arg accepts a version number only. A space, `;`,
+/// `$(...)`, quote or newline must never reach `docker build`.
+pub fn valid_omp_version(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let (Some(a), Some(b), Some(c), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    [a, b, c]
+        .iter()
+        .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
 pub async fn update_sandbox_image(target_version: Option<&str>) -> Result<OmpVersionStatus> {
     if IS_UPDATING.swap(true, Ordering::SeqCst) {
         return Err(anyhow!("Sandbox update is already in progress"));
@@ -171,7 +185,12 @@ pub async fn update_sandbox_image(target_version: Option<&str>) -> Result<OmpVer
     let _guard = ResetOnDrop;
 
     let target_ver = match target_version {
-        Some(v) => v.to_string(),
+        Some(v) => {
+            if !valid_omp_version(v) {
+                return Err(anyhow!("invalid OMP version {v:?} (want N.N.N)"));
+            }
+            v.to_string()
+        }
         None => match fetch_latest_npm_version().await {
             Ok(v) => v,
             Err(_) => "latest".to_string(),
