@@ -766,16 +766,16 @@ fn test_prune_skips_attached_networks_by_container_count() {
 fn test_prune_age_gate() {
     // 0 containers + old timestamp = stale.
     assert!(SandboxManager::network_is_stale(
-        "0 2020-01-01 00:00:00.000 +0000 UTC"
+        "0\t2020-01-01 00:00:00.000 +0000 UTC"
     ));
     // Attached containers never stale, however old.
     assert!(!SandboxManager::network_is_stale(
-        "2 2020-01-01 00:00:00.000 +0000 UTC"
+        "2\t2020-01-01 00:00:00.000 +0000 UTC"
     ));
     // Young empty network = not yet attached (parallel workers), keep.
     // Far-future timestamp is always young.
     assert!(!SandboxManager::network_is_stale(
-        "0 2999-01-01 00:00:00.000 +0000 UTC"
+        "0\t2999-01-01 00:00:00.000 +0000 UTC"
     ));
     // Unparseable fails closed.
     assert!(!SandboxManager::network_is_stale(""));

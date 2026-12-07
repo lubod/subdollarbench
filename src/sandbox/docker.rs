@@ -1766,7 +1766,7 @@ impl SandboxManager {
                 "inspect",
                 net,
                 "--format",
-                "{{len .Containers}} {{.Created}}",
+                "{{len .Containers}}\t{{.Created}}",
             ])
             .output();
         let text = match out {
@@ -1791,7 +1791,7 @@ impl SandboxManager {
                     "inspect",
                     id,
                     "--format",
-                    "{{len .Containers}} {{.Created}}",
+                    "{{len .Containers}}\t{{.Created}}",
                 ])
                 .output();
             let count_out = match inspect {
@@ -1810,20 +1810,43 @@ impl SandboxManager {
         output.split_whitespace().collect()
     }
 
+    /// R108 S5: an inspect line's fields, tab-separated so the Created
+    /// timestamp's spaces cannot shift the label into the wrong token.
+    /// Accepts the two-field form (count + Created) with an empty label.
+    fn network_inspect_fields(inspect_output: &str) -> Option<(u64, String, String)> {
+        let line = inspect_output.trim_end_matches(['\n', '\r']);
+        let mut parts = line.splitn(3, '\t');
+        let count: u64 = parts.next()?.trim().parse().ok()?;
+        let created = parts.next()?.trim().to_string();
+        let label = parts.next().unwrap_or("").trim().to_string();
+        Some((count, created, label))
+    }
+
+    /// R108 S5: a network is pruned only when its label names no live run
+    /// AND it is empty and old. The label is read by name, not by token.
+    fn should_prune_network(
+        inspect_output: &str,
+        live_ids: &std::collections::HashSet<String>,
+    ) -> bool {
+        let Some((_count, _created, label)) = Self::network_inspect_fields(inspect_output) else {
+            return false;
+        };
+        if Self::run_matches_live(&label, live_ids) {
+            return false;
+        }
+        Self::network_is_stale(inspect_output)
+    }
+
     /// True only when the inspect line shows 0 containers AND a Created
     /// timestamp older than NETWORK_STALE_AGE_SECS. Anything else (attached,
     /// young, or unparseable) means "do not touch".
     fn network_is_stale(inspect_output: &str) -> bool {
-        let mut parts = inspect_output.split_whitespace();
-        let count: u64 = match parts.next().and_then(|t| t.parse().ok()) {
-            Some(c) => c,
-            None => return false,
+        let Some((count, created, _label)) = Self::network_inspect_fields(inspect_output) else {
+            return false;
         };
         if count != 0 {
             return false;
         }
-        // Remaining tokens form the Created timestamp ("2026-09-09 05:22:07.063 +0000 UTC").
-        let created = parts.collect::<Vec<_>>().join(" ");
         // Parse leniently: compare lexicographically against (now - age) in the
         // same layout. Unparseable -> fail closed (not stale).
         let age_boundary = std::time::SystemTime::now()
@@ -1937,18 +1960,14 @@ impl SandboxManager {
                     "inspect",
                     id,
                     "--format",
-                    "{{len .Containers}} {{.Created}} {{index .Labels \"sdb.run\"}}",
+                    "{{len .Containers}}\t{{.Created}}\t{{index .Labels \"sdb.run\"}}",
                 ])
                 .output();
             let text = match detail {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
                 _ => continue,
             };
-            let label = text.split_whitespace().nth(2).unwrap_or("");
-            if Self::run_matches_live(label, live_ids) {
-                continue;
-            }
-            if !Self::network_is_stale(&text) {
+            if !Self::should_prune_network(&text, live_ids) {
                 continue;
             }
             let _ = Command::new("docker").args(["network", "rm", id]).output();
@@ -2198,14 +2217,26 @@ impl Drop for RunGuard {
             let _ = Command::new("docker").args(&args).output();
         }
         Self::prune_files(&self.manager);
-        // Own network ONLY when it holds zero containers. Never
-        // remove_network_retrying here: its disconnect loop force-detaches
-        // endpoints by name and murdered the sibling (guardproof-b lived on
-        // A's network because the test attached both probes to it — the
-        // disconnect took B's endpoint down with the net).
-        // Batchref nets belong to BatchRef::finish, never to a trial guard.
-        if !SandboxManager::network_in_use_or_young(&self.manager.network_name()) {
-            SandboxManager::remove_network_retrying(&self.manager.network_name());
+        // R108 S5: this guard is the run's end, so its own empty network
+        // goes now, not only after NETWORK_STALE_AGE. A plain `network rm`
+        // refuses attached endpoints, so a live sibling attached to this
+        // net is never detached; the next prune gets it after the age.
+        let net = self.manager.network_name();
+        let count = Command::new("docker")
+            .args([
+                "network",
+                "inspect",
+                &net,
+                "--format",
+                "{{len .Containers}}",
+            ])
+            .output();
+        if let Ok(o) = count {
+            if o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "0" {
+                let _ = Command::new("docker")
+                    .args(["network", "rm", &net])
+                    .output();
+            }
         }
     }
 }
@@ -2397,6 +2428,46 @@ mod live_docker_cov_tests {
     /// reaping (own label value only) plus the exact names this instance can
     /// have created, its own network, and its marker files. Deliberately not
     /// a global sweep, so sibling test processes and live runs are untouched.
+    /// R108 S5: a test-created subnet holder removes itself on unwind, and
+    /// carries the run label so the stale prune can find it after a hard
+    /// kill.
+    struct SubnetHolder {
+        name: String,
+    }
+
+    impl SubnetHolder {
+        fn create(name: &str, subnet: &str, run: &str) -> Option<String> {
+            let _ = Command::new("docker")
+                .args(["network", "rm", name])
+                .output();
+            let out = Command::new("docker")
+                .args([
+                    "network",
+                    "create",
+                    "--label",
+                    &format!("sdb.run={run}"),
+                    "--subnet",
+                    subnet,
+                    name,
+                ])
+                .output()
+                .ok()?;
+            if out.status.success() {
+                None
+            } else {
+                Some(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            }
+        }
+    }
+
+    impl Drop for SubnetHolder {
+        fn drop(&mut self) {
+            let _ = Command::new("docker")
+                .args(["network", "rm", self.name.as_str()])
+                .output();
+        }
+    }
+
     struct InstanceCleanup {
         id: String,
     }
@@ -2567,6 +2638,70 @@ mod live_docker_cov_tests {
         sm.cleanup();
     }
 
+    /// R108 S5: the network clean-up rules. The label is read by name from
+    /// the tab-separated inspect line (a stale live run survives, a stale
+    /// dead one is pruned); the run-end guard removes its own empty network
+    /// even when young; the subnet holder is labelled and gone after a panic.
+    #[test]
+    fn r108_s5_network_cleanup() {
+        use std::collections::HashSet;
+        let stale_live = "0\t2020-01-01 00:00:00.000 +0000 UTC\tlive-run";
+        let stale_dead = "0\t2020-01-01 00:00:00.000 +0000 UTC\tdead-run";
+        assert_eq!(
+            SandboxManager::network_inspect_fields(stale_live)
+                .expect("fields")
+                .2,
+            "live-run"
+        );
+        let mut live = HashSet::new();
+        live.insert("live-run".to_string());
+        assert!(
+            !SandboxManager::should_prune_network(stale_live, &live),
+            "a stale network with a live label must survive"
+        );
+        assert!(
+            SandboxManager::should_prune_network(stale_dead, &live),
+            "a stale network with a dead label must be pruned"
+        );
+        assert!(
+            !SandboxManager::should_prune_network(
+                "2\t2020-01-01 00:00:00.000 +0000 UTC\tdead-run",
+                &live
+            ),
+            "an attached network is never pruned"
+        );
+
+        // A live network survives the prune; the run-end guard removes its
+        // own empty network below the old staleness age.
+        let id = id_for("s5live");
+        let _cleanup = InstanceCleanup::new_guard(&id);
+        let sm = SandboxManager::with_id(&id);
+        assert!(sm.ensure_network().is_ok());
+        let net = sm.network_name();
+        let mut ids = HashSet::new();
+        ids.insert(id.clone());
+        SandboxManager::prune_labeled_networks_except(&ids);
+        assert!(exists(&net), "the live run's network was pruned");
+        {
+            let _guard = RunGuard::new(SandboxManager::with_id(&id));
+        }
+        assert!(!exists(&net), "the run-end guard left its empty network");
+
+        // The subnet holder is labelled and removed when its test panics.
+        let holder = format!("covtest-subnet-holder-{}-s5", std::process::id());
+        let subnet = SandboxManager::run_subnet_attempt(&holder, 0);
+        let result = std::panic::catch_unwind(|| {
+            let _h = SubnetHolder {
+                name: holder.clone(),
+            };
+            let err = SubnetHolder::create(&holder, &subnet, "s5-holder");
+            assert!(err.is_none(), "subnet holder create: {err:?}");
+            panic!("subnet test failed");
+        });
+        assert!(result.is_err(), "the synthetic failure did not unwind");
+        assert!(!exists(&holder), "the subnet holder leaked after a panic");
+    }
+
     /// Deterministic subnet collision: the first-attempt subnet is leased to
     /// the test, so `ensure_network` must bump the wheel and still succeed
     /// instead of failing or launching without a network.
@@ -2579,15 +2714,21 @@ mod live_docker_cov_tests {
         let net = sm.network_name();
         let blocked = SandboxManager::run_subnet_attempt(&net, 0);
         let holder = format!("covtest-subnet-holder-{}", std::process::id());
-        let _ = docker(&["network", "rm", holder.as_str()]);
-        let created = docker(&["network", "create", "--subnet", &blocked, holder.as_str()]);
-        if !created.status.success() {
+        let _holder = SubnetHolder {
+            name: holder.clone(),
+        };
+        let created_err = SubnetHolder::create(
+            &holder,
+            &blocked,
+            &format!("covtest-holder-{}", std::process::id()),
+        );
+        if created_err.is_some() {
             // The deterministic attempt-0 subnet is already leased (usually
             // a live run's network): ensure_network hits the same collision
             // branch, so the assertion below still proves the retry.
             eprintln!(
                 "holder create skipped, subnet already leased: {}",
-                String::from_utf8_lossy(&created.stderr).trim()
+                created_err.as_deref().unwrap_or("")
             );
         }
         assert!(
@@ -2607,7 +2748,6 @@ mod live_docker_cov_tests {
             blocked,
             "network must have moved off the leased subnet"
         );
-        let _ = docker(&["network", "rm", holder.as_str()]);
         sm.cleanup();
         SandboxManager::remove_network_retrying(&net);
     }
