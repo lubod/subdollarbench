@@ -1038,7 +1038,9 @@ tool_canned_1="${SDB_MODEL_CHECK_TOOL_SESSION_JSON_1:-}"
 tool_canned_2="${SDB_MODEL_CHECK_TOOL_SESSION_JSON_2:-}"
 key="${OPENROUTER_API_KEY:-}"
 
-if [[ -z "$session_file" ]]; then
+# A canned run (an omp session file or an opencode db) calls no model and
+# needs no key: CI has none (2026-12-07, the first CI run of the self-tests).
+if [[ -z "$session_file" && -z "${SDB_MODEL_CHECK_OPENCODE_DB:-}" ]]; then
     # The repo .env is the source of truth for the cell key. A stale shell
     # key can be inference-only: live 2026-11-09, the generation API
     # answered 401 to the shell's key while .env's key worked. Prefer
