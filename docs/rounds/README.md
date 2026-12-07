@@ -110,3 +110,6 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [109](109.md) | The web UI | draft |
 | [110](110.md) | Reporting and statistics | draft |
 | [111](111.md) | Anti-cheat and verifier rigour (rules .57, after the line-up) | draft |
+| [112](112.md) | omp gets its own home per run (R102-18) | draft |
+| [113](113.md) | The regrade replays each ticket on its own code (R104-3) | draft |
+| [114](114.md) | Split the large modules | draft |
