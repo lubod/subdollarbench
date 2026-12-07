@@ -12,11 +12,17 @@ file src/config.rs
 file Dockerfile.sandbox
 file rust-toolchain.toml
 file src/pipeline.rs
+file src/grading.rs
+file src/main_campaign.rs
+file src/hostgit.rs
+file src/workspace.rs
 file src/campaign.rs
+file src/campaign/health.rs
 file src/scoring.rs
 file src/report/leaderboard.rs
 file src/bench/mod.rs
 file extensions/bench-policy.js
+file extensions/egress_proxy.py
 dir src/verifier
 dir src/prompts
 dir src/cost
