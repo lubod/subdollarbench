@@ -1473,8 +1473,11 @@ impl SandboxManager {
         // R108 S1: the candidate runs on the run's own network, not the
         // default bridge (which reaches the host's LAN). The run network is
         // internal when the egress filter is on; a graded server needs no
-        // egress.
+        // egress. An ephemeral restart manager (restart_candidate) must not
+        // arm Drop cleanup here: its drop would reap the run's containers.
+        let armed = self.needs_cleanup.load(Ordering::SeqCst);
         self.ensure_network()?;
+        self.needs_cleanup.store(armed, Ordering::SeqCst);
         let net = self.network_name();
         Self::relax_workspace_perms(workdir);
         let name = self.candidate_container_name();

@@ -72,6 +72,14 @@ fn r108_s1_grading_containers_are_confined() {
         hostgit.contains("\"--cap-drop\"") && hostgit.contains("\"no-new-privileges\""),
         "the git container is not confined"
     );
+    // The flags are docker run options, so they must precede the image;
+    // after it, Docker reads them as the container's command.
+    let cap_at = hostgit.find("--cap-drop").expect("git cap-drop");
+    let image_at = hostgit.rfind("SANDBOX_IMAGE").expect("git image");
+    assert!(
+        cap_at < image_at,
+        "the git confinement flags must come before SANDBOX_IMAGE"
+    );
     assert!(
         !docker.contains("--network=host"),
         "host networking in docker.rs"
