@@ -190,55 +190,244 @@ def encode_cell(v):
     return str(v).replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
 
 
+def mask_quoted(s):
+    """Blank single-quoted literals (same length, so offsets stay valid)."""
+    out = []
+    in_q = False
+    for ch in s:
+        if ch == "'":
+            in_q = not in_q
+            out.append(ch)
+        elif in_q:
+            out.append(" ")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def matching_close(s, open_i):
+    depth = 0
+    masked = mask_quoted(s)
+    for i in range(open_i, len(masked)):
+        if masked[i] == "(":
+            depth += 1
+        elif masked[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return None
+
+
+def split_top_level(body):
+    out, cur = [], []
+    depth = 0
+    in_q = False
+    for ch in body:
+        if ch == "'":
+            in_q = not in_q
+            cur.append(ch)
+        elif ch == "(" and not in_q:
+            depth += 1
+            cur.append(ch)
+        elif ch == ")" and not in_q:
+            depth -= 1
+            cur.append(ch)
+        elif ch == "," and not in_q and depth == 0:
+            out.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    out.append("".join(cur).strip())
+    return out
+
+
+def translate_ddl(stmt):
+    """The oracle's CREATE TABLE rewrite: STRICT, and a TEXT PRIMARY KEY
+    column is NOT NULL (src/verifier/sql/oracle.rs, translate_ddl)."""
+    trimmed = stmt.strip().rstrip(";").strip()
+    if not trimmed.upper().startswith("CREATE TABLE"):
+        return trimmed
+    masked = mask_quoted(trimmed)
+    open_i = masked.find("(")
+    if open_i < 0:
+        return trimmed
+    close = matching_close(trimmed, open_i)
+    if close is None:
+        return trimmed
+    head = trimmed[:open_i]
+    body = trimmed[open_i + 1:close]
+    tail = trimmed[close + 1:].strip()
+    if re.search(r"\bSTRICT\b", mask_quoted(tail).upper()):
+        return trimmed
+    segments = split_top_level(body)
+    table_pk = []
+    for seg in segments:
+        mu = mask_quoted(seg).upper()
+        if mu.strip().startswith("PRIMARY KEY") and "(" in seg and ")" in seg:
+            table_pk.extend(
+                n.strip().lower()
+                for n in seg[seg.find("(") + 1:seg.rfind(")")].split(",")
+            )
+    cols = []
+    for col in segments:
+        mu = mask_quoted(col).upper()
+        toks = mu.split()
+        first = toks[0] if toks else ""
+        if first in ("PRIMARY", "UNIQUE", "FOREIGN", "CHECK", "CONSTRAINT"):
+            cols.append(col)
+            continue
+        type_is_text = len(toks) > 1 and toks[1] == "TEXT"
+        is_pk = "PRIMARY KEY" in mu or (first and first.lower() in table_pk)
+        if is_pk and type_is_text and "NOT NULL" not in mu:
+            cols.append(col + " NOT NULL")
+        else:
+            cols.append(col)
+    options = "STRICT" if not tail else "STRICT, " + tail
+    return "%s(%s) %s" % (head, ", ".join(cols), options)
+
+
+def alter_if_exists(con, stmt):
+    """The oracle's ALTER ... IF [NOT] EXISTS rewrite; None is a no-op."""
+    toks = stmt.split()
+    def kw(i):
+        return toks[i].upper() if i < len(toks) else ""
+    if kw(0) != "ALTER" or kw(1) != "TABLE":
+        return stmt
+    table = toks[2] if len(toks) > 2 else ""
+    table_exists = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ? COLLATE NOCASE",
+        (table,)).fetchone() is not None
+
+    def column_exists(name):
+        return con.execute(
+            "SELECT 1 FROM pragma_table_info(?) WHERE name = ? COLLATE NOCASE",
+            (table, name)).fetchone() is not None
+
+    i = 3
+    if kw(i) == "ADD":
+        i += 1
+        if kw(i) == "COLUMN":
+            i += 1
+        if not (kw(i) == "IF" and kw(i + 1) == "NOT" and kw(i + 2) == "EXISTS"):
+            return stmt
+        if i + 3 >= len(toks):
+            return stmt
+        name = toks[i + 3]
+        sql = "ALTER TABLE %s ADD COLUMN %s" % (table, " ".join(toks[i + 3:]))
+        if not table_exists:
+            return sql
+        return None if column_exists(name) else sql
+    if kw(i) == "DROP":
+        i += 1
+        if kw(i) == "COLUMN":
+            i += 1
+        if not (kw(i) == "IF" and kw(i + 1) == "EXISTS"):
+            return stmt
+        if i + 2 >= len(toks):
+            return stmt
+        name = toks[i + 2]
+        sql = "ALTER TABLE %s DROP COLUMN %s" % (table, name)
+        if not table_exists:
+            return sql
+        return sql if column_exists(name) else None
+    return stmt
+
+
 def sqlite_err_class(e):
-    s = str(e).lower()
-    if "no such table" in s:
-        return "no_table"
-    if "no such column" in s:
-        return "no_column"
-    if "ambiguous column" in s:
-        return "ambiguous"
-    if "already exists" in s:
+    """The oracle's class table (src/verifier/sql/oracle.rs, classify),
+    in its order: the audit must read SQLite exactly as the oracle did."""
+    s = str(e)
+    low = s.lower()
+    if ("duplicate column name" in low
+            or "already another table or index with this name" in low):
         return "exists"
-    if "syntax" in s:
-        return "syntax"
-    if "unique" in s or "constraint" in s:
-        return "constraint"
-    if "datatype" in s or "cannot store" in s:
+    if low.startswith("no such table") or low.startswith("no such index"):
+        return "no_table"
+    if (low.startswith("no such column") or low.startswith("no such function")
+            or "has no column named" in low):
+        return "no_column"
+    if low.startswith("ambiguous column name"):
+        return "ambiguous"
+    if "already exists" in low:
+        return "exists"
+    if low.startswith("datatype mismatch") or "cannot store" in low:
         return "type"
-    if "wrong number of arguments" in s or "no such function" in s:
+    if "constraint failed" in low:
+        return "constraint"
+    if (low.startswith("cannot drop column") or "after drop column" in low
+            or "cannot drop primary key column" in low
+            or "cannot drop unique column" in low):
+        return "constraint"
+    if (low.startswith("syntax error") or low.startswith("near ")
+            or low.startswith("unrecognized token") or low.startswith("incomplete input")
+            or low.startswith("misuse of aggregate")
+            or "aggregate functions are not allowed" in low):
+        return "syntax"
+    if ("wrong number of arguments" in low
+            or (" values for " in low and " columns" in low)
+            or (" columns but " in low and "values were supplied" in low)
+            or "do not have the same number of result columns" in low
+            or low.startswith("sub-select returns")):
         return "arity"
-    if "within a transaction" in s or "no transaction is active" in s:
+    if ("cannot start a transaction within a transaction" in low
+            or "cannot commit - no transaction is active" in low
+            or "cannot rollback - no transaction is active" in low):
         return "txn"
-    if "locked" in s:
+    if "database is locked" in low or "database table is locked" in low:
         return "busy"
-    if "disk is full" in s or "disk i/o" in s:
+    if "database or disk is full" in low:
         return "full"
-    if "too many" in s or "too large" in s or "too big" in s or "interrupted" in s:
+    if "attempt to write a readonly database" in low:
+        return "readonly"
+    if "too many" in low:
         return "limit"
     return "other"
 
 
 def sqlite_outcome(statements):
+    """Run the repro as the oracle does: foreign_keys on, CREATE TABLE
+    translated (STRICT), ALTER IF [NOT] EXISTS rewritten against the live
+    schema, and one statement savepoint so a failed statement changes
+    nothing."""
     con = sqlite3.connect(":memory:")
     try:
-        last = None
-        last_sql = ""
-        for sql in statements:
-            last_sql = sql
-            last = con.execute(sql)
-        if last is None:
-            return None
-        if last.description is not None and not re.match(r"\s*ALTER\b", last_sql, re.I):
-            headers = tuple(d[0] for d in last.description)
-            rows = tuple(tuple(encode_cell(v) for v in row) for row in last.fetchall())
-            return ("rows", headers, rows)
-        n = last.rowcount
-        # Python's sqlite3 says -1 where the text protocol says OK 0 (DDL,
-        # BEGIN/COMMIT); it is not a difference.
-        if n is None or n < 0:
-            n = 0
-        return ("ok", n)
+        con.execute("PRAGMA foreign_keys=ON;")
+        outcome = None
+        for raw in statements:
+            sql = raw.strip().rstrip(";").strip()
+            rewritten = alter_if_exists(con, sql)
+            if rewritten is None:
+                outcome = ("ok", 0)
+                continue
+            sql = rewritten
+            stmt = translate_ddl(sql)
+            txn = re.match(
+                r"\s*(BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b", stmt, re.I)
+            if not txn:
+                con.execute("SAVEPOINT sdb_stmt")
+            try:
+                cur = con.execute(stmt)
+                read = cur.description is not None and not re.match(
+                    r"\s*ALTER\b", sql, re.I)
+                if read:
+                    headers = tuple(d[0] for d in cur.description)
+                    rows = tuple(tuple(encode_cell(v) for v in row)
+                                 for row in cur.fetchall())
+                if not txn:
+                    con.execute("RELEASE sdb_stmt")
+            except sqlite3.Error as e:
+                if not txn:
+                    con.execute("ROLLBACK TO sdb_stmt")
+                    con.execute("RELEASE sdb_stmt")
+                return ("err", sqlite_err_class(e))
+            if read:
+                outcome = ("rows", headers, rows)
+            else:
+                n = cur.rowcount
+                if n is None or n < 0:
+                    n = 0
+                outcome = ("ok", n)
+        return outcome
     except sqlite3.Error as e:
         return ("err", sqlite_err_class(e))
     finally:
@@ -530,6 +719,19 @@ def self_test():
         "   1. INSERT INTO s1c0bcc97cb1c6714_name VALUES (1,;\n"
         + tail % 1 +
         "\nExpected:\n  ERR syntax\n\nGot:\n  ERR internal statement failed\n")])
+    # R107 T2: a foreign_keys repro is graded as the oracle did: SQLite
+    # with foreign_keys=ON says constraint, Expected says constraint, and
+    # the candidate's answer differs. Without the pragma SQLite says OK 0
+    # and the audit would call the harness wrong.
+    cell("campaign_fixture_foreign_key", [
+        {"id": 9, "title": "Constraints", "passed": True},
+        stage(13, "Constraints", "own stage: a foreign key",
+              joined +
+              "   1. CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT)\n"
+              "   2. CREATE TABLE c (pid INTEGER REFERENCES p(id), name TEXT)\n"
+              "   3. INSERT INTO c VALUES (9, 'x')\n"
+              + tail % 3 +
+              "\nExpected:\n  ERR constraint\n\nGot:\n  OK 0\n")])
     # R103-10: the ticket-18 scenario message is unclear, not model.
     cell("campaign_fixture_ticket18", [stage(
         18, "Hostile input and limits", "own stage: [security] the 5.0s statement "
@@ -602,7 +804,8 @@ def self_test():
                        ("campaign_fixture_syntax", "model"),
                        ("campaign_fixture_cancelled", "unclear"),
                        ("campaign_fixture_ticket18", "unclear"),
-                       ("campaign_fixture_noblock", "unclear")]:
+                       ("campaign_fixture_noblock", "unclear"),
+                       ("campaign_fixture_foreign_key", "model")]:
         got = by.get(name, {}).get("verdict")
         if got != want:
             bad.append(f"{name}: {got} (want {want})")
@@ -611,6 +814,29 @@ def self_test():
         bad.append("campaign_fixture_skipped: a skipped ticket was audited")
     if os.path.exists(evil):
         bad.append("ATTACH was executed")
+    # R107 T2: the audit's SQLite is the oracle's: foreign_keys, the STRICT
+    # CREATE TABLE translation, and ALTER ... IF [NOT] EXISTS.
+    fk = sqlite_outcome([
+        "CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT)",
+        "CREATE TABLE c (pid INTEGER REFERENCES p(id), name TEXT)",
+        "INSERT INTO c VALUES (9, 'x')",
+    ])
+    if fk != ("err", "constraint"):
+        bad.append("foreign_keys: SQLite gave %r, the oracle constraint" % (fk,))
+    strict = sqlite_outcome([
+        "CREATE TABLE s (id INTEGER, name TEXT)",
+        "INSERT INTO s VALUES ('x', 'y')",
+    ])
+    if strict != ("err", "type"):
+        bad.append("a STRICT type refusal: SQLite gave %r, the oracle type"
+                   % (strict,))
+    ine = sqlite_outcome([
+        "CREATE TABLE t (a INTEGER, b TEXT)",
+        "ALTER TABLE t ADD COLUMN IF NOT EXISTS a INTEGER",
+    ])
+    if ine != ("ok", 0):
+        bad.append("ALTER IF NOT EXISTS: SQLite gave %r, the oracle ok 0"
+                   % (ine,))
     # R103-10: a waiver may name a two-pass regrade record; a bad or
     # missing record does not waive.
     oldw = waivers
