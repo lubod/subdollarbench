@@ -607,3 +607,7 @@ not planned.
   `target/release` -> the `.56` bar -> canary beside muse's exact replay ->
   muse career 1 (counts) -> the line-up on 3 lanes -> 110 -> publish. The
   `.54` free pilot is stopped. `.57` is the next season.
+- **2026-12-07, early `.56` check:** muse 76.0 same-seed replay on `bin-56`
+  (master `6341b09`): 4 phases, 0 differences twice, no verdict changed
+  (`sdb-gates/regrade-56-muse-same-seed.txt`). The retest was stopped in
+  phase 4 to free the host for round 107's gate (reviewer).
