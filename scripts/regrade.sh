@@ -43,20 +43,29 @@ do_self_test = False
 i = 0
 while i < len(args):
     a = args[i]
+
+    def value(option):
+        # R107 T3: a trailing flag without a value is a usage error (2),
+        # not a traceback.
+        if i + 1 >= len(args):
+            print(f"[regrade] {option} needs a value", file=sys.stderr)
+            raise SystemExit(2)
+        return args[i + 1]
+
     if a == "--runs-dir":
-        runs_dir = args[i + 1]; i += 2
+        runs_dir = value(a); i += 2
     elif a == "--twice":
         twice = True; i += 1
     elif a == "--same-seed":
         same_seed = True; i += 1
     elif a == "--worker":
-        worker = int(args[i + 1]); i += 2
+        worker = int(value(a)); i += 2
     elif a == "--bin":
-        bin_path = args[i + 1]; i += 2
+        bin_path = value(a); i += 2
     elif a == "--keep":
         keep = True; i += 1
     elif a == "--work-dir":
-        work_dir = args[i + 1]; i += 2
+        work_dir = value(a); i += 2
     elif a == "--self-test":
         do_self_test = True; i += 1
     elif a.startswith("--"):
@@ -71,6 +80,15 @@ def load(path):
         return json.load(open(path))
     except Exception:
         return None
+
+
+def state_dir_problem(d):
+    """R107 T3: a set state dir without its ladder_state.json is an error
+    naming it; no prior state is the variable being unset, not a silent
+    fallback."""
+    if d and not os.path.isfile(os.path.join(d, "ladder_state.json")):
+        return f"SDB_REGRADE_STATE_DIR {d} has no ladder_state.json"
+    return None
 
 
 def exit_code(diffs):
@@ -212,8 +230,11 @@ def regrade_cell(cell_dir, pass_no, state_dir=None, same_seed=False):
     # state, not this cell's end-of-phase ladder state (which already
     # includes the phase's later tickets and the catch-up itself). Phase
     # 1 starts from an empty state.
-    env["SDB_REGRADE_STATE_DIR"] = state_dir or os.path.join(
-        cell_dir, "__no_prior_state__")
+    # R107 T3: no prior state means the variable is unset; a set variable
+    # always names a real state dir (the binary errors on a missing file).
+    env.pop("SDB_REGRADE_STATE_DIR", None)
+    if state_dir:
+        env["SDB_REGRADE_STATE_DIR"] = state_dir
     # R104-1: a same-seed replay starts from the phase-start store (a
     # same-seed retest against the end store collides with its tables);
     # a retest keeps the saved cell's end store, as the original regrade
@@ -445,6 +466,25 @@ def self_test():
     if not seed_diffs(catch_saved["stages"], new_run["stages"]):
         print("[self-test] a changed same-seed run id was not reported", file=sys.stderr)
         return 1
+    # R107 T3: a trailing flag without a value exits 2; a set state dir
+    # without ladder_state.json is an error naming it.
+    script = os.path.join(ROOT, "scripts", "regrade.sh")
+    probe = subprocess.run(
+        [script, "--runs-dir"], capture_output=True, text=True,
+        env={**os.environ, "SDB_REGRADE_STATE_DIR": ""})
+    if probe.returncode != 2:
+        print("[self-test] a trailing --runs-dir did not exit 2: rc %d"
+              % probe.returncode, file=sys.stderr)
+        return 1
+    bad_state = os.path.join(root, "state")
+    os.makedirs(bad_state, exist_ok=True)
+    probe = subprocess.run(
+        [script, "campaign_missing"], capture_output=True, text=True,
+        env={**os.environ, "SDB_REGRADE_STATE_DIR": bad_state})
+    if probe.returncode != 2 or bad_state not in probe.stderr:
+        print("[self-test] a missing ladder_state.json was not named: rc %d: %s"
+              % (probe.returncode, probe.stderr.strip()), file=sys.stderr)
+        return 1
     shutil.rmtree(root, ignore_errors=True)
     print("[self-test] regrade differences are named, with repro; the two passes are compared")
     return 0
@@ -471,6 +511,11 @@ def mount_type(path):
 
 if do_self_test:
     raise SystemExit(self_test())
+
+problem = state_dir_problem(os.environ.get("SDB_REGRADE_STATE_DIR", ""))
+if problem:
+    print(f"[regrade] {problem}", file=sys.stderr)
+    raise SystemExit(2)
 
 os.makedirs(work_dir, exist_ok=True)
 fstype = mount_type(work_dir)
