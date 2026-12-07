@@ -64,6 +64,9 @@ grader rust-toolchain.toml
 # what runs and how a phase inherits; they are plumbing (a change needs
 # the $0 rehearsal, not a 7-hour bar).
 grader src/grading.rs
+grader src/hostgit.rs
+grader src/workspace.rs
+plumbing src/campaign/health.rs
 plumbing src/lib.rs
 plumbing src/main.rs
 plumbing src/main_campaign.rs

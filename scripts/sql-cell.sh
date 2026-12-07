@@ -116,7 +116,9 @@ self_test() {
     repo="$dir/repo"
     mkdir -p "$repo/src/cost" "$repo/src/verifier" "$repo/scripts"
     cp scripts/flake-bar.sh scripts/graded-paths.txt scripts/graded-filter.sh \
-        scripts/bar-proofs.sh scripts/long-test-lock.sh "$repo/scripts/"
+        scripts/bar-proofs.sh scripts/bar-targets.sh scripts/bar-scheduler.sh \
+        scripts/proof-map.sh scripts/proof-map.txt scripts/ready-proofs.txt \
+        scripts/live-proofs.sh scripts/long-test-lock.sh "$repo/scripts/"
     git -C "$repo" init -q
     git -C "$repo" config user.email cell@example.com
     git -C "$repo" config user.name cell

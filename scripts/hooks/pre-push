@@ -99,10 +99,15 @@ while read -r local_ref local_sha remote_ref _remote_sha; do
         already=1
     fi
 
-    if ! diff_out="$(git diff -U0 "$base" "$local_sha" 2>/dev/null)"; then
-        refuse "$ref" "cannot read the pushed range"
-        continue
+    # R107 T5: every commit in the pushed range is scanned, not the net
+    # diff of the tip: a secret added in one commit and removed in the
+    # next still travelled to the remote.
+    if [[ "$base" == "$empty_tree" ]]; then
+        commits="$(git rev-list "$local_sha" 2>/dev/null || true)"
+    else
+        commits="$(git rev-list "$base..$local_sha" 2>/dev/null || true)"
     fi
+    [[ -n "$commits" ]] || commits="$local_sha"
     allow=()
     allow_text="$(git show "$local_sha:scripts/secret-scan-fixtures.txt" 2>/dev/null || true)"
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -112,62 +117,81 @@ while read -r local_ref local_sha remote_ref _remote_sha; do
         [[ -n "$line" ]] && allow+=("$line")
     done <<<"$allow_text"
 
-    # 1) Real values first, everywhere: an added line holding a value
-    # from the repo's .env is refused even on an allowlisted path.
-    if ((${#values[@]} > 0)); then
-        file=""
-        header=0
-        check_value() {
-            local text="$1" v
-            for v in "${values[@]}"; do
-                if [[ "$text" == *"$v"* ]]; then
-                    refuse "$ref" "$file contains a value from .env"
-                    return 0
-                fi
-            done
-            return 0
-        }
-        while IFS= read -r line; do
-            case "$line" in
-                "diff --git "*)
-                    file="${line#diff --git a/}"
-                    file="${file%% b/*}"
-                    header=1
-                    ;;
-                "--- "*)
-                    # The next +++ line is the file header, not content.
-                    if ((header == 1)); then header=2; fi
-                    ;;
-                "+++ "*)
-                    if ((header == 2)); then
-                        header=0
-                    else
-                        check_value "${line#+}"
+    scan_commit() {
+        local diff_out="$2" file="" header=0 line
+        # 1) Real values first, everywhere: an added line holding a value
+        # from the repo's .env is refused even on an allowlisted path.
+        if ((${#values[@]} > 0)); then
+            check_value() {
+                local text="$1" v
+                for v in "${values[@]}"; do
+                    if [[ "$text" == *"$v"* ]]; then
+                        refuse "$ref" "$file contains a value from .env"
+                        return 0
                     fi
-                    ;;
-                "@@"*) header=0 ;;
-                "+"*) check_value "${line#+}" ;;
-            esac
-        done <<<"$diff_out"
-    fi
+                done
+                return 0
+            }
+            while IFS= read -r line; do
+                case "$line" in
+                    "diff --git "*)
+                        # R107 T5: the new path, including a rename's target.
+                        file="${line##* b/}"
+                        header=1
+                        ;;
+                    "--- "*)
+                        if ((header == 1)); then header=2; fi
+                        ;;
+                    "+++ "*)
+                        if ((header == 2)); then
+                            file="${line#+++ b/}"
+                            header=0
+                        else
+                            check_value "${line#+}"
+                        fi
+                        ;;
+                    "@@"*) header=0 ;;
+                    "+"*) check_value "${line#+}" ;;
+                esac
+            done <<<"$diff_out"
+            unset -f check_value
+        fi
 
-    # 2) The pattern, unless the path is allowlisted; the message names
-    # the file, never the matching text. R62 F5: only added lines count
-    # (`+`, not `+++`), and an already-pushed ref is not scanned at all.
-    if [[ "$already" -eq 0 ]]; then
-        while IFS= read -r file; do
-            [[ -n "$file" ]] || continue
-            allowed_path "$file" && continue
-            refuse "$ref" "$file matches a secret pattern"
-        done < <(
-            printf '%s\n' "$diff_out" | awk -v re="$secret_re" '
-                /^diff --git / { f = $3; sub(/^a\//, "", f) }
-                /^\+/ && !/^\+\+\+/ && $0 ~ re {
-                    if (f != "") { print f; f = "" }
-                }
-            ' | sort -u
-        )
-    fi
+        # 2) The pattern, unless the path is allowlisted; the message names
+        # the file, never the matching text. R62 F5: only added lines count.
+        # R107 T5: a rename's new path is what the push adds.
+        if [[ "$already" -eq 0 ]]; then
+            while IFS= read -r file; do
+                [[ -n "$file" ]] || continue
+                allowed_path "$file" && continue
+                refuse "$ref" "$file matches a secret pattern"
+            done < <(
+                printf '%s\n' "$diff_out" | awk -v re="$secret_re" '
+                    /^diff --git / {
+                        f = $4
+                        sub(/^b\//, "", f)
+                    }
+                    /^\+/ && !/^\+\+\+/ && $0 ~ re {
+                        if (f != "") { print f; f = "" }
+                    }
+                ' | sort -u
+            )
+        fi
+    }
+
+    while IFS= read -r c; do
+        [[ -n "$c" ]] || continue
+        if git rev-parse --verify --quiet "$c^" >/dev/null; then
+            cbase="$(git rev-parse "$c^")"
+        else
+            cbase="$empty_tree"
+        fi
+        if ! diff_out="$(git diff -U0 --find-renames "$cbase" "$c" 2>/dev/null)"; then
+            refuse "$ref" "cannot read $c"
+            continue
+        fi
+        scan_commit "$c" "$diff_out"
+    done <<<"$commits"
 
     # 3) Tracked files that must never be pushed (no allowlist applies).
     while IFS= read -r file; do

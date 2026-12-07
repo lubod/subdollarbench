@@ -927,6 +927,16 @@ pub async fn run(
         );
     }
 
+    // R107 T3: an explicitly set state dir is required to exist and parse.
+    let catch_up_state = if eval_only {
+        match std::env::var("SDB_REGRADE_STATE_DIR") {
+            Ok(dir) if !dir.is_empty() => Some(read_ladder_state(&dir)?),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
     let opts = CampaignRunOptions {
         campaign_id: campaign_id.clone(),
         model: model.clone(),
@@ -952,17 +962,7 @@ pub async fn run(
         } else {
             None
         },
-        catch_up_state: if eval_only {
-            std::env::var("SDB_REGRADE_STATE_DIR")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .and_then(|d| {
-                    std::fs::read_to_string(std::path::Path::new(&d).join("ladder_state.json")).ok()
-                })
-                .and_then(|t| serde_json::from_str::<campaign::LadderState>(&t).ok())
-        } else {
-            None
-        },
+        catch_up_state,
     };
 
     write_status(&cdir, "running", Some(0), None);
@@ -1282,6 +1282,24 @@ pub(crate) fn stage_verdict(
         "fail"
     };
     (passed, verdict)
+}
+
+/// R107 T3: a set `SDB_REGRADE_STATE_DIR` must name a readable ladder
+/// state; a silent None would drop the regrade's catch-up passed set.
+fn read_ladder_state(dir: &str) -> Result<campaign::LadderState> {
+    let path = std::path::Path::new(dir).join("ladder_state.json");
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        anyhow::anyhow!(
+            "SDB_REGRADE_STATE_DIR {dir}: {} is unreadable: {e}",
+            path.display()
+        )
+    })?;
+    serde_json::from_str::<campaign::LadderState>(&text).map_err(|e| {
+        anyhow::anyhow!(
+            "SDB_REGRADE_STATE_DIR {dir}: {} is not a ladder state: {e}",
+            path.display()
+        )
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2192,6 +2210,22 @@ mod tests {
         // Staging happened before the refusal.
         assert!(cdir.join("s0_full").is_dir());
         assert!(cdir.join("status.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R107 T3: a state dir without ladder_state.json is an error naming
+    /// it, not a silent None; an unparseable file is named too.
+    #[test]
+    fn r107_t3_state_dir_names_the_missing_file() {
+        let dir = tmp("state_dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let err = read_ladder_state(dir.to_str().unwrap()).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("ladder_state.json"), "{msg}");
+        assert!(msg.contains(dir.to_str().unwrap()), "{msg}");
+        std::fs::write(dir.join("ladder_state.json"), "not json").unwrap();
+        let err = read_ladder_state(dir.to_str().unwrap()).unwrap_err();
+        assert!(format!("{err:#}").contains("not a ladder state"), "{err:#}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

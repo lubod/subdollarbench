@@ -555,3 +555,94 @@ fn r90_m5_graded_key_covers_the_grade() {
         );
     }
 }
+
+/// R107 T4: the lists agree both ways. `r43_f4` checks that every
+/// fingerprint input is under the bar key; this checks the other
+/// direction: every explicit file path in `graded-paths.txt` is a
+/// fingerprint input or a named exception, and the six files the second
+/// review found missing are in both lists.
+#[test]
+fn r107_t4_graded_lists_agree() {
+    let root = crate::config::get_repo_root();
+    let text = fs::read_to_string(root.join("scripts/graded-paths.txt"))
+        .expect("scripts/graded-paths.txt is readable");
+    let mut bases: Vec<String> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        if matches!(fields.next(), Some("grader") | Some("plumbing")) {
+            if let Some(path) = fields.next() {
+                bases.push(path.to_string());
+            }
+        }
+    }
+    let hashed = graded_hash::files(&root, GRADED_MANIFEST, true);
+    // The files that define the fingerprint or the lists themselves sit
+    // outside it on purpose; every other explicit path must be hashed.
+    const EXEMPT: &[(&str, &str)] = &[
+        (
+            "src/report/rules.rs",
+            "the version and its history; the version is in the stamp",
+        ),
+        ("src/report/graded_hash.rs", "the hashing code itself"),
+        ("src/report/graded-files.txt", "the list itself"),
+        ("scripts/graded-paths.txt", "the bar key's list itself"),
+        ("build.rs", "the build-time digest"),
+        (
+            "Cargo.toml",
+            "Cargo.lock pins the dependencies; the profile stays at the default",
+        ),
+        (
+            "src/lib.rs",
+            "the library entry point; the campaign binary is main_campaign.rs",
+        ),
+        (
+            "src/main.rs",
+            "the CLI entry point; the campaign binary is main_campaign.rs",
+        ),
+    ];
+    for (rel, _why) in EXEMPT {
+        assert!(
+            !hashed.iter().any(|f| f == Path::new(rel)),
+            "{rel} is a fingerprint input now; drop its exception"
+        );
+    }
+    let mut outside = Vec::new();
+    for rel in &bases {
+        if !root.join(rel).is_file() {
+            continue;
+        }
+        if hashed.iter().any(|f| f == Path::new(rel)) {
+            continue;
+        }
+        if EXEMPT.iter().any(|(p, _)| p == rel) {
+            continue;
+        }
+        outside.push(rel.clone());
+    }
+    assert!(
+        outside.is_empty(),
+        "graded-path files outside the fingerprint and its exceptions: {outside:?}"
+    );
+    for want in [
+        "src/grading.rs",
+        "src/hostgit.rs",
+        "src/workspace.rs",
+        "src/main_campaign.rs",
+        "src/campaign/health.rs",
+        "extensions/egress_proxy.py",
+    ] {
+        assert!(
+            hashed.iter().any(|f| f == Path::new(want)),
+            "{want} is not a fingerprint input"
+        );
+        assert!(
+            bases
+                .iter()
+                .any(|b| want == b || want.starts_with(&format!("{b}/"))),
+            "{want} is not under a graded path"
+        );
+    }
+}
