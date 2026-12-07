@@ -24,7 +24,7 @@ pub fn read_regular(path: &Path, cap: usize) -> Option<String> {
     if !meta.file_type().is_file() {
         return None;
     }
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
