@@ -375,8 +375,24 @@ fn r99_a3_cancellation_verdicts() {
     );
     assert!(
         cancellation_verdict(&limit, 4.0, 5.0).is_ok(),
-        "a late ERR limit must pass"
+        "a reasonable late ERR limit must pass"
     );
+    assert!(
+        cancellation_verdict(&limit, 8.0, 5.0).is_err(),
+        "an ERR limit outside the budget must fail"
+    );
+}
+
+/// R106 H4: an ERR limit has an upper bound; 3-6 s passes, 8 s fails.
+#[test]
+fn r106_h4_limit_has_an_upper_bound() {
+    let limit = Response::Err {
+        class: "limit".to_string(),
+        text: "statement cancelled".to_string(),
+    };
+    assert!(cancellation_verdict(&limit, 3.0, 5.0).is_ok());
+    assert!(cancellation_verdict(&limit, 6.0, 5.0).is_ok());
+    assert!(cancellation_verdict(&limit, 8.0, 5.0).is_err());
 }
 
 /// R100 B4: a clean close is retryable like ERR limit; a timeout is not.
