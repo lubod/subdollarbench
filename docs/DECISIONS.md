@@ -1072,3 +1072,24 @@ Operator, 2026-12-07, "yes to all" on the reviewer's plan:
 - **Round 111 (rules `.57`, anti-cheat)** after the line-up, so line-up
   careers then rerun under `.57`; until then round 107's audit flags the
   known cheating forms for a manual check.
+
+## 46. The plan for cost and time (2026-12-07)
+
+Operator, 2026-12-07, "yes all" on the reviewer's cost/time plan:
+1. **The `.54` free pilot is stopped** (it tested replaced code and held the
+   gates to its gaps). Its runs stay as evidence.
+2. **Round 108 is trimmed** to what affects paid results (containers, archive
+   and FIFO safety, billing in the egress proxy, Docker clean-up); the
+   run-key ledger waits.
+3. **Muse's career 1 is the pilot and counts**, audited ticket by ticket.
+4. **Up to 3 lanes:** the next model's career 1 may run beside the previous
+   model's careers 2-3 (AGENTS.md, replaces "one model per go-ahead"). Each
+   model still starts on the operator's word; the stop rule halts every lane.
+5. **`.57` (round 111) is for the next season;** the `.56` line-up is not
+   re-run. Until then round 107's audit flags the known cheating forms for a
+   manual check; a career found cheating is disqualified, not the line-up.
+Also: after 107 and 108, one check cycle (the bar, then the canary beside
+muse's exact replay); rounds 109, 112-114 wait until after the line-up;
+round 110 before publishing.
+Supersedes: DECISIONS #45's ".57 after the line-up, which then reruns", and
+#43's separate muse pilot.

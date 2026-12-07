@@ -35,8 +35,8 @@ model failure.
 | 3 | **Fault injection**: socket closed mid-session, proxy gone, docker exec failing, disk fill failing, power cut in each phase, then restart; each ends as a fault or a resume, never a score | $0 | hours |
 | 4 | **Free pilot, all four phases**: phases 2-4 start from a saved strong workspace (a *seeded* start), so free models exercise tickets 7-20; two models | $0 | 2-4 days (quota) |
 | 5 | **Verdict audit**: every failed round of steps 2 and 4 is classified model / harness / unclear, with the repro checked against SQLite and the contract; any harness or unclear verdict returns to step 1 | $0 | same day |
-| 6 | **One paid pilot career** on the cheapest strong model (muse, $1.0-1.3 in `.53`, 3-5 h), audited the same way | about $1.50 | 1 day |
-| 7 | **The line-up**: per model, career 1 alone and audited, then 2-3 in parallel | paid | - |
+| 6 | **Muse's career 1** (it counts; DECISIONS #46), audited the same way | about $1.50 | 1 day |
+| 7 | **The line-up**: per model, career 1 audited, then 2-3; up to 3 lanes (the next model's career 1 beside them) | paid | - |
 
 **Exit rule for the free steps:** two rounds in a row of steps 2-5 with no
 new harness finding. **Stop rule:** a paid grid stops on the first

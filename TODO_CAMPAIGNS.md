@@ -603,3 +603,7 @@ not planned.
   pilot** (DECISIONS #45). Then: rebuild `target/release` (still 2026-12-03),
   the `.56` bar, canary, regrade and audit, then the muse pilot on the
   operator's word. GUI deploy after round 109.
+- **2026-12-07 plan (DECISIONS #46):** 107 -> 108 (trimmed) -> rebuild
+  `target/release` -> the `.56` bar -> canary beside muse's exact replay ->
+  muse career 1 (counts) -> the line-up on 3 lanes -> 110 -> publish. The
+  `.54` free pilot is stopped. `.57` is the next season.

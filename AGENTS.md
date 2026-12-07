@@ -156,17 +156,19 @@ A round's "done" record lives in its round file, not in
 
 - **Paid cells and services:** paid cells (`scripts/sql-cell.sh`,
   `campaign run`) need an explicit operator go-ahead.
-  **One model per go-ahead** (operator, 2026-11-10): a grid runs one
-  model, and the next model starts only on the operator's word after
-  the reviewer has reported the previous one. Never arm or chain a
-  second model in advance. Only the reviewer
+  **Each model on the operator's word; up to 3 lanes** (operator,
+  2026-12-07, DECISIONS #46; replaces "one model per go-ahead"): the
+  next model's career 1 may run beside the previous model's careers 2-3
+  once the operator has given that next model's word and the reviewer
+  has reported the previous model's career 1. Never arm a model without
+  its word. Only the reviewer
   restarts the services (`subdollarbench-engine`, `subdollarbench-gui`),
   on request.
 - **Before a paid grid on a new rules version** (DECISIONS #43): the
-  steps of `docs/TEST-STRATEGY.md` pass in order, ending with a paid
-  pilot career on muse. A model's career 1 runs alone and every failed
-  round is audited before careers 2-3 start in parallel. A harness
-  finding that can change a score stops the grid and every later model.
+  steps of `docs/TEST-STRATEGY.md` pass in order. Muse's career 1 is
+  the pilot and counts (DECISIONS #46). A model's career 1 is audited
+  (every failed round) before its careers 2-3 start. A harness finding
+  that can change a score stops every lane and every later model.
 - **While a cell runs:**
   - Don't touch `target/release` or the services, and change nothing in
     the main checkout but docs. Code work happens in a worktree.
