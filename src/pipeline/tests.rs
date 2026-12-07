@@ -2106,6 +2106,105 @@ fn r105_g5_psql_timeout() {
     );
 }
 
+/// R106 H1: a child that writes more than one pipe buffer is drained
+/// while it runs; waiting alone would block it on write and turn its
+/// output into a false time-out.
+#[test]
+fn r106_h1_host_command_drains_output() {
+    let mut cmd = std::process::Command::new("sh");
+    // dd writes in 1 KiB blocks; unlike head, it does not grow the pipe
+    // to the whole output (head's F_SETPIPE_SZ hides the fill).
+    cmd.args([
+        "-c",
+        "dd if=/dev/zero bs=1024 count=512 status=none; \
+         dd if=/dev/zero bs=1024 count=512 status=none >&2",
+    ]);
+    let out = run_host_command_timeout(&mut cmd, std::time::Duration::from_secs(5))
+        .expect("a child writing 1 MiB must not time out");
+    assert_eq!(out.stdout.len(), 524288, "stdout was not drained");
+    assert_eq!(out.stderr.len(), 524288, "stderr was not drained");
+}
+
+/// R106 H1: a docker that never answers is `[INFRA]`, and the named
+/// container of the killed `docker run` CLI is removed. The run carries
+/// the run label and psql's own caps inside the container, so a stall
+/// ends at psql, not at the host cap.
+#[test]
+fn r106_h1_psql_docker_hang_is_infra() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("r106-h1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("calls.log");
+    let fake = dir.join("docker");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in\n  run) exec sleep 60 ;;\nesac\nexit 0\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let err = stock_psql_check_with(
+        fake.to_str().unwrap(),
+        "r106h1hang",
+        "secret",
+        5432,
+        std::time::Duration::from_millis(300),
+    )
+    .expect_err("a docker that never returns must be infra");
+    assert!(err.starts_with("[INFRA] psql: timed out"), "{err}");
+    let calls = std::fs::read_to_string(&log).unwrap_or_default();
+    let run = calls
+        .lines()
+        .find(|l| l.starts_with("run "))
+        .unwrap_or_default();
+    assert!(run.contains("--name subdollar-psql-r106h1hang"), "{calls}");
+    assert!(run.contains("--label sdb.run=r106h1hang"), "{calls}");
+    assert!(run.contains("PGCONNECT_TIMEOUT=5"), "{calls}");
+    assert!(run.contains("timeout 10 psql"), "{calls}");
+    assert!(
+        calls
+            .lines()
+            .last()
+            .is_some_and(|l| l == "rm -f subdollar-psql-r106h1hang"),
+        "the hung docker's named container was not removed: {calls}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R106 H1: a PG server that accepts and never answers ends as psql's own
+/// failure — ticket 20's, the model's — with no container left behind.
+#[test]
+fn r106_h1_psql_stall_is_the_model_s() {
+    let _serial = SQL_PERF_LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a stall listener");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok(stream) = listener.accept() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            drop(stream);
+        }
+    });
+    let err = stock_psql_check("r106h1stall", "secret", port)
+        .expect_err("a server that never answers must fail the check");
+    assert!(
+        !err.starts_with("[INFRA]"),
+        "a candidate stall is not infra: {err}"
+    );
+    assert!(err.contains("stock psql failed"), "{err}");
+    let out = std::process::Command::new("docker")
+        .args(["ps", "-aq", "--filter", "name=subdollar-psql-r106h1stall"])
+        .output()
+        .expect("docker ps");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).trim().is_empty(),
+        "the psql container was left behind: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
 /// R105 G4: only the harness's coverage line is a reading, never a test
 /// name such as `coverage_2`.
 #[test]

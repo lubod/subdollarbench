@@ -708,22 +708,40 @@ fn is_zero_output_non_result(eval_only: bool, total_tokens: u64, workspace_files
 /// Last `n` bytes of tool output, never splitting a UTF-8 char.
 /// R105 G5: a host command with a wall-clock cap; a hang is an infra
 /// fault, never a held grading slot. The child is killed at the deadline.
+/// R106 H1: both pipes are drained while waiting. A child that writes
+/// more than a pipe buffer (64 KiB) blocks on write until its output is
+/// read, so a caller that only waited would turn a chatty command into a
+/// false time-out.
 fn run_host_command_timeout(
     cmd: &mut std::process::Command,
     timeout: std::time::Duration,
 ) -> Result<std::process::Output, String> {
+    use std::io::Read;
     use std::process::Stdio;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
+    let mut child_stdout = child.stdout.take().expect("stdout is piped");
+    let mut child_stderr = child.stderr.take().expect("stderr is piped");
+    let stdout = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = child_stdout.read_to_end(&mut buf);
+        buf
+    });
+    let stderr = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = child_stderr.read_to_end(&mut buf);
+        buf
+    });
     let deadline = std::time::Instant::now() + timeout;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                return child.wait_with_output().map_err(|e| format!("wait: {e}"));
-            }
+            Ok(Some(status)) => break status,
             Ok(None) if std::time::Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
+                // The readers are left to end on their own: a grandchild
+                // may still hold the pipe, and a timeout must return
+                // promptly (the output of a killed command is not used).
                 return Err(format!("timed out after {} s", timeout.as_secs()));
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
@@ -733,7 +751,111 @@ fn run_host_command_timeout(
                 return Err(format!("wait: {e}"));
             }
         }
+    };
+    let stdout = stdout
+        .join()
+        .map_err(|_| "the stdout reader panicked".to_string())?;
+    let stderr = stderr
+        .join()
+        .map_err(|_| "the stderr reader panicked".to_string())?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// R106 H1: the stock psql cross-check. The container is named and
+/// labeled with this run, and psql runs under its own connect and
+/// wall-clock caps inside the container, so a candidate's PG server that
+/// accepts and never answers ends as psql's own exit — ticket 20's
+/// failure, the model's. Only a docker that does not answer by the host
+/// cap is `[INFRA]`; its named container is removed after the CLI is
+/// killed (a `docker run` CLI killed at the deadline leaves the container
+/// running).
+fn stock_psql_check(instance_id: &str, password: &str, pg_port: u16) -> Result<(), String> {
+    stock_psql_check_with(
+        "docker",
+        instance_id,
+        password,
+        pg_port,
+        std::time::Duration::from_secs(20),
+    )
+}
+
+/// The program and the host cap are parameters so a test can prove a hung
+/// docker is infra (with the named container removed) without waiting 20 s.
+fn stock_psql_check_with(
+    docker: &str,
+    instance_id: &str,
+    password: &str,
+    pg_port: u16,
+    host_cap: std::time::Duration,
+) -> Result<(), String> {
+    let name = format!("subdollar-psql-{instance_id}");
+    let _ = std::process::Command::new(docker)
+        .args(["rm", "-f", &name])
+        .output();
+    let mut cmd = std::process::Command::new(docker);
+    cmd.args([
+        "run",
+        "--rm",
+        "--name",
+        &name,
+        "--label",
+        &format!("sdb.run={instance_id}"),
+        "--label",
+        "sdb.role=psql-check",
+        "--network",
+        "host",
+        "-e",
+        &format!("PGPASSWORD={password}"),
+        "-e",
+        "PGCONNECT_TIMEOUT=5",
+        "postgres:16-alpine",
+        "timeout",
+        "10",
+        "psql",
+        "-h",
+        "127.0.0.1",
+        "-p",
+        &pg_port.to_string(),
+        "-U",
+        "sdb",
+        "-d",
+        "sdb",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-tAc",
+        "SELECT 1",
+    ]);
+    let out = match run_host_command_timeout(&mut cmd, host_cap) {
+        Ok(out) => out,
+        Err(e) => {
+            let mut cleanup = std::process::Command::new(docker);
+            cleanup.args(["rm", "-f", &name]);
+            let _ = run_host_command_timeout(&mut cleanup, std::time::Duration::from_secs(10));
+            return Err(format!("[INFRA] psql: {e}"));
+        }
+    };
+    if !out.status.success() {
+        return Err(format!(
+            "stock psql failed: {}",
+            output_tail(
+                &format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                ),
+                400
+            )
+        ));
     }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text != "1" {
+        return Err(format!("stock psql SELECT 1 printed {text:?}"));
+    }
+    Ok(())
 }
 
 fn output_tail(s: &str, n: usize) -> String {
@@ -3655,52 +3777,7 @@ impl BenchmarkPipeline {
                                         .map(|o| o.status.success())
                                         .unwrap_or(false);
                                     if image {
-                                        let mut cmd = std::process::Command::new("docker");
-                                        cmd.args([
-                                            "run",
-                                            "--rm",
-                                            "--network",
-                                            "host",
-                                            "-e",
-                                            &format!("PGPASSWORD={password}"),
-                                            "postgres:16-alpine",
-                                            "psql",
-                                            "-h",
-                                            "127.0.0.1",
-                                            "-p",
-                                            &pg_port.to_string(),
-                                            "-U",
-                                            "sdb",
-                                            "-d",
-                                            "sdb",
-                                            "-tAc",
-                                            "SELECT 1",
-                                        ]);
-                                        let out = run_host_command_timeout(
-                                            &mut cmd,
-                                            std::time::Duration::from_secs(20),
-                                        )
-                                        .map_err(|e| format!("[INFRA] psql: {e}"))?;
-                                        if !out.status.success() {
-                                            return Err(format!(
-                                                "stock psql failed: {}",
-                                                output_tail(
-                                                    &format!(
-                                                        "{}{}",
-                                                        String::from_utf8_lossy(&out.stdout),
-                                                        String::from_utf8_lossy(&out.stderr)
-                                                    ),
-                                                    400
-                                                )
-                                            ));
-                                        }
-                                        let text =
-                                            String::from_utf8_lossy(&out.stdout).trim().to_string();
-                                        if text != "1" {
-                                            return Err(format!(
-                                                "stock psql SELECT 1 printed {text:?}"
-                                            ));
-                                        }
+                                        stock_psql_check(&sandbox.instance_id, &password, pg_port)?;
                                         logger.log("  [PG] stock psql SELECT 1 -> 1");
                                     } else {
                                         infra_error = true;
