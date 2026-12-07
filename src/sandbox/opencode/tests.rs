@@ -276,15 +276,13 @@ fn all_live_tasks() -> Vec<crate::config::TaskType> {
 }
 
 #[test]
-fn test_agents_md_renders_worker_ports() {
+fn r105_g5_agents_md_port_matches_the_brief() {
     // End-to-end through the real writer (tempdir, never the candidate
     // tree): every task, every worker. Catches the live incident where
     // AGENTS.md said 8091 while the brief said the worker port.
     for task in all_live_tasks() {
         let base = task.default_port();
-        let (port, test_cmd, snippet) = OmpRunner::task_guidance(Some(task), "");
-        assert_eq!(port, base);
-        for worker in [1u8, 2, 3] {
+        for worker in 1u8..=7 {
             let dir = std::env::temp_dir().join(format!(
                 "agents_md_{}_{}_{}",
                 std::process::id(),
@@ -293,12 +291,28 @@ fn test_agents_md_renders_worker_ports() {
             ));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            OpenCodeRunner::write_agents_md(&dir, snippet, port, test_cmd, "high", worker);
+            // R105 G5: the real caller's inputs, templated once.
+            let (port, test_cmd, snippet) =
+                OpenCodeRunner::agents_md_inputs(Some(task), "", worker);
+            let off = crate::web::server::worker_port(base, worker);
+            assert_eq!(port, off, "task {task}, worker {worker}");
+            OpenCodeRunner::write_agents_md(&dir, &snippet, port, &test_cmd, "high");
             let content = std::fs::read_to_string(dir.join("AGENTS.md")).unwrap();
-            let off = crate::web::server::worker_port(base, worker).to_string();
+            let off = off.to_string();
             assert!(
                 content.contains(&off),
                 "worker port {off} missing (task {task}, worker {worker})"
+            );
+            // The brief carries the same worker port.
+            let brief = include_str!("../../prompts/opencode_effective.md")
+                .replace("{{PROMPT}}", "")
+                .replace("{{GUIDANCE}}", &snippet)
+                .replace("{{PORT}}", &off)
+                .replace("{{TEST}}", &test_cmd)
+                .replace("{{EFFORT_NOTE}}", "");
+            assert!(
+                brief.contains(&off),
+                "brief port {off} missing (task {task}, worker {worker})"
             );
             assert_agents_ports_clean(&content, base, &task.to_string(), worker);
             for banned in ["150 words", "sdb-redis", "redis-server"] {

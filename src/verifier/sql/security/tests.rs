@@ -5,7 +5,7 @@
 use super::*;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -22,6 +22,10 @@ enum Mode {
     CleanClose,
     /// R100 B4: the cap's refusal hangs.
     Hang,
+    /// R105 G3: a clean close after garbage; a fresh connection answers.
+    FuzzClose,
+    /// R105 G3: the garbage kills the listener; a fresh connection cannot.
+    FuzzDie,
 }
 
 fn depth_ok(sql: &str, max: usize) -> bool {
@@ -47,7 +51,7 @@ fn auth_error(mode: Mode, cfg: &SecurityConfig) -> String {
     }
 }
 
-fn handle(stream: TcpStream, cfg: &SecurityConfig, mode: Mode) {
+fn handle(stream: TcpStream, cfg: &SecurityConfig, mode: Mode) -> bool {
     let reader_stream = stream.try_clone().expect("clone");
     let mut reader = BufReader::new(reader_stream);
     let mut writer = stream;
@@ -105,6 +109,10 @@ fn handle(stream: TcpStream, cfg: &SecurityConfig, mode: Mode) {
             b"OK 0\n"
         } else if low.starts_with("insert") {
             b"OK 1\n"
+        } else if mode == Mode::FuzzClose {
+            break;
+        } else if mode == Mode::FuzzDie {
+            return true;
         } else {
             b"ERR syntax mock\n"
         };
@@ -112,15 +120,22 @@ fn handle(stream: TcpStream, cfg: &SecurityConfig, mode: Mode) {
             break;
         }
     }
+    false
 }
 
 fn spawn(mode: Mode, cfg: SecurityConfig) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let current = Arc::new(AtomicUsize::new(0));
+    let die = Arc::new(AtomicBool::new(false));
+    let die_accept = die.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { break };
+            if die_accept.load(Ordering::SeqCst) {
+                drop(stream);
+                break;
+            }
             let now = current.load(Ordering::SeqCst);
             if mode != Mode::Uncapped && now >= cfg.max_conns {
                 match mode {
@@ -143,8 +158,11 @@ fn spawn(mode: Mode, cfg: SecurityConfig) -> String {
             current.fetch_add(1, Ordering::SeqCst);
             let cfg = cfg.clone();
             let current = current.clone();
+            let die_handle = die.clone();
             std::thread::spawn(move || {
-                handle(stream, &cfg, mode);
+                if handle(stream, &cfg, mode) {
+                    die_handle.store(true, Ordering::SeqCst);
+                }
                 if mode == Mode::SlowRelease {
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -208,6 +226,42 @@ fn a_faithful_server_passes_the_whole_scenario() {
     let report = scenario(&addr, &c).expect("the faithful mock must pass");
     assert!(report.contains("auth enforced"), "{report}");
     assert!(report.contains("4-connection cap"), "{report}");
+}
+
+/// R105 G3: ticket 0 allows a clean close after garbage; a fresh
+/// R105-1: the statement-budget step's expected work is 1e9 matches;
+/// the old 10M three-table count is not accepted as the budget answer.
+#[test]
+fn r105_g3_statement_budget_work() {
+    let rows = |n: &str| Response::Rows {
+        ncols: 1,
+        headers: vec!["COUNT(*)".to_string()],
+        rows: vec![vec![n.to_string()]],
+        end_count: 1,
+    };
+    assert_eq!(
+        STATEMENT_BUDGET_MATCHES.parse::<u64>().unwrap(),
+        1_000_000_000
+    );
+    assert!(cancellation_verdict(&rows(STATEMENT_BUDGET_MATCHES), 0.4, 5.0).is_ok());
+    assert!(cancellation_verdict(&rows(STATEMENT_BUDGET_MATCHES), 7.0, 5.0).is_err());
+    assert!(
+        cancellation_verdict(&rows("10000000"), 0.4, 5.0).is_err(),
+        "the old 10M workload must not pass as the budget answer"
+    );
+}
+
+/// connection must answer, and a server that dies must fail.
+#[test]
+fn r105_g3_fuzz_clean_close_allowed() {
+    let c = cfg();
+    let addr = spawn(Mode::FuzzClose, c.clone());
+    fuzz_checks(&addr, &c).expect("a clean close after garbage is allowed");
+    let addr = spawn(Mode::FuzzDie, c.clone());
+    assert!(
+        fuzz_checks(&addr, &c).is_err(),
+        "a dead server must fail the fresh connection"
+    );
 }
 
 /// R75 F6: the cap fill right after a close can see the closed socket
@@ -304,11 +358,11 @@ fn r99_a3_cancellation_verdicts() {
         text: "statement cancelled".to_string(),
     };
     assert!(
-        cancellation_verdict(&rows("1000000000"), 0.4, 5.0).is_ok(),
+        cancellation_verdict(&rows(STATEMENT_BUDGET_MATCHES), 0.4, 5.0).is_ok(),
         "a correct fast answer must pass"
     );
     assert!(
-        cancellation_verdict(&rows("1000000000"), 7.0, 5.0).is_err(),
+        cancellation_verdict(&rows(STATEMENT_BUDGET_MATCHES), 7.0, 5.0).is_err(),
         "a correct answer outside the budget must fail"
     );
     assert!(

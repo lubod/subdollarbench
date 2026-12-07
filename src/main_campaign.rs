@@ -1264,6 +1264,26 @@ async fn rollback_workspace(workdir: &Path, commit: &str) -> Result<()> {
     Ok(())
 }
 
+/// R105 G1: a ticket whose own check hit an infra/harness fault is never
+/// a pass, whatever the pass rate says; it is a fault, not a model
+/// failure, and scores 0 points (the campaign's points follow `passed`).
+pub(crate) fn stage_verdict(
+    pass_rate: f64,
+    disqualified: bool,
+    infra_error: bool,
+    harness_fault: bool,
+) -> (bool, &'static str) {
+    let passed = pass_rate >= 100.0 && !disqualified && !infra_error && !harness_fault;
+    let verdict = if passed {
+        "pass"
+    } else if infra_error || harness_fault {
+        "fault"
+    } else {
+        "fail"
+    };
+    (passed, verdict)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_one_stage(
     lc: &LoadedCampaign,
@@ -1496,7 +1516,12 @@ async fn run_one_stage(
     if let Ok(m) = serde_json::to_string_pretty(&output.manifest) {
         let _ = std::fs::write(stage_dir.join("manifest.json"), m);
     }
-    let passed = output.benchmark_result.pass_rate >= 100.0 && !output.disqualified;
+    let (passed, verdict) = stage_verdict(
+        output.benchmark_result.pass_rate,
+        output.disqualified,
+        output.infra_error,
+        output.harness_fault.is_some(),
+    );
     // R95 F2: the store this ticket verified (its checks and the closing
     // upgrade read) is the one a later rollback restores. A ticket that
     // failed may have damaged its store; the last verified snapshot stays.
@@ -1513,13 +1538,6 @@ async fn run_one_stage(
     // F2: an agent that exited after the round was graded is a candidate
     // failure, not a harness fault. Only a real harness fault / infra error
     // measured nothing.
-    let verdict = if passed {
-        "pass"
-    } else if output.infra_error || output.harness_fault.is_some() {
-        "fault"
-    } else {
-        "fail"
-    };
     let verdict_tag = if job.variant == campaign::StageVariant::Lite {
         format!("{verdict} (lite)")
     } else {

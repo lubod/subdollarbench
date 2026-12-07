@@ -690,7 +690,8 @@ fn test_coverage_parsers() {
     assert_eq!(parse_self_coverage("coverage: 81.2%\n"), Some(81.2));
     assert_eq!(parse_self_coverage("coverage: 50.00%\n"), Some(50.0));
     assert_eq!(parse_self_coverage("# Coverage\nlines: 80.0%"), None);
-    assert_eq!(parse_self_coverage("Coverage summary: 100%"), Some(100.0));
+    // R105 G4: only the harness's own `coverage:` line is a reading.
+    assert_eq!(parse_self_coverage("Coverage summary: 100%"), None);
     assert_eq!(parse_self_coverage("nothing"), None);
 }
 
@@ -2068,8 +2069,7 @@ async fn test_pipeline_eval_only_sql_stage15_tests_ci_lite_live() {
 #[test]
 fn suite_variants_carry_the_lite_grammar_into_later_suites() {
     let passed_lite = vec![(8u32, vec!["join-inner-only".to_string()])];
-    let wanted: Vec<u32> = (0..=19).collect();
-    let variants = suite_variants(&passed_lite, &["two-nodes-promote".to_string()], &wanted);
+    let variants = suite_variants(&passed_lite, &["two-nodes-promote".to_string()], 19);
     assert_eq!(
         variants,
         vec![
@@ -2078,9 +2078,105 @@ fn suite_variants_carry_the_lite_grammar_into_later_suites() {
         ]
     );
     assert_eq!(
-        suite_variants(&passed_lite, &[], &wanted),
+        suite_variants(&passed_lite, &[], 19),
         vec![(8u32, vec!["join-inner-only".to_string()])]
     );
+}
+
+/// R105 G2: a catch-up's own ticket decides the lite variant and the
+/// sentinel file, not the highest passed ticket in its wanted list.
+/// R105 G5: a host command that never returns is stopped at its timeout
+/// (the psql cross-check path); a fault, not a held grading slot.
+#[test]
+fn r105_g5_psql_timeout() {
+    let mut cmd = std::process::Command::new("sleep");
+    cmd.arg("30");
+    let started = std::time::Instant::now();
+    let err = run_host_command_timeout(&mut cmd, std::time::Duration::from_millis(150))
+        .expect_err("a hanging command must time out");
+    assert!(err.contains("timed out"), "{err}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "the timeout did not return promptly: {:?}",
+        started.elapsed()
+    );
+}
+
+/// R105 G4: only the harness's coverage line is a reading, never a test
+/// name such as `coverage_2`.
+#[test]
+fn r105_g4_coverage_line_is_the_harness_s() {
+    let text = "test coverage_2 ... ok\ntest coverage_of_things ... ok\ncoverage: 87.50%\n";
+    assert_eq!(parse_self_coverage(text), Some(87.5));
+    let test_name_only = "test coverage_2 ... ok\ntest server ... ok\n";
+    assert_eq!(parse_self_coverage(test_name_only), None);
+}
+
+/// R105 G4: the ticket text states that only CARGO_BIN_EXE launches are
+/// measured; a ./start.sh subprocess is the uninstrumented release bin.
+#[test]
+fn r105_g4_start_sh_coverage() {
+    let prompt = include_str!("../../campaigns/sdb-sql/stages/15_tests_ci/prompt.md");
+    assert!(
+        prompt.contains("CARGO_BIN_EXE_*") && prompt.contains("./start.sh"),
+        "the prompt must state which launches the coverage counts"
+    );
+    assert!(
+        prompt.contains("not the instrumented copy")
+            || prompt.contains("not part of the measured lines"),
+        "the prompt must give the reason"
+    );
+}
+
+#[test]
+fn r105_g2_catch_up_uses_its_own_ticket() {
+    let passed_lite = vec![(13u32, vec!["two-nodes-promote".to_string()])];
+    let variants = suite_variants(&passed_lite, &["concurrency-global-lock".to_string()], 12);
+    assert_eq!(
+        variants,
+        vec![
+            (13u32, vec!["two-nodes-promote".to_string()]),
+            (12u32, vec!["concurrency-global-lock".to_string()]),
+        ],
+        "the catch-up's own lite profile must be at ticket 12"
+    );
+    assert!(lite_for_stage(
+        12,
+        12,
+        &["concurrency-global-lock".to_string()],
+        &passed_lite,
+        "concurrency-global-lock"
+    ));
+    assert!(!lite_for_stage(
+        12,
+        12,
+        &[],
+        &passed_lite,
+        "concurrency-global-lock"
+    ));
+    assert!(lite_for_stage(
+        5,
+        5,
+        &["crash-acked-only".to_string()],
+        &[],
+        "crash-acked-only"
+    ));
+    assert!(lite_for_stage(
+        11,
+        11,
+        &["index-equality-only".to_string()],
+        &[],
+        "index-equality-only"
+    ));
+    let dir = std::env::temp_dir().join(format!("r105-g2-sentinel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let higher = dir.join("sentinel-13.json");
+    std::fs::write(&higher, "higher").unwrap();
+    let target = sentinel_path(&dir, 12);
+    assert_eq!(target.file_name().unwrap(), "sentinel-12.json");
+    assert_eq!(std::fs::read_to_string(&higher).unwrap(), "higher");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -5239,6 +5335,7 @@ fn main() {
         8,
         &logger,
         Some(&accepted),
+        0,
         &[],
         &[],
         true,
@@ -5307,6 +5404,7 @@ async fn r81_f3_lang_failure_unit() {
         8,
         &logger,
         Some(&accepted),
+        0,
         &[],
         &[],
         true,
@@ -5412,6 +5510,7 @@ async fn r81_f3_rust_server_pipeline_unit() {
         8,
         &logger,
         Some(&[]),
+        0,
         &[],
         &[],
         true,

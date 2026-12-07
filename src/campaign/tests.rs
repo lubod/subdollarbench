@@ -2951,12 +2951,12 @@ fn r43_f1_candidate_view_unchanged() {
         "0691dd97e1926d6d003a27b1b48be9699f2691531162687220f4b888560f4097",
         "aed8efe520113a611ebff57760d8178a21b89d0f29bcbd86cc5afdaa5dbdad52",
         "14c3d3a73b0d6028cc9c187e70b76ff75b0f88cbc22c4ab0d71a32f34f23a2a3",
-        "b7bcfe3403f817ab4f118e8977ff76949ca238fd06829baba73e69ece606f859",
-        "777516eccca8f080adcb75c67ac06e8744942c4d97046e24fd1a5206490cd930",
-        "3810bb4d94948d92e6234a59f69e16015a4f338b20f9dedbe72de9dd267a92ba",
-        "7b79d4eb50555a3a58f23fdcf8944b800855117aa3aea741680d38ae9078983b",
-        "5e4cb6cc5ee2eaa6beee07120406f0c7f374a2d81bab68f2d544ca135d0ad5ae",
-        "513137dbfac3af4ddf3484a4cbd28b9fc45da1f065eef0d2bfcd989664c45bf3",
+        "be5ad8877a8fde2f24b090d68ff4f3ae361e3f115185ae107559a31c8e741a9c",
+        "1412175a0e253448ebe916e3f34093f93f60129a22c2182602264dfa838ef7bd",
+        "c4b62b35299b28960a31e5e3478e56d453b4ec92ce58b4eb1e4496799db3b2ae",
+        "aafa669528249ad439503df5ed7b6f559d42289a333d9b60e1133c8dc539ae48",
+        "9013609252c303cabc928318db2624b59ffa0c17f1967ddd2aef75bfce538f54",
+        "537266e0f8ea394349d33569792550c28420a9e720b5f79012fbefa77bb09a9a",
         "f00669b1c73447c62d748a27c9a92c8ab01be0d5b63fceda23292fc6a01b59b6",
         "7a5f2c36a2b44a27f0bb892519f89cd98750e1fb11dc3c7ff4fb7398fad2f567",
         "2b3c28db6e2f7250fdbea58271659407da102675c9d8448f0f86491030484b04",
@@ -3203,7 +3203,7 @@ fn r45_f3_prompt_names_the_perf_score() {
 /// the current rules; a same-version phase does.
 #[test]
 fn r45_f4_no_chain_across_the_bump() {
-    assert_eq!(crate::report::rules::RULES_VERSION, "2026-11-29.54");
+    assert_eq!(crate::report::rules::RULES_VERSION, "2026-12-05.55");
     let state = phase1_state();
     let mut prev = chain_rollup(1, true);
     prev.rules_version = "2026-10-19.43".to_string();
@@ -3222,7 +3222,7 @@ fn r45_f4_no_chain_across_the_bump() {
     .unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("ran rules 2026-10-19.43"), "{msg}");
-    assert!(msg.contains("not 2026-11-29.54"), "{msg}");
+    assert!(msg.contains("not 2026-12-05.55"), "{msg}");
     validate_chain(
         &chain_rollup(1, true),
         Some(&state),
@@ -3242,7 +3242,7 @@ fn r45_f4_no_chain_across_the_bump() {
 /// current `.47` rules; a current phase chains normally.
 #[test]
 fn r49_f5_no_chain_across_the_bump() {
-    assert_eq!(crate::report::rules::RULES_VERSION, "2026-11-29.54");
+    assert_eq!(crate::report::rules::RULES_VERSION, "2026-12-05.55");
     let state = phase1_state();
     let mut prev = chain_rollup(1, true);
     prev.rules_version = "2026-10-19.44".to_string();
@@ -3261,7 +3261,7 @@ fn r49_f5_no_chain_across_the_bump() {
     .unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("ran rules 2026-10-19.44"), "{msg}");
-    assert!(msg.contains("not 2026-11-29.54"), "{msg}");
+    assert!(msg.contains("not 2026-12-05.55"), "{msg}");
     validate_chain(
         &chain_rollup(1, true),
         Some(&state),

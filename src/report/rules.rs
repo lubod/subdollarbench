@@ -15,6 +15,31 @@ use std::path::{Path, PathBuf};
 mod graded_hash;
 
 /// Bump this whenever grading changes. History:
+/// - `2026-12-05.55`: round 105's grading fixes from the external review
+///   (2026-12-05, checked by the reviewer and a read-only verifier; no
+///   `.54` paid cell had run). (G1) A ticket whose own check hit an
+///   infra/harness fault is a fault with 0 points, never a pass, whatever
+///   its placeholder pass rate said (tickets 15/17/19). (G2) A catch-up
+///   is graded as its own ticket: its target decides the lite/full
+///   variant and `sentinel-<target>.json`, not the highest passed ticket
+///   in its wanted list. (G3) A clean connection close after garbage is
+///   allowed if a fresh connection answers (ticket 0); ticket 18's join
+///   uses three tables (ticket 8's two-or-three), all 1000 rows per table
+///   on one key (1e9 matches) so the 5 s budget is still exercised, and
+///   the contract check enforces the table count. (G4) Only the harness's `coverage: X%` line is read,
+///   never a test named `coverage_2`; the ticket-15 prompt states that
+///   `CARGO_BIN_EXE_*` launches are measured and a `./start.sh` subprocess
+///   runs the uninstrumented `target/release` binary. (G5) The opencode
+///   worker port is templated once in AGENTS.md and the brief; the stock
+///   psql cross-check has a 20 s timeout and a hang is an infra fault.
+///   Why: the external review found grading bugs that change scores; the
+///   `.54` regrade, canary and free pilot ran with them, so the fixes take
+///   a new version and a new bar — operator, 2026-12-05: "open round 105
+///   ... bump to .55": "1 yes". Score impact: an infra-faulted ticket can
+///   no longer score a pass; catch-ups are judged on their own ticket;
+///   a server that cleanly closes after garbage can pass ticket 18; a test
+///   name cannot set coverage; a psql hang is a fault. Careers restart at
+///   phase 1 under `.55`; the score rules, tiers and cap are unchanged.
 /// - `2026-11-29.54`: rounds 99 and 100 share this version; 99 merges
 ///   first. Round 99 makes the suite ask only what the ticket text says:
 ///   a comma join declares every table (the link predicate stays in
@@ -989,7 +1014,7 @@ mod graded_hash;
 /// - `2026-09-22.2`: DNS candidate joins run network (ref-dns reachable);
 ///   fail-fast forwarding guidance in the DNS prompt; stage-5 latency logging.
 ///
-pub const RULES_VERSION: &str = "2026-11-29.54";
+pub const RULES_VERSION: &str = "2026-12-05.55";
 
 /// R27 F3: the rules-page statement of the cap's price basis. Kept as a
 /// constant so the page, the proposal and the test cannot drift.
