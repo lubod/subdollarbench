@@ -300,16 +300,6 @@ def declared(tokens, schema):
     return tables, aliases
 
 
-def column_of(qualifier, column, schema, aliases):
-    table = qualifier if qualifier in schema else aliases.get(qualifier)
-    if table in schema:
-        return schema[table].get(column)
-    for cols in schema.values():
-        if column in cols and qualifier in (None, ""):
-            return cols.get(column)
-    return None
-
-
 def enclosing_scopes(tokens, i, schema, aliases):
     """The (tables, aliases) scopes around token i, innermost first: a
     subquery's own names shadow the outer query (R104 F2)."""
@@ -363,10 +353,16 @@ def scoped_qualified_type(qualifier, column, tokens, i, schema):
 
 
 
-def type_of(tokens, i, schema, aliases):
-    """The type of the operand ending at index i (inclusive)."""
+def type_of(tokens, i, schema, aliases, outer=None):
+    """The type of the operand ending at index i (inclusive).
+
+    R107 T1: `outer` is (statement_tokens, offset) when `tokens` is a
+    slice of the statement (a parenthesised operand); column resolution
+    then sees the enclosing query's scopes, not just the slice's.
+    """
     if i < 0:
         return None
+    base, off = outer if outer else (tokens, 0)
     t = tokens[i]
     if t[0] == "str":
         return "text"
@@ -378,7 +374,7 @@ def type_of(tokens, i, schema, aliases):
         # A scalar subquery's column type is not a scalar expression here.
         if inner and kw(inner[0], "select"):
             return None
-        return expr_type(inner, schema, aliases)
+        return expr_type(inner, schema, aliases, (base, off + i + 1))
     if t == ("punc", ")"):
         start = i
         depth = 0
@@ -403,29 +399,29 @@ def type_of(tokens, i, schema, aliases):
             if name == "avg":
                 return "real"
             if name in ("min", "max", "coalesce"):
-                return arg_type(tokens, start, schema, aliases)
+                return arg_type(tokens, start, schema, aliases, outer)
         # A parenthesised expression: its last operator decides.
-        return expr_type(tokens[start + 1:i], schema, aliases)
+        return expr_type(tokens[start + 1:i], schema, aliases, (base, off + start + 1))
     if ident(t):
         name = t[1].lower()
         if i + 2 < len(tokens) and tokens[i + 1] == ("punc", ".") and ident(tokens[i + 2]):
             return scoped_qualified_type(
-                name, tokens[i + 2][1].lower(), tokens, i + 2, schema)
+                name, tokens[i + 2][1].lower(), base, off + i + 2, schema)
         if i > 0 and tokens[i - 1] == ("punc", ".") and i > 1 and ident(tokens[i - 2]):
             q = tokens[i - 2][1].lower()
-            return scoped_qualified_type(q, name, tokens, i, schema)
-        return scoped_column_type(name, tokens, i, schema, aliases)
+            return scoped_qualified_type(q, name, base, off + i, schema)
+        return scoped_column_type(name, base, off + i, schema, aliases)
     return None
 
 
-def arg_type(tokens, open_i, schema, aliases):
+def arg_type(tokens, open_i, schema, aliases, outer=None):
     end = matching(tokens, open_i)
     if open_i + 1 < end:
-        return type_of(tokens, open_i + 1, schema, aliases)
+        return type_of(tokens, open_i + 1, schema, aliases, outer)
     return None
 
 
-def expr_type(tokens, schema, aliases):
+def expr_type(tokens, schema, aliases, outer=None):
     if not tokens:
         return None
     # `||` is text; arithmetic is integer; comparisons/boolean give
@@ -436,7 +432,7 @@ def expr_type(tokens, schema, aliases):
     for t in tokens:
         if t[0] == "op" and t[1] in "+-*/%":
             return "integer"
-    return type_of(tokens, len(tokens) - 1, schema, aliases)
+    return type_of(tokens, len(tokens) - 1, schema, aliases, outer)
 
 
 def bare_column_type(name, schema):
@@ -720,7 +716,7 @@ def check_not_predicate(tokens, schema, aliases):
         if tokens[j] == ("punc", "("):
             end = matching(tokens, j)
             inner = tokens[j + 1:end]
-            operand = expr_type(inner, schema, aliases)
+            operand = expr_type(inner, schema, aliases, (tokens, j + 1))
         else:
             inner = [tokens[j]]
             operand = type_of(tokens, j, schema, aliases)
@@ -769,6 +765,19 @@ def top_level_tokens(tokens):
         if depth == 0:
             out.append(t)
     return out
+
+
+def query_scopes(tokens):
+    """R107 T1: this statement and every parenthesised SELECT, recursively.
+
+    The ticket-8 join budget applies to each query's own FROM/JOIN list;
+    a subquery's joins are not hidden by the outer scope.
+    """
+    yield top_level_tokens(tokens)
+    for i, t in enumerate(tokens):
+        if t == ("punc", "(") and i + 1 < len(tokens) and kw(tokens[i + 1], "select"):
+            close = matching(tokens, i)
+            yield from query_scopes(tokens[i + 1:close])
 
 
 def scope_tables(tokens):
@@ -903,13 +912,17 @@ def check_statement(sql, passed, schema):
     if comma_join and 8 not in passed:
         raise Violation("syntax", "a comma join needs ticket 8", 8)
     # R105 G3: ticket 8 states joins over two or three tables.
-    top_refs, _top_comma = table_refs(top_level_tokens(tokens))
-    top_tables = {table for table, _alias in top_refs if table}
-    if len(top_tables) > 3:
-        raise Violation(
-            "syntax",
-            "a join uses %d tables (ticket 8: two or three)" % len(top_tables),
-        )
+    # R107 T1: the budget is per query and counts references, not distinct
+    # names, so a four-way self-join and a four-way join inside a subquery
+    # are both over it.
+    for scope in query_scopes(tokens):
+        refs, _comma = table_refs(scope)
+        n = sum(1 for table, _alias in refs if table)
+        if n > 3:
+            raise Violation(
+                "syntax",
+                "a join uses %d tables (ticket 8: two or three)" % n,
+            )
     for table, _alias in _refs:
         if table and table not in schema and not is_create:
             raise Violation(

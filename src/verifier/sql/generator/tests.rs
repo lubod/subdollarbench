@@ -2010,6 +2010,60 @@ fn r104_f2_contract_check_correlated_types() {
     );
 }
 
+/// R107 T1: the ticket-8 join budget counts references, not distinct
+/// names, in every query scope; a parenthesised operand keeps the
+/// enclosing query's scopes for typing.
+#[test]
+fn r107_t1_contract_check_counts_and_scopes() {
+    let schema = vec![
+        (
+            "CREATE TABLE t (id INTEGER, txt TEXT)".to_string(),
+            "create".to_string(),
+        ),
+        (
+            "CREATE TABLE t2 (id8 INTEGER, name TEXT)".to_string(),
+            "create".to_string(),
+        ),
+    ];
+    let cases: Vec<(&str, &str, &str)> = vec![
+        (
+            "SELECT * FROM t a INNER JOIN t b ON a.id = b.id \
+             INNER JOIN t c ON b.id = c.id INNER JOIN t d ON c.id = d.id",
+            "syntax",
+            "4 tables",
+        ),
+        (
+            "SELECT * FROM t WHERE id IN (SELECT a.id FROM t a \
+             INNER JOIN t b ON a.id = b.id INNER JOIN t c ON b.id = c.id \
+             INNER JOIN t d ON c.id = d.id)",
+            "syntax",
+            "4 tables",
+        ),
+        (
+            "SELECT * FROM t, t2 WHERE t2.id8 = (t.txt)",
+            "type",
+            "comparison mixes",
+        ),
+    ];
+    for (sql, rule, named) in cases {
+        let mut stmts = schema.clone();
+        stmts.push((sql.to_string(), "scenario".to_string()));
+        let violations = run_checker(&(0..=20).collect::<Vec<_>>(), &stmts);
+        let hit = violations.iter().any(|v| {
+            v["rule"].as_str() == Some(rule)
+                && v["detail"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(&named.to_ascii_lowercase())
+        });
+        assert!(
+            hit,
+            "the checker did not name {named} in {rule} for {sql:?}: {violations:?}"
+        );
+    }
+}
+
 /// R103 E1: the code before rounds 99 A1, A2 and A3 fails the checker,
 /// each violation named.
 #[test]
