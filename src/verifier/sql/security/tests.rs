@@ -26,6 +26,8 @@ enum Mode {
     FuzzClose,
     /// R105 G3: the garbage kills the listener; a fresh connection cannot.
     FuzzDie,
+    /// R106 H3: answer ERR syntax then close with a RST; the next send fails.
+    FuzzCloseOnSend,
 }
 
 fn depth_ok(sql: &str, max: usize) -> bool {
@@ -110,6 +112,26 @@ fn handle(stream: TcpStream, cfg: &SecurityConfig, mode: Mode) -> bool {
         } else if low.starts_with("insert") {
             b"OK 1\n"
         } else if mode == Mode::FuzzClose {
+            break;
+        } else if mode == Mode::FuzzCloseOnSend {
+            let _ = writer.write_all(b"ERR syntax mock\n");
+            #[cfg(unix)]
+            {
+                use std::os::unix::io::AsRawFd;
+                let linger = libc::linger {
+                    l_onoff: 1,
+                    l_linger: 0,
+                };
+                unsafe {
+                    libc::setsockopt(
+                        writer.as_raw_fd(),
+                        libc::SOL_SOCKET,
+                        libc::SO_LINGER,
+                        &linger as *const libc::linger as *const libc::c_void,
+                        std::mem::size_of::<libc::linger>() as libc::socklen_t,
+                    );
+                }
+            }
             break;
         } else if mode == Mode::FuzzDie {
             return true;
@@ -229,6 +251,20 @@ fn a_faithful_server_passes_the_whole_scenario() {
 }
 
 /// R105 G3: ticket 0 allows a clean close after garbage; a fresh
+/// R106 H3: a close seen on the next send reconnects too; a server that
+/// answers ERR syntax then resets passes if a fresh connection answers.
+#[test]
+fn r106_h3_fuzz_close_on_send() {
+    let c = cfg();
+    let addr = spawn(Mode::FuzzCloseOnSend, c.clone());
+    fuzz_checks(&addr, &c).expect("a close on send after ERR syntax is allowed");
+    let addr = spawn(Mode::FuzzDie, c.clone());
+    assert!(
+        fuzz_checks(&addr, &c).is_err(),
+        "a dead server must fail the fresh connection"
+    );
+}
+
 /// R105-1: the statement-budget step's expected work is 1e9 matches;
 /// the old 10M three-table count is not accepted as the budget answer.
 #[test]

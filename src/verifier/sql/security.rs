@@ -260,13 +260,17 @@ fn fuzz_checks(addr: &str, cfg: &SecurityConfig) -> Result<(), String> {
             let b = (x & 0xff) as u8;
             line.push(if b == b'\n' || b == b'\r' { b'z' } else { b });
         }
-        c.send(&line)?;
-        c.send(b"\n")?;
+        // R105 G3 / R106 H3: a close can surface on the write (EPIPE/
+        // ECONNRESET) as well as the read; both reconnect, and only a
+        // failed fresh AUTH fails the step.
+        if c.send(&line).is_err() || c.send(b"\n").is_err() {
+            c = auth(addr, cfg)?;
+            c.set_step("byte fuzzing");
+            continue;
+        }
         match c.response() {
             Ok(_) => {}
             Err(_) => {
-                // R105 G3 / ticket 0: a clean close after garbage is
-                // allowed; a fresh connection must still answer.
                 c = auth(addr, cfg)?;
                 c.set_step("byte fuzzing");
             }
