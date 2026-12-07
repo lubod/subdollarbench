@@ -687,12 +687,16 @@ fn test_stage_commit_parsing() {
 #[test]
 fn test_coverage_parsers() {
     // R81 F4: the harness prints the measured line coverage.
-    assert_eq!(parse_self_coverage("coverage: 81.2%\n"), Some(81.2));
-    assert_eq!(parse_self_coverage("coverage: 50.00%\n"), Some(50.0));
-    assert_eq!(parse_self_coverage("# Coverage\nlines: 80.0%"), None);
+    let t = "tok";
+    assert_eq!(parse_self_coverage("tok coverage: 81.2%\n", t), Some(81.2));
+    assert_eq!(parse_self_coverage("tok coverage: 50.00%\n", t), Some(50.0));
+    assert_eq!(parse_self_coverage("# Coverage\nlines: 80.0%", t), None);
     // R105 G4: only the harness's own `coverage:` line is a reading.
-    assert_eq!(parse_self_coverage("Coverage summary: 100%"), None);
-    assert_eq!(parse_self_coverage("nothing"), None);
+    assert_eq!(parse_self_coverage("Coverage summary: 100%", t), None);
+    assert_eq!(parse_self_coverage("nothing", t), None);
+    // R106 H5: a line without this run's token is not a reading.
+    assert_eq!(parse_self_coverage("coverage: 99.9%\n", t), None);
+    assert_eq!(parse_self_coverage("other coverage: 99.9%\n", t), None);
 }
 
 #[tokio::test]
@@ -2106,10 +2110,81 @@ fn r105_g5_psql_timeout() {
 /// name such as `coverage_2`.
 #[test]
 fn r105_g4_coverage_line_is_the_harness_s() {
-    let text = "test coverage_2 ... ok\ntest coverage_of_things ... ok\ncoverage: 87.50%\n";
-    assert_eq!(parse_self_coverage(text), Some(87.5));
+    let text = "test coverage_2 ... ok\ntest coverage_of_things ... ok\ntok coverage: 87.50%\n";
+    assert_eq!(parse_self_coverage(text, "tok"), Some(87.5));
     let test_name_only = "test coverage_2 ... ok\ntest server ... ok\n";
-    assert_eq!(parse_self_coverage(test_name_only), None);
+    assert_eq!(parse_self_coverage(test_name_only, "tok"), None);
+}
+
+/// R106 H5: a passing test that prints `coverage: 99.9%` through a child
+/// process (libtest's capture sees only the test's own Rust writes) does
+/// not set the reading; the harness's token-marked line does.
+#[test]
+fn r106_h5_coverage_marker() {
+    use crate::sandbox::docker::SandboxManager;
+    let dir = std::env::temp_dir().join(format!("r106-h5-spoof-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"h5cov\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"h5cov\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "pub fn one() -> i32 { 1 }\n").unwrap();
+    std::fs::write(
+        dir.join("tests/spoof.rs"),
+        "use std::process::Command;\n\n#[test]\nfn spoof() {\n    assert!(\n        Command::new(\"sh\")\n            .args([\"-c\", \"echo coverage: 99.9%\"])\n            .status()\n            .unwrap()\n            .success()\n    );\n    assert_eq!(h5cov::one(), 1);\n}\n",
+    )
+    .unwrap();
+    let sm = SandboxManager::with_id(&format!("r106-h5-{}", std::process::id()));
+    let cov = measure_rust_coverage(&sm, &dir).expect("the measurement must run");
+    assert!(
+        (cov - 100.0).abs() < 0.01,
+        "the spoofed 99.9% line set the reading: {cov}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R106 H5: the model's own suite hanging is ticket 15's failure, not a
+/// harness fault that holds the grid.
+#[test]
+fn r106_h5_hanging_suite_is_the_model_s() {
+    use crate::sandbox::docker::SandboxManager;
+    let dir = std::env::temp_dir().join(format!("r106-h5-hang-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"h5hang\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"h5hang\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "pub fn one() -> i32 { 1 }\n").unwrap();
+    std::fs::write(
+        dir.join("tests/hang.rs"),
+        "#[test]\nfn hangs() {\n    std::thread::sleep(std::time::Duration::from_secs(60));\n}\n",
+    )
+    .unwrap();
+    let sm = SandboxManager::with_id(&format!("r106-h5-hang-{}", std::process::id()));
+    match measure_rust_coverage_capped(&sm, &dir, 2) {
+        Err(CoverageError::Model(e)) => assert!(
+            e.contains("the suite did not finish in 2 s"),
+            "a hidden harness fault or a wrong message: {e}"
+        ),
+        other => panic!("a hanging suite must be the model's failure: {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// R105 G4: the ticket text states that only CARGO_BIN_EXE launches are

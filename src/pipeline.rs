@@ -944,9 +944,15 @@ fn parse_stage_commit(log: &str, stage: u32) -> Option<String> {
 /// excluded, from the crate's own `cargo test` instrumented with
 /// `-C instrument-coverage` and read back with llvm-tools-preview. This
 /// replaces the Go branch and the self-reported `coverage.txt` branch.
-/// R89 F4: a coverage measurement that hits its time limit is the
-/// harness's fault, not the candidate's.
+/// R89 F4: a coverage measurement that cannot start is the harness's
+/// fault, not the candidate's. R106 H5: a time-out while the model's own
+/// `cargo test` is still running is the model's ticket-15 failure.
 pub(crate) const COVERAGE_TIMEOUT_MARKER: &str = "coverage measurement timed out";
+
+/// R106 H5: the coverage measurement's own wall-clock cap. The suite it
+/// runs is the model's, so a hang past this is ticket 15's failure; only
+/// a measurement that cannot start (docker, image) is infra.
+const COVERAGE_TIMEOUT_SECS: u64 = 300;
 
 /// R100 B2: the disk fill is verified full before ticket 17 grades a write.
 pub(crate) fn disk_fill_command() -> &'static str {
@@ -958,7 +964,8 @@ pub(crate) fn disk_fill_command() -> &'static str {
 /// must never decide whose fault it is.
 #[derive(Debug)]
 enum CoverageError {
-    /// The harness's time-out (R89 F4) or a container that never started.
+    /// The measurement never started (docker, image) or the harness's
+    /// own steps timed out (R89 F4, R106 H5).
     Infra(String),
     Model(String),
 }
@@ -984,6 +991,22 @@ fn measure_rust_coverage(
     sandbox: &crate::sandbox::docker::SandboxManager,
     workdir: &Path,
 ) -> Result<f64, CoverageError> {
+    measure_rust_coverage_capped(sandbox, workdir, COVERAGE_TIMEOUT_SECS)
+}
+
+/// R106 H5: the measurement with its cap, so a test can prove a hanging
+/// suite is the model's without waiting 300 s.
+fn measure_rust_coverage_capped(
+    sandbox: &crate::sandbox::docker::SandboxManager,
+    workdir: &Path,
+    timeout_secs: u64,
+) -> Result<f64, CoverageError> {
+    // R106 H5: this run's random token marks the harness's own lines: the
+    // suite's start and end and the reading. A candidate's test cannot
+    // print it (it runs in the container, only its own source it authored
+    // before the token existed), so neither a `coverage: 99.9%` line nor
+    // a fake `suite-end` can decide the fault or the number.
+    let token = coverage_token();
     let script = r#"set -e
 export RUSTFLAGS="-C instrument-coverage"
 export LLVM_PROFILE_FILE="/tmp/sdb-cov-%p-%m.profraw"
@@ -995,7 +1018,9 @@ rm -f /tmp/sdb-cov*.profraw /tmp/sdb-cov.profdata /tmp/sdb-cov-bins.json
 # directory is removed before every measurement.
 export CARGO_TARGET_DIR="/tmp/sdb-cov-target"
 rm -rf "$CARGO_TARGET_DIR"
+echo '__SDB_COV_TOKEN__ suite-start'
 cargo test --release --offline --locked --tests
+echo '__SDB_COV_TOKEN__ suite-end'
 cargo test --release --offline --locked --no-run --message-format=json > /tmp/sdb-cov-bins.json
 # R92 F3: the server binaries integration tests spawn are instrumented
 # too (the same RUSTFLAGS, the same target dir), so black-box tests count.
@@ -1056,18 +1081,19 @@ for d in data['data']:
 if total == 0:
     print('no source lines under src/', file=sys.stderr)
     sys.exit(3)
-print('coverage: %.2f%%' % (100.0 * covered / total))
+print('__SDB_COV_TOKEN__ coverage: %.2f%%' % (100.0 * covered / total))
 PY
-"#;
+"#
+    .replace("__SDB_COV_TOKEN__", &token);
     // R89 F4: the capped form keeps the timeout separate from a command
-    // that ran and failed; a timeout is an infra error, not a score.
+    // that ran and failed. R106 H5: a timeout is the model's when its own
+    // suite was running; otherwise the measurement could not start or the
+    // harness's own steps hung, which is infra.
     let (ok, timed_out, text) = sandbox
-        .run_workspace_command_capped(workdir, script, 300)
+        .run_workspace_command_capped(workdir, &script, timeout_secs)
         .map_err(|e| CoverageError::Infra(format!("coverage measurement failed: {e}")))?;
     if timed_out {
-        return Err(CoverageError::Infra(format!(
-            "{COVERAGE_TIMEOUT_MARKER}: the measurement did not finish in 300 s"
-        )));
+        return Err(coverage_timeout_verdict(&token, &text, timeout_secs));
     }
     if !ok {
         let lines: Vec<&str> = text.lines().collect();
@@ -1077,7 +1103,7 @@ PY
             tail.join("\n")
         )));
     }
-    parse_self_coverage(&text).ok_or_else(|| {
+    parse_self_coverage(&text, &token).ok_or_else(|| {
         CoverageError::Model(format!(
             "no coverage line in the measurement output: {}",
             text.trim()
@@ -1085,12 +1111,37 @@ PY
     })
 }
 
-/// The harness's coverage line ("coverage: 87.5%").
-fn parse_self_coverage(text: &str) -> Option<f64> {
+/// R106 H5: a per-run random token for the harness's own lines.
+fn coverage_token() -> String {
+    format!("sdb-cov-{:016x}", rand::random::<u64>())
+}
+
+/// R106 H5: a timed-out measurement is the model's when the candidate's
+/// own `cargo test` had started and not finished; a measurement that never
+/// reached the suite, or one whose harness steps (llvm tools) hung, is
+/// infra. The token keeps candidate output from printing either marker.
+fn coverage_timeout_verdict(token: &str, text: &str, timeout_secs: u64) -> CoverageError {
+    let started = text.contains(&format!("{token} suite-start"));
+    let finished = text.contains(&format!("{token} suite-end"));
+    if started && !finished {
+        CoverageError::Model(format!("the suite did not finish in {timeout_secs} s"))
+    } else {
+        CoverageError::Infra(format!(
+            "{COVERAGE_TIMEOUT_MARKER}: the measurement did not finish in {timeout_secs} s"
+        ))
+    }
+}
+
+/// The harness's coverage line ("<token> coverage: 87.5%").
+fn parse_self_coverage(text: &str, token: &str) -> Option<f64> {
     // R105 G4: only the harness's own summary line decides; a test name
-    // such as `coverage_2 ... ok` is not a reading.
+    // such as `coverage_2 ... ok` is not a reading. R106 H5: the line
+    // carries this run's token, so a test printing `coverage: 99.9%`
+    // (from a child process, where libtest's capture does not reach) is
+    // not a reading either.
+    let prefix = format!("{token} coverage:");
     for line in text.lines() {
-        let Some(rest) = line.trim().strip_prefix("coverage:") else {
+        let Some(rest) = line.trim().strip_prefix(&prefix) else {
             continue;
         };
         let num: String = rest
