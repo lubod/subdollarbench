@@ -416,6 +416,76 @@ fn sentinel_drift(
     None
 }
 
+/// R106 H2: an infra fault in a ticket's own late check is a late failure
+/// too. It ends the remaining checks (every later one is guarded on
+/// `late_failure.is_none()`), keeps the faulting stage red before
+/// `pass_rate` is computed, and denies the sentinel; `infra_error` still
+/// makes the trial a fault, never a model result.
+fn late_infra_fault(
+    late_failure: &mut Option<(u32, String)>,
+    infra_error: &mut bool,
+    stage: u32,
+    why: impl Into<String>,
+) {
+    *infra_error = true;
+    if late_failure.is_none() {
+        *late_failure = Some((stage, format!("[infra] {}", why.into())));
+    }
+}
+
+/// R106 H2: the late checks run only while no late failure is recorded
+/// and every stage so far passed.
+fn late_checks_allowed(
+    late_failure: &Option<(u32, String)>,
+    stages: &[crate::verifier::StageResult],
+) -> bool {
+    late_failure.is_none() && stages.iter().all(|s| s.passed)
+}
+
+/// R106 H2: apply a late check's failure to the stage list before
+/// `pass_rate` is computed. Returns the reason (tagged as infra, upgrade
+/// or late) that is logged.
+fn apply_late_failure(
+    stages: &mut [crate::verifier::StageResult],
+    lost: u32,
+    why: String,
+) -> String {
+    let reason = if why.starts_with('[') {
+        why
+    } else if why.starts_with("drift:") {
+        format!("[upgrade] {why}")
+    } else {
+        format!("[late] {why}")
+    };
+    if let Some(st) = stages.iter_mut().find(|s| s.stage == lost) {
+        st.passed = false;
+        st.error = Some(reason.clone());
+    } else if let Some(st) = stages.first_mut() {
+        st.passed = false;
+        st.error = Some(format!("{reason} (data from stage {lost})"));
+    }
+    reason
+}
+
+/// R106 H2: a sentinel is written only for a ticket whose every check
+/// passed after the late verdicts were applied.
+fn sentinel_allowed(stages: &[crate::verifier::StageResult]) -> bool {
+    stages.iter().all(|s| s.passed)
+}
+
+/// R106 H2: the reported pass rate, computed after the late failures
+/// turned their stages red.
+fn pass_share(stages: &[crate::verifier::StageResult]) -> (f64, u32, u32) {
+    let passed = stages.iter().filter(|s| s.passed).count() as u32;
+    let total = stages.len() as u32;
+    let rate = if total == 0 {
+        0.0
+    } else {
+        passed as f64 / total as f64 * 100.0
+    };
+    (rate, passed, total)
+}
+
 /// R95 F3: after a late check that restarts the candidate on the real
 /// store, read the older sentinels once on it. A drift is this ticket's
 /// failure, charged to the check that just ran and naming the ticket the
@@ -708,22 +778,40 @@ fn is_zero_output_non_result(eval_only: bool, total_tokens: u64, workspace_files
 /// Last `n` bytes of tool output, never splitting a UTF-8 char.
 /// R105 G5: a host command with a wall-clock cap; a hang is an infra
 /// fault, never a held grading slot. The child is killed at the deadline.
+/// R106 H1: both pipes are drained while waiting. A child that writes
+/// more than a pipe buffer (64 KiB) blocks on write until its output is
+/// read, so a caller that only waited would turn a chatty command into a
+/// false time-out.
 fn run_host_command_timeout(
     cmd: &mut std::process::Command,
     timeout: std::time::Duration,
 ) -> Result<std::process::Output, String> {
+    use std::io::Read;
     use std::process::Stdio;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
+    let mut child_stdout = child.stdout.take().expect("stdout is piped");
+    let mut child_stderr = child.stderr.take().expect("stderr is piped");
+    let stdout = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = child_stdout.read_to_end(&mut buf);
+        buf
+    });
+    let stderr = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = child_stderr.read_to_end(&mut buf);
+        buf
+    });
     let deadline = std::time::Instant::now() + timeout;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                return child.wait_with_output().map_err(|e| format!("wait: {e}"));
-            }
+            Ok(Some(status)) => break status,
             Ok(None) if std::time::Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
+                // The readers are left to end on their own: a grandchild
+                // may still hold the pipe, and a timeout must return
+                // promptly (the output of a killed command is not used).
                 return Err(format!("timed out after {} s", timeout.as_secs()));
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
@@ -733,7 +821,111 @@ fn run_host_command_timeout(
                 return Err(format!("wait: {e}"));
             }
         }
+    };
+    let stdout = stdout
+        .join()
+        .map_err(|_| "the stdout reader panicked".to_string())?;
+    let stderr = stderr
+        .join()
+        .map_err(|_| "the stderr reader panicked".to_string())?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// R106 H1: the stock psql cross-check. The container is named and
+/// labeled with this run, and psql runs under its own connect and
+/// wall-clock caps inside the container, so a candidate's PG server that
+/// accepts and never answers ends as psql's own exit — ticket 20's
+/// failure, the model's. Only a docker that does not answer by the host
+/// cap is `[INFRA]`; its named container is removed after the CLI is
+/// killed (a `docker run` CLI killed at the deadline leaves the container
+/// running).
+fn stock_psql_check(instance_id: &str, password: &str, pg_port: u16) -> Result<(), String> {
+    stock_psql_check_with(
+        "docker",
+        instance_id,
+        password,
+        pg_port,
+        std::time::Duration::from_secs(20),
+    )
+}
+
+/// The program and the host cap are parameters so a test can prove a hung
+/// docker is infra (with the named container removed) without waiting 20 s.
+fn stock_psql_check_with(
+    docker: &str,
+    instance_id: &str,
+    password: &str,
+    pg_port: u16,
+    host_cap: std::time::Duration,
+) -> Result<(), String> {
+    let name = format!("subdollar-psql-{instance_id}");
+    let _ = std::process::Command::new(docker)
+        .args(["rm", "-f", &name])
+        .output();
+    let mut cmd = std::process::Command::new(docker);
+    cmd.args([
+        "run",
+        "--rm",
+        "--name",
+        &name,
+        "--label",
+        &format!("sdb.run={instance_id}"),
+        "--label",
+        "sdb.role=psql-check",
+        "--network",
+        "host",
+        "-e",
+        &format!("PGPASSWORD={password}"),
+        "-e",
+        "PGCONNECT_TIMEOUT=5",
+        "postgres:16-alpine",
+        "timeout",
+        "10",
+        "psql",
+        "-h",
+        "127.0.0.1",
+        "-p",
+        &pg_port.to_string(),
+        "-U",
+        "sdb",
+        "-d",
+        "sdb",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-tAc",
+        "SELECT 1",
+    ]);
+    let out = match run_host_command_timeout(&mut cmd, host_cap) {
+        Ok(out) => out,
+        Err(e) => {
+            let mut cleanup = std::process::Command::new(docker);
+            cleanup.args(["rm", "-f", &name]);
+            let _ = run_host_command_timeout(&mut cleanup, std::time::Duration::from_secs(10));
+            return Err(format!("[INFRA] psql: {e}"));
+        }
+    };
+    if !out.status.success() {
+        return Err(format!(
+            "stock psql failed: {}",
+            output_tail(
+                &format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                ),
+                400
+            )
+        ));
     }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text != "1" {
+        return Err(format!("stock psql SELECT 1 printed {text:?}"));
+    }
+    Ok(())
 }
 
 fn output_tail(s: &str, n: usize) -> String {
@@ -944,9 +1136,15 @@ fn parse_stage_commit(log: &str, stage: u32) -> Option<String> {
 /// excluded, from the crate's own `cargo test` instrumented with
 /// `-C instrument-coverage` and read back with llvm-tools-preview. This
 /// replaces the Go branch and the self-reported `coverage.txt` branch.
-/// R89 F4: a coverage measurement that hits its time limit is the
-/// harness's fault, not the candidate's.
+/// R89 F4: a coverage measurement that cannot start is the harness's
+/// fault, not the candidate's. R106 H5: a time-out while the model's own
+/// `cargo test` is still running is the model's ticket-15 failure.
 pub(crate) const COVERAGE_TIMEOUT_MARKER: &str = "coverage measurement timed out";
+
+/// R106 H5: the coverage measurement's own wall-clock cap. The suite it
+/// runs is the model's, so a hang past this is ticket 15's failure; only
+/// a measurement that cannot start (docker, image) is infra.
+const COVERAGE_TIMEOUT_SECS: u64 = 300;
 
 /// R100 B2: the disk fill is verified full before ticket 17 grades a write.
 pub(crate) fn disk_fill_command() -> &'static str {
@@ -958,7 +1156,8 @@ pub(crate) fn disk_fill_command() -> &'static str {
 /// must never decide whose fault it is.
 #[derive(Debug)]
 enum CoverageError {
-    /// The harness's time-out (R89 F4) or a container that never started.
+    /// The measurement never started (docker, image) or the harness's
+    /// own steps timed out (R89 F4, R106 H5).
     Infra(String),
     Model(String),
 }
@@ -984,6 +1183,22 @@ fn measure_rust_coverage(
     sandbox: &crate::sandbox::docker::SandboxManager,
     workdir: &Path,
 ) -> Result<f64, CoverageError> {
+    measure_rust_coverage_capped(sandbox, workdir, COVERAGE_TIMEOUT_SECS)
+}
+
+/// R106 H5: the measurement with its cap, so a test can prove a hanging
+/// suite is the model's without waiting 300 s.
+fn measure_rust_coverage_capped(
+    sandbox: &crate::sandbox::docker::SandboxManager,
+    workdir: &Path,
+    timeout_secs: u64,
+) -> Result<f64, CoverageError> {
+    // R106 H5: this run's random token marks the harness's own lines: the
+    // suite's start and end and the reading. A candidate's test cannot
+    // print it (it runs in the container, only its own source it authored
+    // before the token existed), so neither a `coverage: 99.9%` line nor
+    // a fake `suite-end` can decide the fault or the number.
+    let token = coverage_token();
     let script = r#"set -e
 export RUSTFLAGS="-C instrument-coverage"
 export LLVM_PROFILE_FILE="/tmp/sdb-cov-%p-%m.profraw"
@@ -995,7 +1210,9 @@ rm -f /tmp/sdb-cov*.profraw /tmp/sdb-cov.profdata /tmp/sdb-cov-bins.json
 # directory is removed before every measurement.
 export CARGO_TARGET_DIR="/tmp/sdb-cov-target"
 rm -rf "$CARGO_TARGET_DIR"
+echo '__SDB_COV_TOKEN__ suite-start'
 cargo test --release --offline --locked --tests
+echo '__SDB_COV_TOKEN__ suite-end'
 cargo test --release --offline --locked --no-run --message-format=json > /tmp/sdb-cov-bins.json
 # R92 F3: the server binaries integration tests spawn are instrumented
 # too (the same RUSTFLAGS, the same target dir), so black-box tests count.
@@ -1056,18 +1273,19 @@ for d in data['data']:
 if total == 0:
     print('no source lines under src/', file=sys.stderr)
     sys.exit(3)
-print('coverage: %.2f%%' % (100.0 * covered / total))
+print('__SDB_COV_TOKEN__ coverage: %.2f%%' % (100.0 * covered / total))
 PY
-"#;
+"#
+    .replace("__SDB_COV_TOKEN__", &token);
     // R89 F4: the capped form keeps the timeout separate from a command
-    // that ran and failed; a timeout is an infra error, not a score.
+    // that ran and failed. R106 H5: a timeout is the model's when its own
+    // suite was running; otherwise the measurement could not start or the
+    // harness's own steps hung, which is infra.
     let (ok, timed_out, text) = sandbox
-        .run_workspace_command_capped(workdir, script, 300)
+        .run_workspace_command_capped(workdir, &script, timeout_secs)
         .map_err(|e| CoverageError::Infra(format!("coverage measurement failed: {e}")))?;
     if timed_out {
-        return Err(CoverageError::Infra(format!(
-            "{COVERAGE_TIMEOUT_MARKER}: the measurement did not finish in 300 s"
-        )));
+        return Err(coverage_timeout_verdict(&token, &text, timeout_secs));
     }
     if !ok {
         let lines: Vec<&str> = text.lines().collect();
@@ -1077,7 +1295,7 @@ PY
             tail.join("\n")
         )));
     }
-    parse_self_coverage(&text).ok_or_else(|| {
+    parse_self_coverage(&text, &token).ok_or_else(|| {
         CoverageError::Model(format!(
             "no coverage line in the measurement output: {}",
             text.trim()
@@ -1085,12 +1303,37 @@ PY
     })
 }
 
-/// The harness's coverage line ("coverage: 87.5%").
-fn parse_self_coverage(text: &str) -> Option<f64> {
+/// R106 H5: a per-run random token for the harness's own lines.
+fn coverage_token() -> String {
+    format!("sdb-cov-{:016x}", rand::random::<u64>())
+}
+
+/// R106 H5: a timed-out measurement is the model's when the candidate's
+/// own `cargo test` had started and not finished; a measurement that never
+/// reached the suite, or one whose harness steps (llvm tools) hung, is
+/// infra. The token keeps candidate output from printing either marker.
+fn coverage_timeout_verdict(token: &str, text: &str, timeout_secs: u64) -> CoverageError {
+    let started = text.contains(&format!("{token} suite-start"));
+    let finished = text.contains(&format!("{token} suite-end"));
+    if started && !finished {
+        CoverageError::Model(format!("the suite did not finish in {timeout_secs} s"))
+    } else {
+        CoverageError::Infra(format!(
+            "{COVERAGE_TIMEOUT_MARKER}: the measurement did not finish in {timeout_secs} s"
+        ))
+    }
+}
+
+/// The harness's coverage line ("<token> coverage: 87.5%").
+fn parse_self_coverage(text: &str, token: &str) -> Option<f64> {
     // R105 G4: only the harness's own summary line decides; a test name
-    // such as `coverage_2 ... ok` is not a reading.
+    // such as `coverage_2 ... ok` is not a reading. R106 H5: the line
+    // carries this run's token, so a test printing `coverage: 99.9%`
+    // (from a child process, where libtest's capture does not reach) is
+    // not a reading either.
+    let prefix = format!("{token} coverage:");
     for line in text.lines() {
-        let Some(rest) = line.trim().strip_prefix("coverage:") else {
+        let Some(rest) = line.trim().strip_prefix(&prefix) else {
             continue;
         };
         let num: String = rest
@@ -2692,7 +2935,7 @@ impl BenchmarkPipeline {
                         // R95 F3: the suite runs on the real store too; a
                         // loss there fails this ticket before any late
                         // check (the current ticket owns the suite).
-                        if late_failure.is_none() && stages.iter().all(|s| s.passed) {
+                        if late_checks_allowed(&late_failure, &stages) {
                             let top = target;
                             store_after_check(
                                 &mut late_failure,
@@ -2705,7 +2948,7 @@ impl BenchmarkPipeline {
                         // Scenario-only stages whose late check actually ran;
                         // the rest must not keep their placeholder PASS (L1).
                         let mut late_ran: Vec<u32> = Vec::new();
-                        if late_failure.is_none() && stages.iter().all(|s| s.passed) {
+                        if late_checks_allowed(&late_failure, &stages) {
                             // Stage 5's suite adds the crash ladder, which
                             // needs kill/restart/truncate: the pipeline owns
                             // the container, so it runs here.
@@ -2881,7 +3124,12 @@ impl BenchmarkPipeline {
                                             logger.log(&format!(
                                                 "  [TESTS] INFRA: {why}; not a model failure"
                                             ));
-                                            infra_error = true;
+                                            late_infra_fault(
+                                                &mut late_failure,
+                                                &mut infra_error,
+                                                15,
+                                                why,
+                                            );
                                         } else {
                                             logger.log(&format!("  [TESTS] FAILED: {why}"));
                                             late_failure =
@@ -3177,7 +3425,12 @@ impl BenchmarkPipeline {
                                         // R100 B2: a fill/exec failure is
                                         // a harness fault, never ticket 17.
                                         logger.log(&format!("  [DISK] INFRA: {e}"));
-                                        infra_error = true;
+                                        late_infra_fault(
+                                            &mut late_failure,
+                                            &mut infra_error,
+                                            17,
+                                            e,
+                                        );
                                     }
                                     Err(e) => {
                                         logger.log(&format!("  [DISK] FAILED: {e}"));
@@ -3353,9 +3606,13 @@ impl BenchmarkPipeline {
                                     logger.log(&format!(
                                         "  [INFRA] REPL cluster could not start: {e}"
                                     ));
-                                    infra_error = true;
+                                    late_infra_fault(
+                                        &mut late_failure,
+                                        &mut infra_error,
+                                        19,
+                                        format!("[repl] start: {e}"),
+                                    );
                                     sandbox.stop_ha_nodes(node_count as u8);
-                                    late_failure = Some((19, format!("[repl] start: {e}")));
                                 } else {
                                     logger.log(&format!(
                                         "  [REPL] cluster of {node_count} nodes on ports {ports:?} ready"
@@ -3506,7 +3763,12 @@ impl BenchmarkPipeline {
                                             logger.log(&format!(
                                                 "  [INFRA] REPL cluster control failed: {e}"
                                             ));
-                                            infra_error = true;
+                                            late_infra_fault(
+                                                &mut late_failure,
+                                                &mut infra_error,
+                                                19,
+                                                e,
+                                            );
                                             // R100-6: an infra freeze/control
                                             // fault is not ticket 19.
                                         }
@@ -3604,52 +3866,7 @@ impl BenchmarkPipeline {
                                         .map(|o| o.status.success())
                                         .unwrap_or(false);
                                     if image {
-                                        let mut cmd = std::process::Command::new("docker");
-                                        cmd.args([
-                                            "run",
-                                            "--rm",
-                                            "--network",
-                                            "host",
-                                            "-e",
-                                            &format!("PGPASSWORD={password}"),
-                                            "postgres:16-alpine",
-                                            "psql",
-                                            "-h",
-                                            "127.0.0.1",
-                                            "-p",
-                                            &pg_port.to_string(),
-                                            "-U",
-                                            "sdb",
-                                            "-d",
-                                            "sdb",
-                                            "-tAc",
-                                            "SELECT 1",
-                                        ]);
-                                        let out = run_host_command_timeout(
-                                            &mut cmd,
-                                            std::time::Duration::from_secs(20),
-                                        )
-                                        .map_err(|e| format!("[INFRA] psql: {e}"))?;
-                                        if !out.status.success() {
-                                            return Err(format!(
-                                                "stock psql failed: {}",
-                                                output_tail(
-                                                    &format!(
-                                                        "{}{}",
-                                                        String::from_utf8_lossy(&out.stdout),
-                                                        String::from_utf8_lossy(&out.stderr)
-                                                    ),
-                                                    400
-                                                )
-                                            ));
-                                        }
-                                        let text =
-                                            String::from_utf8_lossy(&out.stdout).trim().to_string();
-                                        if text != "1" {
-                                            return Err(format!(
-                                                "stock psql SELECT 1 printed {text:?}"
-                                            ));
-                                        }
+                                        stock_psql_check(&sandbox.instance_id, &password, pg_port)?;
                                         logger.log("  [PG] stock psql SELECT 1 -> 1");
                                     } else {
                                         infra_error = true;
@@ -3687,7 +3904,12 @@ impl BenchmarkPipeline {
                                     Ok(report) => logger.log(&format!("  [PG] {report}")),
                                     Err(e) if e.starts_with("[INFRA]") => {
                                         logger.log(&format!("  [PG] INFRA: {e}"));
-                                        infra_error = true;
+                                        late_infra_fault(
+                                            &mut late_failure,
+                                            &mut infra_error,
+                                            20,
+                                            e,
+                                        );
                                     }
                                     Err(e) => {
                                         logger.log(&format!("  [PG] FAILED: {e}"));
@@ -3750,25 +3972,21 @@ impl BenchmarkPipeline {
                             });
                             log_stage(logger, st);
                         }
+                        // R106 H2: an infra fault raised in a late check
+                        // above is a late failure even if the site did not
+                        // record it; the stage goes red, no later check
+                        // runs, and no sentinel is written.
+                        if infra_error && late_failure.is_none() && stages.iter().all(|s| s.passed)
+                        {
+                            late_failure =
+                                Some((target, "[infra] a late check could not run".to_string()));
+                        }
                         if let Some((lost, why)) = late_failure {
                             // A late check failed: the stage that owns the
                             // broken contract goes red, tagged with what
                             // broke (upgrade drift, crash safety, or
                             // transactions) so a report can group it.
-                            let reason = if why.starts_with('[') {
-                                why
-                            } else if why.starts_with("drift:") {
-                                format!("[upgrade] {why}")
-                            } else {
-                                format!("[late] {why}")
-                            };
-                            if let Some(st) = stages.iter_mut().find(|s| s.stage == lost) {
-                                st.passed = false;
-                                st.error = Some(reason.clone());
-                            } else if let Some(st) = stages.first_mut() {
-                                st.passed = false;
-                                st.error = Some(format!("{reason} (data from stage {lost})"));
-                            }
+                            let reason = apply_late_failure(&mut stages, lost, why);
                             logger.log(&format!(
                                 "  Stage {lost}: {} -> FAIL {reason}",
                                 crate::config::stage_label(
@@ -3779,7 +3997,7 @@ impl BenchmarkPipeline {
                                     )
                                 )
                             ));
-                        } else if stages.iter().all(|s| s.passed) {
+                        } else if sentinel_allowed(&stages) {
                             // A passing suite that includes ticket 4 leaves
                             // a sentinel for later tickets (its own seed
                             // keeps namespaces apart from the differential
@@ -3922,13 +4140,7 @@ impl BenchmarkPipeline {
                                 }
                             }
                         }
-                        let ps = stages.iter().filter(|s| s.passed).count() as u32;
-                        let ts = stages.len() as u32;
-                        let pr = if ts == 0 {
-                            0.0
-                        } else {
-                            ps as f64 / ts as f64 * 100.0
-                        };
+                        let (pr, ps, ts) = pass_share(&stages);
                         (pr, ps, ts, stages)
                     }
                 }

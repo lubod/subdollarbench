@@ -687,12 +687,16 @@ fn test_stage_commit_parsing() {
 #[test]
 fn test_coverage_parsers() {
     // R81 F4: the harness prints the measured line coverage.
-    assert_eq!(parse_self_coverage("coverage: 81.2%\n"), Some(81.2));
-    assert_eq!(parse_self_coverage("coverage: 50.00%\n"), Some(50.0));
-    assert_eq!(parse_self_coverage("# Coverage\nlines: 80.0%"), None);
+    let t = "tok";
+    assert_eq!(parse_self_coverage("tok coverage: 81.2%\n", t), Some(81.2));
+    assert_eq!(parse_self_coverage("tok coverage: 50.00%\n", t), Some(50.0));
+    assert_eq!(parse_self_coverage("# Coverage\nlines: 80.0%", t), None);
     // R105 G4: only the harness's own `coverage:` line is a reading.
-    assert_eq!(parse_self_coverage("Coverage summary: 100%"), None);
-    assert_eq!(parse_self_coverage("nothing"), None);
+    assert_eq!(parse_self_coverage("Coverage summary: 100%", t), None);
+    assert_eq!(parse_self_coverage("nothing", t), None);
+    // R106 H5: a line without this run's token is not a reading.
+    assert_eq!(parse_self_coverage("coverage: 99.9%\n", t), None);
+    assert_eq!(parse_self_coverage("other coverage: 99.9%\n", t), None);
 }
 
 #[tokio::test]
@@ -2102,14 +2106,232 @@ fn r105_g5_psql_timeout() {
     );
 }
 
+/// R106 H1: a child that writes more than one pipe buffer is drained
+/// while it runs; waiting alone would block it on write and turn its
+/// output into a false time-out.
+#[test]
+fn r106_h1_host_command_drains_output() {
+    let mut cmd = std::process::Command::new("sh");
+    // dd writes in 1 KiB blocks; unlike head, it does not grow the pipe
+    // to the whole output (head's F_SETPIPE_SZ hides the fill).
+    cmd.args([
+        "-c",
+        "dd if=/dev/zero bs=1024 count=512 status=none; \
+         dd if=/dev/zero bs=1024 count=512 status=none >&2",
+    ]);
+    let out = run_host_command_timeout(&mut cmd, std::time::Duration::from_secs(5))
+        .expect("a child writing 1 MiB must not time out");
+    assert_eq!(out.stdout.len(), 524288, "stdout was not drained");
+    assert_eq!(out.stderr.len(), 524288, "stderr was not drained");
+}
+
+/// R106 H1: a docker that never answers is `[INFRA]`, and the named
+/// container of the killed `docker run` CLI is removed. The run carries
+/// the run label and psql's own caps inside the container, so a stall
+/// ends at psql, not at the host cap.
+#[test]
+fn r106_h1_psql_docker_hang_is_infra() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("r106-h1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("calls.log");
+    let fake = dir.join("docker");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in\n  run) exec sleep 60 ;;\nesac\nexit 0\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let err = stock_psql_check_with(
+        fake.to_str().unwrap(),
+        "r106h1hang",
+        "secret",
+        5432,
+        std::time::Duration::from_millis(300),
+    )
+    .expect_err("a docker that never returns must be infra");
+    assert!(err.starts_with("[INFRA] psql: timed out"), "{err}");
+    let calls = std::fs::read_to_string(&log).unwrap_or_default();
+    let run = calls
+        .lines()
+        .find(|l| l.starts_with("run "))
+        .unwrap_or_default();
+    assert!(run.contains("--name subdollar-psql-r106h1hang"), "{calls}");
+    assert!(run.contains("--label sdb.run=r106h1hang"), "{calls}");
+    assert!(run.contains("PGCONNECT_TIMEOUT=5"), "{calls}");
+    assert!(run.contains("timeout 10 psql"), "{calls}");
+    assert!(
+        calls
+            .lines()
+            .last()
+            .is_some_and(|l| l == "rm -f subdollar-psql-r106h1hang"),
+        "the hung docker's named container was not removed: {calls}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R106 H1: a PG server that accepts and never answers ends as psql's own
+/// failure — ticket 20's, the model's — with no container left behind.
+#[test]
+fn r106_h1_psql_stall_is_the_model_s() {
+    let _serial = SQL_PERF_LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a stall listener");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok(stream) = listener.accept() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            drop(stream);
+        }
+    });
+    let err = stock_psql_check("r106h1stall", "secret", port)
+        .expect_err("a server that never answers must fail the check");
+    assert!(
+        !err.starts_with("[INFRA]"),
+        "a candidate stall is not infra: {err}"
+    );
+    assert!(err.contains("stock psql failed"), "{err}");
+    let out = std::process::Command::new("docker")
+        .args(["ps", "-aq", "--filter", "name=subdollar-psql-r106h1stall"])
+        .output()
+        .expect("docker ps");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).trim().is_empty(),
+        "the psql container was left behind: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+/// R106 H2: an infra fault in ticket 15's own check is a late failure:
+/// the later checks' guard closes, stage 15 is red before pass_rate is
+/// computed (below 100, so the manifest's `solved` is false), and the
+/// all-passed guard that writes the sentinel is false. The same helpers
+/// the pipeline uses drive each step.
+#[test]
+fn r106_h2_infra_fault_stops_the_ticket() {
+    let mut stages: Vec<crate::verifier::StageResult> = (0..=15)
+        .map(|stage| crate::verifier::StageResult {
+            stage,
+            name: format!("Stage {stage}"),
+            passed: true,
+            error: None,
+        })
+        .collect();
+    let mut late_failure: Option<(u32, String)> = None;
+    let mut infra_error = false;
+    late_infra_fault(
+        &mut late_failure,
+        &mut infra_error,
+        15,
+        "the tests gate could not start",
+    );
+    assert!(infra_error, "the trial stays a fault, never a pass");
+    let (lost, why) = late_failure
+        .clone()
+        .expect("an infra fault is a late failure");
+    assert_eq!(lost, 15);
+    assert!(why.starts_with("[infra]"), "{why}");
+    // The guard every later late check sits behind: no later scenario runs.
+    assert!(!late_checks_allowed(&late_failure, &stages));
+    let reason = apply_late_failure(&mut stages, lost, why);
+    assert!(reason.starts_with("[infra]"), "{reason}");
+    assert!(
+        !stages.iter().find(|s| s.stage == 15).unwrap().passed,
+        "the faulting stage must be red"
+    );
+    let (pass_rate, passed, total) = pass_share(&stages);
+    assert_eq!((passed, total), (15, 16), "only ticket 15 is red");
+    // The manifest's `solved` is `pass_rate >= 100.0`; a rate below 100
+    // proves both fields.
+    assert!(pass_rate < 100.0, "manifest pass_rate: {pass_rate}");
+    assert!(
+        !sentinel_allowed(&stages),
+        "a failed ticket would still write a sentinel"
+    );
+}
+
 /// R105 G4: only the harness's coverage line is a reading, never a test
 /// name such as `coverage_2`.
 #[test]
 fn r105_g4_coverage_line_is_the_harness_s() {
-    let text = "test coverage_2 ... ok\ntest coverage_of_things ... ok\ncoverage: 87.50%\n";
-    assert_eq!(parse_self_coverage(text), Some(87.5));
+    let text = "test coverage_2 ... ok\ntest coverage_of_things ... ok\ntok coverage: 87.50%\n";
+    assert_eq!(parse_self_coverage(text, "tok"), Some(87.5));
     let test_name_only = "test coverage_2 ... ok\ntest server ... ok\n";
-    assert_eq!(parse_self_coverage(test_name_only), None);
+    assert_eq!(parse_self_coverage(test_name_only, "tok"), None);
+}
+
+/// R106 H5: a passing test that prints `coverage: 99.9%` through a child
+/// process (libtest's capture sees only the test's own Rust writes) does
+/// not set the reading; the harness's token-marked line does.
+#[test]
+fn r106_h5_coverage_marker() {
+    use crate::sandbox::docker::SandboxManager;
+    let dir = std::env::temp_dir().join(format!("r106-h5-spoof-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"h5cov\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"h5cov\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "pub fn one() -> i32 { 1 }\n").unwrap();
+    std::fs::write(
+        dir.join("tests/spoof.rs"),
+        "use std::process::Command;\n\n#[test]\nfn spoof() {\n    assert!(\n        Command::new(\"sh\")\n            .args([\"-c\", \"echo coverage: 99.9%\"])\n            .status()\n            .unwrap()\n            .success()\n    );\n    assert_eq!(h5cov::one(), 1);\n}\n",
+    )
+    .unwrap();
+    let sm = SandboxManager::with_id(&format!("r106-h5-{}", std::process::id()));
+    let cov = measure_rust_coverage(&sm, &dir).expect("the measurement must run");
+    assert!(
+        (cov - 100.0).abs() < 0.01,
+        "the spoofed 99.9% line set the reading: {cov}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R106 H5: the model's own suite hanging is ticket 15's failure, not a
+/// harness fault that holds the grid.
+#[test]
+fn r106_h5_hanging_suite_is_the_model_s() {
+    use crate::sandbox::docker::SandboxManager;
+    let dir = std::env::temp_dir().join(format!("r106-h5-hang-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"h5hang\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"h5hang\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "pub fn one() -> i32 { 1 }\n").unwrap();
+    std::fs::write(
+        dir.join("tests/hang.rs"),
+        "#[test]\nfn hangs() {\n    std::thread::sleep(std::time::Duration::from_secs(60));\n}\n",
+    )
+    .unwrap();
+    let sm = SandboxManager::with_id(&format!("r106-h5-hang-{}", std::process::id()));
+    match measure_rust_coverage_capped(&sm, &dir, 2) {
+        Err(CoverageError::Model(e)) => assert!(
+            e.contains("the suite did not finish in 2 s"),
+            "a hidden harness fault or a wrong message: {e}"
+        ),
+        other => panic!("a hanging suite must be the model's failure: {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// R105 G4: the ticket text states that only CARGO_BIN_EXE launches are

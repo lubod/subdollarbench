@@ -157,7 +157,15 @@ fn cancellation_verdict(resp: &Response, elapsed: f64, statement_secs: f64) -> R
                 "a correct answer took {elapsed:.2}s, outside the {budget:.1}s budget"
             ))
         }
-        Response::Err { class, .. } if class == "limit" && elapsed >= floor => Ok(()),
+        Response::Err { class, .. }
+            if class == "limit" && elapsed >= floor && elapsed <= budget =>
+        {
+            Ok(())
+        }
+        Response::Err { class, .. } if class == "limit" && elapsed > budget => Err(format!(
+            "the {statement_secs:.1}s statement was cancelled after {elapsed:.2}s, \
+             outside the {budget:.1}s budget"
+        )),
         Response::Err { class, .. } if class == "limit" => Err(format!(
             "the {statement_secs:.1}s statement was cancelled after {elapsed:.2}s; \
              the guard did not run the workload"
@@ -252,13 +260,17 @@ fn fuzz_checks(addr: &str, cfg: &SecurityConfig) -> Result<(), String> {
             let b = (x & 0xff) as u8;
             line.push(if b == b'\n' || b == b'\r' { b'z' } else { b });
         }
-        c.send(&line)?;
-        c.send(b"\n")?;
+        // R105 G3 / R106 H3: a close can surface on the write (EPIPE/
+        // ECONNRESET) as well as the read; both reconnect, and only a
+        // failed fresh AUTH fails the step.
+        if c.send(&line).is_err() || c.send(b"\n").is_err() {
+            c = auth(addr, cfg)?;
+            c.set_step("byte fuzzing");
+            continue;
+        }
         match c.response() {
             Ok(_) => {}
             Err(_) => {
-                // R105 G3 / ticket 0: a clean close after garbage is
-                // allowed; a fresh connection must still answer.
                 c = auth(addr, cfg)?;
                 c.set_step("byte fuzzing");
             }
@@ -353,15 +365,14 @@ fn timeout_ddl(table: &str) -> String {
 fn statement_timeout_check(addr: &str, cfg: &SecurityConfig) -> Result<(), String> {
     let mut c = auth(addr, cfg)?;
     c.set_step("the statement-budget step");
-    for t in ["a", "b", "c", "d"] {
+    for t in ["a", "b", "c"] {
         // R99 A3: ticket 0 says 2-6 columns; one column is below it.
         expect_ok(c.exec(&timeout_ddl(t))?, &format!("CREATE TABLE {t}"))?;
     }
-    // R105-1: all 1000 rows of each table carry the same key, so the
-    // three-table join is 1000^3 = 1e9 matches. Table d is still created
-    // and loaded but is not part of the join (ticket 8 allows two or
-    // three tables); the 5 s cancellation is exercised.
-    for t in ["a", "b", "c", "d"] {
+    // R105-1/H4: all 1000 rows of each table carry the same key, so the
+    // three-table join is 1000^3 = 1e9 matches; the 5 s cancellation is
+    // exercised. R105-4: table d is gone.
+    for t in ["a", "b", "c"] {
         expect_ok(c.exec("BEGIN")?, "BEGIN (load)")?;
         for _ in 0..1000 {
             c.send(format!("INSERT INTO {t} VALUES (0, 'v')\n").as_bytes())?;
