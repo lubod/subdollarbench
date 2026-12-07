@@ -1170,6 +1170,9 @@ pub struct StageAttempt<'a> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StageOutcome {
     pub run_id: String,
+    /// R104 F4: the recorded run id whose seed this attempt replayed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_run_id: Option<String>,
     pub passed: bool,
     pub pass_rate: f64,
     pub passed_stages: u32,
@@ -1257,6 +1260,9 @@ pub struct StageRecord {
     #[serde(default)]
     pub points: f64,
     pub run_id: String,
+    /// R104 F4: the recorded run id whose seed this attempt replayed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_run_id: Option<String>,
     pub git_commit: Option<String>,
     /// R48 F2: seconds this ticket waited for the host grading lock.
     #[serde(default)]
@@ -2932,6 +2938,16 @@ pub struct CampaignRunOptions {
     /// Optional wall-clock cap in minutes (sdb-sql runs are multi-hour);
     /// the ladder stops with `over_wall` when reached.
     pub wall_min: Option<u64>,
+    /// R104 F1: regrade catch-up tickets to replay even when their saved
+    /// outcome passed (a normal phase only retries failed/skipped ones).
+    pub replay_catch_ups: Vec<u32>,
+    /// R104 F4: the recorded campaign id to reuse as the stage run id
+    /// base, so the verifier seed and the statements replay exactly.
+    pub seed_id: Option<String>,
+    /// R104 F1/R104-1: the previous phase cell's state for a replayed
+    /// catch-up's passed set; the phase's own tickets keep the saved
+    /// end-of-phase chain state.
+    pub catch_up_state: Option<LadderState>,
 }
 
 /// R86 F2: the phase's remaining wall in whole minutes (None when the
@@ -3357,12 +3373,27 @@ where
     // chain). Up to CATCH_UP_SLOTS (3) are retried before the first ticket.
     let mut catch_up_fault = false;
     let mut attempted = HashSet::new();
+    let replay_catch_ups = opts.replay_catch_ups.clone();
+    let replay_mode = !replay_catch_ups.is_empty();
+    let mut replay_left = replay_catch_ups.clone();
     if let Some(phase) = phase {
-        for _slot in 0..CATCH_UP_SLOTS {
+        let slots = CATCH_UP_SLOTS.max(replay_left.len());
+        for _slot in 0..slots {
             if !cap_allows(opts.budget_usd, total_cost, largest_call_usd) {
                 break;
             }
-            let targets = catch_up_targets(&lc.spec, phase, &outcomes, &passed_all);
+            let targets = if replay_mode {
+                if replay_left.is_empty() {
+                    break;
+                }
+                let id = replay_left.remove(0);
+                if attempted.contains(&id) {
+                    continue;
+                }
+                vec![(id, 0.0)]
+            } else {
+                catch_up_targets(&lc.spec, phase, &outcomes, &passed_all)
+            };
             let Some((target, _blocked_points)) =
                 targets.into_iter().find(|(id, _)| !attempted.contains(id))
             else {
@@ -3405,6 +3436,14 @@ where
             let catch_up_budget = pool_budget(headroom, target_weight, catch_up_weight);
             let remaining_wall =
                 remaining_wall_min(wall_start.elapsed(), opts.wall_min, rollup.grading_wait_s);
+            // R104-1: a replayed catch-up takes its passed set from the
+            // previous phase's state; the phase's own tickets keep the
+            // saved end-of-phase chain.
+            let catch_up_src = if replay_mode {
+                opts.catch_up_state.as_ref()
+            } else {
+                None
+            };
             let attempt = StageAttempt {
                 stage,
                 variant,
@@ -3417,14 +3456,20 @@ where
                     remaining_wall,
                 ),
                 lite_profile: lite_profile.clone(),
-                passed_lite: liters.iter().map(|(k, v)| (*k, v.clone())).collect(),
-                passed: passed_all.iter().copied().collect(),
-                outcomes: outcomes_vec(&outcomes),
+                passed_lite: catch_up_src
+                    .map(|s| s.liters.iter().map(|(k, v)| (*k, v.clone())).collect())
+                    .unwrap_or_else(|| liters.iter().map(|(k, v)| (*k, v.clone())).collect()),
+                passed: catch_up_src
+                    .map(|s| s.passed.to_vec())
+                    .unwrap_or_else(|| passed_all.iter().copied().collect()),
+                outcomes: catch_up_src
+                    .map(|s| s.outcomes.iter().map(|(k, v)| (*k, *v)).collect())
+                    .unwrap_or_else(|| outcomes_vec(&outcomes)),
                 weight: CATCH_UP_WEIGHT,
                 cap_headroom_usd: (opts.budget_usd > 0.0).then_some(headroom),
                 hints: chain_hints.clone(),
                 catch_up: true,
-                rollback_first: dirty,
+                rollback_first: catch_up_src.map(|s| s.dirty).unwrap_or(dirty),
             };
             // Q9: the shown phase ceiling includes the catch-up's possible
             // 0.4 x tier, so a full phase plus a catch-up cannot read >max.
@@ -3435,9 +3480,11 @@ where
             rollup.grading_wait_s += out.grading_wait_s;
             largest_call_usd = largest_call_usd.max(out.max_call_usd);
             let (regressed, severity) = detect_regressions(&best, &out.stage_results);
-            for r in &out.stage_results {
-                let e = best.entry(r.stage).or_insert(false);
-                *e = *e || r.passed;
+            if !replay_mode {
+                for r in &out.stage_results {
+                    let e = best.entry(r.stage).or_insert(false);
+                    *e = *e || r.passed;
+                }
             }
             total_cost += out.api_cost_usd;
             push_attempt_record(
@@ -3449,17 +3496,21 @@ where
                 severity,
                 "catch-up",
             );
-            if out.passed {
-                outcomes.insert(target, LadderOutcome::Lite);
-                passed_all.insert(target);
-                if variant == StageVariant::Lite {
-                    liters.insert(target, lite_profile);
+            // A replay's verdict is evidence, not a change to the saved
+            // phase state the phase's own tickets are graded from.
+            if !replay_mode {
+                if out.passed {
+                    outcomes.insert(target, LadderOutcome::Lite);
+                    passed_all.insert(target);
+                    if variant == StageVariant::Lite {
+                        liters.insert(target, lite_profile);
+                    }
+                    reached = Some(reached.map(|r| r.max(target)).unwrap_or(target));
+                    dirty = false;
+                } else {
+                    outcomes.insert(target, LadderOutcome::Failed);
+                    dirty = true;
                 }
-                reached = Some(reached.map(|r| r.max(target)).unwrap_or(target));
-                dirty = false;
-            } else {
-                outcomes.insert(target, LadderOutcome::Failed);
-                dirty = true;
             }
             rollup.reached = reached;
             rollup.total_cost_usd = total_cost;
@@ -3902,6 +3953,7 @@ fn skipped_record(stage: &StageSpec) -> StageRecord {
         tier: stage.tier,
         points: 0.0,
         run_id: format!("{}_skipped", stage.id),
+        seed_run_id: None,
         git_commit: None,
         git_stat: None,
         rounds: Vec::new(),
@@ -3973,6 +4025,7 @@ fn push_attempt_record(
         tier: stage.tier,
         points,
         run_id: out.run_id.clone(),
+        seed_run_id: out.seed_run_id.clone(),
         git_commit: out.git_commit.clone(),
         git_stat: out.git_stat.clone(),
         rounds: out.rounds.clone(),

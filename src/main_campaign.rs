@@ -803,25 +803,44 @@ pub async fn run(
                     );
                 }
             }
+            // R104-1: the phase's own tickets keep the saved cell's
+            // end-of-phase chain state; the catch-up passed set comes from
+            // SDB_REGRADE_STATE_DIR (the previous cell) via the options.
+            let state_src = src.to_path_buf();
             // R103 E2: a saved campaign cell is a regrade: its workspace
             // (with `.git`, for ticket 15), store, sentinels, baseline and
             // ladder state are the phase's own, not a predecessor's copy.
             copy_workspace_all(&src.join("workspace"), &workdir)?;
+            // R104 F1/F4 review: a same-seed replay starts from the
+            // phase-start store (the previous career cell), not this
+            // cell's end-of-phase store, whose tables would collide. A
+            // retest keeps the saved end store: master's regrade passes
+            // ticket 20 on it, and ticket 20 fails on the phase-start
+            // store alone.
+            let store_src = if eval_only {
+                std::env::var("SDB_REGRADE_STORE_DIR")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| state_src.clone())
+            } else {
+                src.to_path_buf()
+            };
             for name in ["sql-data", "sql-data.snap", "sql-sentinels.snap"] {
-                let s = src.join(name);
+                let s = store_src.join(name);
                 if s.is_dir() {
                     copy_store(&s, &cdir.join(name))?;
                 }
             }
-            if src.join("baseline.json").is_file() {
-                let _ = std::fs::copy(src.join("baseline.json"), cdir.join("baseline.json"));
+            if store_src.join("baseline.json").is_file() {
+                let _ = std::fs::copy(store_src.join("baseline.json"), cdir.join("baseline.json"));
             }
-            for f in subdollarbench::verifier::sql::store::sentinel_files(src) {
+            for f in subdollarbench::verifier::sql::store::sentinel_files(&store_src) {
                 if let Some(name) = f.file_name() {
                     let _ = std::fs::copy(&f, cdir.join(name));
                 }
             }
-            chain_state = std::fs::read_to_string(src.join("ladder_state.json"))
+            chain_state = std::fs::read_to_string(state_src.join("ladder_state.json"))
                 .ok()
                 .and_then(|t| serde_json::from_str::<campaign::LadderState>(&t).ok());
             chain_career = saved
@@ -915,6 +934,35 @@ pub async fn run(
         effort: effort.clone(),
         budget_usd,
         wall_min,
+        // R104 F1/F4: a regrade replays the saved catch-ups and, with
+        // --same-seed, the recorded stage seed. Only an eval-only run may
+        // use these controls; a paid or agent run leaves both empty.
+        replay_catch_ups: if eval_only {
+            std::env::var("SDB_REGRADE_CATCH_UPS")
+                .ok()
+                .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        },
+        seed_id: if eval_only {
+            std::env::var("SDB_REGRADE_SEED_ID")
+                .ok()
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        },
+        catch_up_state: if eval_only {
+            std::env::var("SDB_REGRADE_STATE_DIR")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .and_then(|d| {
+                    std::fs::read_to_string(std::path::Path::new(&d).join("ladder_state.json")).ok()
+                })
+                .and_then(|t| serde_json::from_str::<campaign::LadderState>(&t).ok())
+        } else {
+            None
+        },
     };
 
     write_status(&cdir, "running", Some(0), None);
@@ -988,6 +1036,7 @@ pub async fn run(
         std::sync::atomic::Ordering::SeqCst,
     );
     let concurrent_max_stage = concurrent_max.clone();
+    let job_seed_id = opts.seed_id.clone();
     let rollup = campaign::run_campaign_phase_on_image(
         &lc,
         &opts,
@@ -1015,6 +1064,7 @@ pub async fn run(
                 hints: attempt.hints.clone(),
                 catch_up: attempt.catch_up,
                 rollback_first: attempt.rollback_first,
+                seed_id: job_seed_id.clone(),
             };
             let stage = job.stage.clone();
             let lc = lc.clone();
@@ -1188,6 +1238,8 @@ struct StageJob {
     hints: Option<String>,
     catch_up: bool,
     rollback_first: bool,
+    /// R104 F4: the recorded campaign id to reuse as the run id base.
+    seed_id: Option<String>,
 }
 
 /// Copy a candidate-owned store tree: regular files and directories only.
@@ -1326,6 +1378,12 @@ async fn run_one_stage(
     };
     // P2: the phase-start career hints ride on every attempt's preamble.
     let preamble = with_hints(preamble, job.hints.as_deref());
+    // R104 F4: the run id names the sandbox and stays unique; the
+    // recorded seed run id only selects the verifier statements.
+    let seed_run_id = job
+        .seed_id
+        .as_ref()
+        .map(|seed| format!("{seed}_s{}_{variant_tag}", stage.id));
     let run_id = format!("{campaign_id}_s{}_{variant_tag}", stage.id);
     let stage_dir = cdir.join(format!("s{}_{variant_tag}", stage.id));
     std::fs::create_dir_all(&stage_dir)?;
@@ -1396,6 +1454,7 @@ async fn run_one_stage(
         workdir: workdir.to_path_buf(),
         eval_only,
         run_id: Some(run_id.clone()),
+        seed_run_id: seed_run_id.clone(),
         // A ticket is not a single-shot board row.
         save_results: false,
         review_model: None,
@@ -1569,6 +1628,7 @@ async fn run_one_stage(
     let failure = rounds.last().and_then(|r| r.failure.clone());
     Ok(StageOutcome {
         run_id,
+        seed_run_id,
         passed,
         pass_rate: br.pass_rate,
         passed_stages: br.passed_stages,
@@ -1788,6 +1848,7 @@ mod tests {
             tier: 1,
             points: if passed { 1.0 } else { 0.0 },
             run_id: format!("campaign_fixture_s{id}"),
+            seed_run_id: None,
             git_commit: None,
             git_stat: None,
             rounds: Vec::new(),
@@ -2106,6 +2167,7 @@ mod tests {
             hints: None,
             catch_up: false,
             rollback_first: false,
+            seed_id: None,
         };
         let last_green: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let err = run_one_stage(

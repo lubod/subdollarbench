@@ -1639,6 +1639,10 @@ pub struct BenchmarkConfig {
     pub workdir: PathBuf,
     pub eval_only: bool,
     pub run_id: Option<String>,
+    /// R104 F4: the recorded stage run id whose verifier seed to replay.
+    /// The run id above stays unique (it names the sandbox); only the
+    /// seed changes. None hashes the run id, the normal path.
+    pub seed_run_id: Option<String>,
     pub save_results: bool,
     pub review_model: Option<String>,
     /// Pre-batch shared reference (median). When present, the trial skips its
@@ -3989,7 +3993,11 @@ impl BenchmarkPipeline {
                 config.worker
             )
         });
-        let verifier_seed = hash_seed(&run_id);
+        let verifier_seed = config
+            .seed_run_id
+            .as_deref()
+            .map(hash_seed)
+            .unwrap_or_else(|| hash_seed(&run_id));
 
         logger.log(&format!(
             "[PIPELINE] Starting benchmark run '{}' (Model: {}, Task: {}, Effort: {}, Budget: ${:.2})",
