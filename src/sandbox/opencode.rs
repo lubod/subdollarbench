@@ -143,10 +143,22 @@ impl OpenCodeRunner {
         log: &mut dyn FnMut(String),
     ) {
         // READ_ONLY: a missing file must not be created, and a live run's
-        // db is never written by the runner.
+        // db is never written by the runner. R108 S2: only a regular file
+        // is opened; a link is refused by SQLITE_OPEN_NOFOLLOW, and the
+        // metadata check keeps a FIFO from blocking the runner.
+        let regular = std::fs::symlink_metadata(db_path)
+            .map(|m| m.file_type().is_file())
+            .unwrap_or(false);
+        if !regular {
+            log(format!(
+                "[COST] reconcile skipped: {} is not a regular file",
+                db_path.display()
+            ));
+            return;
+        }
         let conn = match rusqlite::Connection::open_with_flags(
             db_path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         ) {
             Ok(c) => c,
             Err(e) => {

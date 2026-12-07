@@ -1174,13 +1174,22 @@ opencode_check() {
     if [[ -z "$db" ]]; then
         mkdir -p "$run_dir/ws" "$run_dir/cfg" "$run_dir/data"
         proxy_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+        # R108 S1: the container reaches the logging proxy over the Docker
+        # bridge gateway; no host networking. Bind the proxy there, never
+        # on 0.0.0.0.
+        bridge_gw="$(docker network inspect bridge \
+            --format '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null || true)"
+        if [[ -z "$bridge_gw" ]]; then
+            echo "[model-check] FATAL: cannot read the Docker bridge gateway" >&2
+            exit 1
+        fi
         : > "$proxy_log"
-        python3 "$ROOT/scripts/opencode-proxy.py" "$proxy_port" "$proxy_log" &
+        python3 "$ROOT/scripts/opencode-proxy.py" "$proxy_port" "$proxy_log" "$bridge_gw" &
         proxy_pid=$!
         echo "$proxy_pid" > "$work/proxy.pid"
         local i proxy_ready=0
         for i in $(seq 1 50); do
-            if python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.2); sys.exit(0 if s.connect_ex(('127.0.0.1', $proxy_port)) == 0 else 1)"; then
+            if python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.2); sys.exit(0 if s.connect_ex(('$bridge_gw', $proxy_port)) == 0 else 1)"; then
                 proxy_ready=1
                 break
             fi
@@ -1191,9 +1200,11 @@ opencode_check() {
             exit 1
         fi
         local cfg_json
-        cfg_json="$(opencode_config_json "$id" "$pin" "http://127.0.0.1:$proxy_port/api/v1")"
+        cfg_json="$(opencode_config_json "$id" "$pin" "http://host.docker.internal:$proxy_port/api/v1")"
         set +e
-        timeout 300 docker run --rm --network=host --name "sdb-model-check-oc-$(model_slug "$model")-$$" \
+        timeout 300 docker run --rm --network=bridge \
+            --add-host=host.docker.internal:host-gateway \
+            --name "sdb-model-check-oc-$(model_slug "$model")-$$" \
             -v "$run_dir/ws:/workspace" \
             -v "$run_dir/cfg:/home/ubuntu/.config/opencode" \
             -v "$run_dir/data:/home/ubuntu/.local/share/opencode" \
@@ -1310,9 +1321,11 @@ opencode_check() {
         else
             local neg_cfg
             mkdir -p "$neg_dir/ws" "$neg_dir/cfg" "$neg_dir/data"
-            neg_cfg="$(opencode_config_json "$id" "$wrong_pin" "http://127.0.0.1:$proxy_port/api/v1")"
+            neg_cfg="$(opencode_config_json "$id" "$wrong_pin" "http://host.docker.internal:$proxy_port/api/v1")"
             set +e
-            timeout 300 docker run --rm --network=host --name "sdb-model-check-oc-neg-$(model_slug "$model")-$$" \
+            timeout 300 docker run --rm --network=bridge \
+                --add-host=host.docker.internal:host-gateway \
+                --name "sdb-model-check-oc-neg-$(model_slug "$model")-$$" \
                 -v "$neg_dir/ws:/workspace" \
                 -v "$neg_dir/cfg:/home/ubuntu/.config/opencode" \
                 -v "$neg_dir/data:/home/ubuntu/.local/share/opencode" \

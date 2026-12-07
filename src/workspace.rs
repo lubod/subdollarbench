@@ -15,6 +15,28 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path};
 
+/// R108 S2: read a candidate-writable file as the harness. A symlink is
+/// never followed (`O_NOFOLLOW`), only a regular file is opened (a FIFO
+/// must not block; `O_NONBLOCK` covers a swap between the metadata check
+/// and the open), and at most `cap` bytes are read.
+pub fn read_regular(path: &Path, cap: usize) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(cap as u64).read_to_end(&mut buf).ok()?;
+    String::from_utf8(buf).ok()
+}
+
 /// Write a harness-owned file at the workspace root. `mode`, when given,
 /// is applied through the open descriptor (fchmod), never by following a
 /// path.
