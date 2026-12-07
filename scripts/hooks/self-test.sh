@@ -197,6 +197,44 @@ out="$(push_hooks "$remove_commit" "$leak_commit" 2>&1)" || rc=$?
 }
 echo '[self-test] a removed pattern line passes'
 
+# R107 T5: a range that adds a secret in one commit and removes it in the
+# next is refused; the add is scanned on its own, not hidden by the net
+# diff. (The case above pushed only the removal, base at the add.)
+rc=0
+out="$(push_hooks "$remove_commit" "$plus_commit" 2>&1)" || rc=$?
+[[ "$rc" -eq 1 ]] || {
+    echo "[self-test] an added-then-removed secret was accepted (rc=$rc)" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+}
+grep -q 'leak.txt' <<<"$out" || {
+    echo '[self-test] the add-then-remove hit named no file' >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+}
+echo '[self-test] an added-then-removed secret is refused'
+
+# R107 T5: a rename is scanned under its new path; the old path is on the
+# allowlist, the new one is not.
+git -C "$hooksrepo" mv scripts/hooks/self-test.sh renamed-leak.txt
+printf '\nsk-or-v1-RENAMED-FIXTURE\n' >>"$hooksrepo/renamed-leak.txt"
+git -C "$hooksrepo" add -A
+git -C "$hooksrepo" commit -qm rename
+rename_commit="$(git -C "$hooksrepo" rev-parse HEAD)"
+rc=0
+out="$(push_hooks "$rename_commit" "$remove_commit" 2>&1)" || rc=$?
+[[ "$rc" -eq 1 ]] || {
+    echo "[self-test] a renamed allowlisted path was accepted (rc=$rc)" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+}
+grep -q 'renamed-leak.txt' <<<"$out" || {
+    echo '[self-test] the rename hit named the old path' >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+}
+echo '[self-test] a rename is refused under its new path'
+
 # R62 F5: a tag on a commit already reachable from a remote-tracking ref
 # adds nothing new; the pattern is not scanned.
 git -C "$hooksrepo" update-ref refs/remotes/origin/main "$leak_commit"

@@ -49,12 +49,26 @@ jobs:
           --build-arg SANDBOX_GID=$(id -g)
           -f Dockerfile.sandbox .
 
+      - name: Script self-tests
+        run: |
+          for script in scripts/*.sh; do
+            if grep -q -- '--self-test' "$script"; then
+              echo "== $script --self-test"
+              "$script" --self-test
+            fi
+          done
+          echo "== scripts/hooks/self-test.sh"
+          bash scripts/hooks/self-test.sh
+
       - name: Test and coverage (fast set, one run)
         run: |
+          # R107 T5: capture the list first. Process substitution hides the
+          # script's exit code, so a broken live-proofs.sh ran no skips.
+          live="$(scripts/live-proofs.sh)"
           skips=()
-          while read -r name; do
-            skips+=(--skip "$name")
-          done < <(scripts/live-proofs.sh)
+          while IFS= read -r name; do
+            if [[ -n "$name" ]]; then skips+=(--skip "$name"); fi
+          done <<<"$live"
           # Coverage measures the product code, not the test code. R68 F4:
           # the 19 live proofs CI skips live in tests.rs files since round
           # 61, and their never-run bodies counted as missed lines (82.48%
