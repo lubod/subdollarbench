@@ -63,6 +63,8 @@ Cargo.lock full
 Dockerfile.sandbox full
 rust-toolchain.toml full
 src/grading.rs core
+src/hostgit.rs core
+src/workspace.rs core
 src/lib.rs core
 src/main.rs core
 src/main_campaign.rs core
