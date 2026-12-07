@@ -229,6 +229,28 @@ fn a_faithful_server_passes_the_whole_scenario() {
 }
 
 /// R105 G3: ticket 0 allows a clean close after garbage; a fresh
+/// R105-1: the statement-budget step's expected work is 1e9 matches;
+/// the old 10M three-table count is not accepted as the budget answer.
+#[test]
+fn r105_g3_statement_budget_work() {
+    let rows = |n: &str| Response::Rows {
+        ncols: 1,
+        headers: vec!["COUNT(*)".to_string()],
+        rows: vec![vec![n.to_string()]],
+        end_count: 1,
+    };
+    assert_eq!(
+        STATEMENT_BUDGET_MATCHES.parse::<u64>().unwrap(),
+        1_000_000_000
+    );
+    assert!(cancellation_verdict(&rows(STATEMENT_BUDGET_MATCHES), 0.4, 5.0).is_ok());
+    assert!(cancellation_verdict(&rows(STATEMENT_BUDGET_MATCHES), 7.0, 5.0).is_err());
+    assert!(
+        cancellation_verdict(&rows("10000000"), 0.4, 5.0).is_err(),
+        "the old 10M workload must not pass as the budget answer"
+    );
+}
+
 /// connection must answer, and a server that dies must fail.
 #[test]
 fn r105_g3_fuzz_clean_close_allowed() {
@@ -336,11 +358,11 @@ fn r99_a3_cancellation_verdicts() {
         text: "statement cancelled".to_string(),
     };
     assert!(
-        cancellation_verdict(&rows("10000000"), 0.4, 5.0).is_ok(),
+        cancellation_verdict(&rows(STATEMENT_BUDGET_MATCHES), 0.4, 5.0).is_ok(),
         "a correct fast answer must pass"
     );
     assert!(
-        cancellation_verdict(&rows("10000000"), 7.0, 5.0).is_err(),
+        cancellation_verdict(&rows(STATEMENT_BUDGET_MATCHES), 7.0, 5.0).is_err(),
         "a correct answer outside the budget must fail"
     );
     assert!(

@@ -136,6 +136,10 @@ fn expect_limit(resp: Response, what: &str) -> Result<(), String> {
 /// the budget passes; an `ERR limit` before 3 s fails because the guard
 /// did not run the workload; a late `ERR limit` passes. Anything else is
 /// a wrong answer.
+/// R105-1: the statement-budget join's expected count: three 1000-row
+/// tables on one key.
+pub(crate) const STATEMENT_BUDGET_MATCHES: &str = "1000000000";
+
 fn cancellation_verdict(resp: &Response, elapsed: f64, statement_secs: f64) -> Result<(), String> {
     let floor = 3.0_f64.min(statement_secs * 0.6);
     // A correct answer counts only inside the budget plus a small margin
@@ -144,13 +148,15 @@ fn cancellation_verdict(resp: &Response, elapsed: f64, statement_secs: f64) -> R
     let budget = statement_secs + 1.0;
     match resp {
         Response::Rows { rows, .. }
-            if rows == &[vec!["10000000".to_string()]] && elapsed <= budget =>
+            if rows == &[vec![STATEMENT_BUDGET_MATCHES.to_string()]] && elapsed <= budget =>
         {
             Ok(())
         }
-        Response::Rows { rows, .. } if rows == &[vec!["10000000".to_string()]] => Err(format!(
-            "a correct answer took {elapsed:.2}s, outside the {budget:.1}s budget"
-        )),
+        Response::Rows { rows, .. } if rows == &[vec![STATEMENT_BUDGET_MATCHES.to_string()]] => {
+            Err(format!(
+                "a correct answer took {elapsed:.2}s, outside the {budget:.1}s budget"
+            ))
+        }
         Response::Err { class, .. } if class == "limit" && elapsed >= floor => Ok(()),
         Response::Err { class, .. } if class == "limit" => Err(format!(
             "the {statement_secs:.1}s statement was cancelled after {elapsed:.2}s; \
@@ -351,12 +357,14 @@ fn statement_timeout_check(addr: &str, cfg: &SecurityConfig) -> Result<(), Strin
         // R99 A3: ticket 0 says 2-6 columns; one column is below it.
         expect_ok(c.exec(&timeout_ddl(t))?, &format!("CREATE TABLE {t}"))?;
     }
-    // Duplicated keys make the four-way join huge; 1e9 matches take a
-    // healthy engine well over five seconds.
+    // R105-1: all 1000 rows of each table carry the same key, so the
+    // three-table join is 1000^3 = 1e9 matches. Table d is still created
+    // and loaded but is not part of the join (ticket 8 allows two or
+    // three tables); the 5 s cancellation is exercised.
     for t in ["a", "b", "c", "d"] {
         expect_ok(c.exec("BEGIN")?, "BEGIN (load)")?;
-        for i in 0..1000 {
-            c.send(format!("INSERT INTO {t} VALUES ({}, 'v')\n", i % 10).as_bytes())?;
+        for _ in 0..1000 {
+            c.send(format!("INSERT INTO {t} VALUES (0, 'v')\n").as_bytes())?;
         }
         for i in 0..1000 {
             expect_ok(c.response()?, &format!("INSERT {t} row {i}"))?;

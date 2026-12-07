@@ -24,8 +24,9 @@ mod graded_hash;
 ///   variant and `sentinel-<target>.json`, not the highest passed ticket
 ///   in its wanted list. (G3) A clean connection close after garbage is
 ///   allowed if a fresh connection answers (ticket 0); ticket 18's join
-///   uses three tables (ticket 8's two-or-three), and the contract check
-///   enforces that. (G4) Only the harness's `coverage: X%` line is read,
+///   uses three tables (ticket 8's two-or-three), all 1000 rows per table
+///   on one key (1e9 matches) so the 5 s budget is still exercised, and
+///   the contract check enforces the table count. (G4) Only the harness's `coverage: X%` line is read,
 ///   never a test named `coverage_2`; the ticket-15 prompt states that
 ///   `CARGO_BIN_EXE_*` launches are measured and a `./start.sh` subprocess
 ///   runs the uninstrumented `target/release` binary. (G5) The opencode
