@@ -4,7 +4,9 @@ Env ALLOWLIST (comma hosts); the default is the .47 model API only
 (R81 F2: no registries, no GitHub).
 NO_PROXY semantics: client-side (agent env); this proxy 403s anything off-list.
 """
+import gzip
 import http.client
+import ipaddress
 import json
 import os
 import socket
@@ -33,10 +35,23 @@ if BILL_OPEN:
     os.makedirs(BILL_OPEN, exist_ok=True)
 BILL_UPSTREAM = os.environ.get("BILL_UPSTREAM", "https://openrouter.ai")
 UP = urllib.parse.urlsplit(BILL_UPSTREAM)
+# R108 S3: one lock for the bill append (threads share this process).
+BILL_LOCK = threading.Lock()
+# R108 S3: a test-only door for a loopback CONNECT tunnel. Production never
+# sets it; without it a loopback/private address is refused.
+TEST_LOOPBACK = os.environ.get("SDB_PROXY_TEST_LOOPBACK") == "1"
 
 
-def billing_record(body, status, request_model):
-    text = body.decode("utf-8", "replace")
+def billing_record(body, status, request_model, encoding=""):
+    # R108 S3: a gzip response's usage is inside the compressed bytes; the
+    # client still receives the compressed body.
+    raw = body
+    if "gzip" in (encoding or "").lower():
+        try:
+            raw = gzip.decompress(body)
+        except OSError:
+            raw = body
+    text = raw.decode("utf-8", "replace")
     values = []
     for line in text.splitlines():
         if not line.startswith("data: "):
@@ -67,10 +82,71 @@ def billing_record(body, status, request_model):
 
 
 def billing_path(target):
-    """The /api/v1 path of an origin- or absolute-form request."""
+    """The /api/v1 path (and query) of an origin- or absolute-form request."""
     if target.startswith("http://") or target.startswith("https://"):
-        return urllib.parse.urlsplit(target).path
+        u = urllib.parse.urlsplit(target)
+        return u.path + (("?" + u.query) if u.query else "")
     return target
+
+
+def parse_host_port(value, default):
+    """R108 S3: one host/port parse for the allowlist, the connect and the
+    443 rule. Handles a bracketed IPv6 literal."""
+    value = (value or "").strip()
+    if value.startswith("["):
+        end = value.find("]")
+        if end > 0:
+            host = value[1:end]
+            rest = value[end + 1:]
+            if rest.startswith(":"):
+                try:
+                    return host, int(rest[1:])
+                except ValueError:
+                    return host, default
+            return host, default
+    if value.count(":") == 1:
+        host, port = value.rsplit(":", 1)
+        try:
+            return host, int(port)
+        except ValueError:
+            return value, default
+    return value, default
+
+
+def allowed(host, port):
+    # R108 S3: the allowlist is host names on 443 only. A non-443 target
+    # is refused before any DNS lookup. The test-only loopback door exists
+    # solely for the tunnel-timeout fixture's ephemeral port.
+    h = (host or "").lower()
+    loopback_test = TEST_LOOPBACK and h in ("127.0.0.1", "localhost", "::1")
+    if port != 443 and not loopback_test:
+        return False
+    return any(h == a or h.endswith("." + a) for a in ALLOW)
+
+
+def public_ip(host):
+    """R108 S3: resolve an allowlisted host to a public address. A DNS
+    answer in a private, loopback, link-local (metadata), reserved,
+    multicast or unspecified range is refused; the connection uses the
+    checked address, so a rebinding answer cannot swap it."""
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return None
+    if not infos:
+        return None
+    for info in infos:
+        ip = info[4][0]
+        try:
+            a = ipaddress.ip_address(ip)
+        except ValueError:
+            return None
+        if TEST_LOOPBACK and a.is_loopback:
+            continue
+        if (a.is_private or a.is_loopback or a.is_link_local
+                or a.is_reserved or a.is_multicast or a.is_unspecified):
+            return None
+    return infos[0][4][0]
 
 
 def handle_billing(client, head, method, path):
@@ -86,15 +162,45 @@ def handle_billing(client, head, method, path):
             break
         k, _, v = ln.partition(":")
         headers[k.strip().lower()] = v.strip()
-    try:
-        clen = int(headers.get("content-length") or 0)
-    except ValueError:
-        clen = 0
-    while len(body) < clen:
-        chunk = client.recv(min(65536, clen - len(body)))
-        if not chunk:
-            break
-        body += chunk
+    if "chunked" in headers.get("transfer-encoding", "").lower():
+        # R108 S3: a chunked request body is read and de-chunked before it
+        # is forwarded (and before the request model is read).
+        raw = body
+        body = bytearray()
+        while True:
+            while b"\r\n" not in raw:
+                chunk = client.recv(65536)
+                if not chunk:
+                    break
+                raw += chunk
+            if not raw:
+                break
+            line, _, raw = raw.partition(b"\r\n")
+            try:
+                size = int(line.split(b";")[0].strip(), 16)
+            except ValueError:
+                break
+            need = size + 2
+            while len(raw) < need:
+                chunk = client.recv(65536)
+                if not chunk:
+                    break
+                raw += chunk
+            body += raw[:size]
+            raw = raw[need:]
+            if size == 0:
+                break
+        body = bytes(body)
+    else:
+        try:
+            clen = int(headers.get("content-length") or 0)
+        except ValueError:
+            clen = 0
+        while len(body) < clen:
+            chunk = client.recv(min(65536, clen - len(body)))
+            if not chunk:
+                break
+            body += chunk
     request_model = None
     if method == "POST" and body:
         try:
@@ -123,6 +229,7 @@ def handle_billing(client, head, method, path):
     status = 502
     reason = "Bad Gateway"
     ctype = "text/plain"
+    cenc = ""
     headers_sent = False
     client_ok = True
 
@@ -181,23 +288,19 @@ def handle_billing(client, head, method, path):
     finally:
         conn.close()
     if method == "POST":
-        try:
-            with open(BILL_LOG, "a") as f:
-                f.write(json.dumps(
-                    billing_record(bytes(resp_body), status, request_model))
-                    + "\n")
-        except OSError:
-            pass
+        record = billing_record(bytes(resp_body), status, request_model, cenc)
+        # R108 S3: handler threads share the log; one lock per append.
+        with BILL_LOCK:
+            try:
+                with open(BILL_LOG, "a") as f:
+                    f.write(json.dumps(record) + "\n")
+            except OSError:
+                pass
     if marker:
         try:
             os.remove(marker)
         except OSError:
             pass
-
-
-def allowed(host):
-    h = host.lower().split(":")[0]
-    return any(h == a or h.endswith("." + a) for a in ALLOW)
 
 
 def pipe(a, b):
@@ -236,8 +339,16 @@ def handle(client):
             if ln.lower().startswith("host:"):
                 host = ln[5:].strip()
                 break
+        # R108 S3: one host/port parse; the billing host is the sidecar's
+        # own name on its port, the egress rule is 443 only.
         if method.upper() == "CONNECT":
+            up_host, up_port = parse_host_port(target, 443)
             host = target
+        else:
+            up_host, up_port = parse_host_port(host, 443)
+            if target.startswith("http://") or target.startswith("https://"):
+                u = urllib.parse.urlsplit(target)
+                up_host, up_port = parse_host_port(u.netloc, 443)
         # R85 F1: the billing path, before the allowlist (the sidecar's
         # own host is not on it).
         if BILL_LOG and host.split(":")[0] in (
@@ -246,12 +357,21 @@ def handle(client):
             if path.startswith("/api/v1/"):
                 handle_billing(client, head, method, path)
                 return
-        if not host or not allowed(host):
+        if not up_host or not allowed(up_host, up_port):
+            client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nFORBIDDEN")
+            client.close()
+            return
+        ip = public_ip(up_host)
+        if ip is None:
             client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nFORBIDDEN")
             client.close()
             return
         if method.upper() == "CONNECT":
-            upstream = socket.create_connection(host.rsplit(":", 1) if ":" in host else (host, 443), timeout=15)
+            upstream = socket.create_connection((ip, up_port), timeout=15)
+            # R108 S3: the 60 s header-read guard must not time out an idle
+            # tunnel; clear it on both ends before the pipe.
+            client.settimeout(None)
+            upstream.settimeout(None)
             client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             t1 = threading.Thread(target=pipe, args=(client, upstream), daemon=True)
             t2 = threading.Thread(target=pipe, args=(upstream, client), daemon=True)
@@ -260,18 +380,8 @@ def handle(client):
             t1.join()
             t2.join()
         else:
-            # Plain HTTP: only origin-form targets on allowlisted hosts.
-            if target.startswith("http://"):
-                h = target[7:].split("/")[0]
-                if not allowed(h):
-                    client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nFORBIDDEN")
-                    client.close()
-                    return
-                upstream = socket.create_connection(h.rsplit(":", 1) if ":" in h else (h, 80), timeout=15)
-                upstream.sendall(head)
-            else:
-                upstream = socket.create_connection(host.rsplit(":", 1) if ":" in host else (host, 80), timeout=15)
-                upstream.sendall(head)
+            upstream = socket.create_connection((ip, up_port), timeout=15)
+            upstream.sendall(head)
             resp_head = b""
             upstream.settimeout(30)
             while b"\r\n\r\n" not in resp_head:

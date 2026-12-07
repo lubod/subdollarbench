@@ -244,6 +244,26 @@ fn r81_f2_allowlist_is_api_only() {
     }
 }
 
+/// R108 S3: the egress proxy reads a chunked request body, bills a gzip
+/// response's real cost, keeps a query string, survives a 90 s idle
+/// CONNECT tunnel and refuses a non-443 or metadata target. The Python
+/// fixture runs the real proxy on loopback; no external network.
+#[test]
+fn r108_s3_egress_proxy() {
+    let root = crate::config::get_repo_root();
+    let script = root.join("extensions/egress_proxy_test.py");
+    let out = std::process::Command::new("python3")
+        .arg(&script)
+        .output()
+        .expect("run the egress proxy test");
+    assert!(
+        out.status.success(),
+        "egress proxy test failed:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// R81 F2: through the per-run proxy, the registries and GitHub answer
 /// 403 while the model API connects. This runs the real proxy sidecar on
 /// the real run network, so it proves the env the agent gets, not just
