@@ -2205,6 +2205,54 @@ fn r106_h1_psql_stall_is_the_model_s() {
     );
 }
 
+/// R106 H2: an infra fault in ticket 15's own check is a late failure:
+/// the later checks' guard closes, stage 15 is red before pass_rate is
+/// computed (below 100, so the manifest's `solved` is false), and the
+/// all-passed guard that writes the sentinel is false. The same helpers
+/// the pipeline uses drive each step.
+#[test]
+fn r106_h2_infra_fault_stops_the_ticket() {
+    let mut stages: Vec<crate::verifier::StageResult> = (0..=15)
+        .map(|stage| crate::verifier::StageResult {
+            stage,
+            name: format!("Stage {stage}"),
+            passed: true,
+            error: None,
+        })
+        .collect();
+    let mut late_failure: Option<(u32, String)> = None;
+    let mut infra_error = false;
+    late_infra_fault(
+        &mut late_failure,
+        &mut infra_error,
+        15,
+        "the tests gate could not start",
+    );
+    assert!(infra_error, "the trial stays a fault, never a pass");
+    let (lost, why) = late_failure
+        .clone()
+        .expect("an infra fault is a late failure");
+    assert_eq!(lost, 15);
+    assert!(why.starts_with("[infra]"), "{why}");
+    // The guard every later late check sits behind: no later scenario runs.
+    assert!(!late_checks_allowed(&late_failure, &stages));
+    let reason = apply_late_failure(&mut stages, lost, why);
+    assert!(reason.starts_with("[infra]"), "{reason}");
+    assert!(
+        !stages.iter().find(|s| s.stage == 15).unwrap().passed,
+        "the faulting stage must be red"
+    );
+    let (pass_rate, passed, total) = pass_share(&stages);
+    assert_eq!((passed, total), (15, 16), "only ticket 15 is red");
+    // The manifest's `solved` is `pass_rate >= 100.0`; a rate below 100
+    // proves both fields.
+    assert!(pass_rate < 100.0, "manifest pass_rate: {pass_rate}");
+    assert!(
+        !sentinel_allowed(&stages),
+        "a failed ticket would still write a sentinel"
+    );
+}
+
 /// R105 G4: only the harness's coverage line is a reading, never a test
 /// name such as `coverage_2`.
 #[test]

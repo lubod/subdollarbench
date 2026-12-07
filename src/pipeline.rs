@@ -416,6 +416,76 @@ fn sentinel_drift(
     None
 }
 
+/// R106 H2: an infra fault in a ticket's own late check is a late failure
+/// too. It ends the remaining checks (every later one is guarded on
+/// `late_failure.is_none()`), keeps the faulting stage red before
+/// `pass_rate` is computed, and denies the sentinel; `infra_error` still
+/// makes the trial a fault, never a model result.
+fn late_infra_fault(
+    late_failure: &mut Option<(u32, String)>,
+    infra_error: &mut bool,
+    stage: u32,
+    why: impl Into<String>,
+) {
+    *infra_error = true;
+    if late_failure.is_none() {
+        *late_failure = Some((stage, format!("[infra] {}", why.into())));
+    }
+}
+
+/// R106 H2: the late checks run only while no late failure is recorded
+/// and every stage so far passed.
+fn late_checks_allowed(
+    late_failure: &Option<(u32, String)>,
+    stages: &[crate::verifier::StageResult],
+) -> bool {
+    late_failure.is_none() && stages.iter().all(|s| s.passed)
+}
+
+/// R106 H2: apply a late check's failure to the stage list before
+/// `pass_rate` is computed. Returns the reason (tagged as infra, upgrade
+/// or late) that is logged.
+fn apply_late_failure(
+    stages: &mut [crate::verifier::StageResult],
+    lost: u32,
+    why: String,
+) -> String {
+    let reason = if why.starts_with('[') {
+        why
+    } else if why.starts_with("drift:") {
+        format!("[upgrade] {why}")
+    } else {
+        format!("[late] {why}")
+    };
+    if let Some(st) = stages.iter_mut().find(|s| s.stage == lost) {
+        st.passed = false;
+        st.error = Some(reason.clone());
+    } else if let Some(st) = stages.first_mut() {
+        st.passed = false;
+        st.error = Some(format!("{reason} (data from stage {lost})"));
+    }
+    reason
+}
+
+/// R106 H2: a sentinel is written only for a ticket whose every check
+/// passed after the late verdicts were applied.
+fn sentinel_allowed(stages: &[crate::verifier::StageResult]) -> bool {
+    stages.iter().all(|s| s.passed)
+}
+
+/// R106 H2: the reported pass rate, computed after the late failures
+/// turned their stages red.
+fn pass_share(stages: &[crate::verifier::StageResult]) -> (f64, u32, u32) {
+    let passed = stages.iter().filter(|s| s.passed).count() as u32;
+    let total = stages.len() as u32;
+    let rate = if total == 0 {
+        0.0
+    } else {
+        passed as f64 / total as f64 * 100.0
+    };
+    (rate, passed, total)
+}
+
 /// R95 F3: after a late check that restarts the candidate on the real
 /// store, read the older sentinels once on it. A drift is this ticket's
 /// failure, charged to the check that just ran and naming the ticket the
@@ -2865,7 +2935,7 @@ impl BenchmarkPipeline {
                         // R95 F3: the suite runs on the real store too; a
                         // loss there fails this ticket before any late
                         // check (the current ticket owns the suite).
-                        if late_failure.is_none() && stages.iter().all(|s| s.passed) {
+                        if late_checks_allowed(&late_failure, &stages) {
                             let top = target;
                             store_after_check(
                                 &mut late_failure,
@@ -2878,7 +2948,7 @@ impl BenchmarkPipeline {
                         // Scenario-only stages whose late check actually ran;
                         // the rest must not keep their placeholder PASS (L1).
                         let mut late_ran: Vec<u32> = Vec::new();
-                        if late_failure.is_none() && stages.iter().all(|s| s.passed) {
+                        if late_checks_allowed(&late_failure, &stages) {
                             // Stage 5's suite adds the crash ladder, which
                             // needs kill/restart/truncate: the pipeline owns
                             // the container, so it runs here.
@@ -3054,7 +3124,12 @@ impl BenchmarkPipeline {
                                             logger.log(&format!(
                                                 "  [TESTS] INFRA: {why}; not a model failure"
                                             ));
-                                            infra_error = true;
+                                            late_infra_fault(
+                                                &mut late_failure,
+                                                &mut infra_error,
+                                                15,
+                                                why,
+                                            );
                                         } else {
                                             logger.log(&format!("  [TESTS] FAILED: {why}"));
                                             late_failure =
@@ -3350,7 +3425,12 @@ impl BenchmarkPipeline {
                                         // R100 B2: a fill/exec failure is
                                         // a harness fault, never ticket 17.
                                         logger.log(&format!("  [DISK] INFRA: {e}"));
-                                        infra_error = true;
+                                        late_infra_fault(
+                                            &mut late_failure,
+                                            &mut infra_error,
+                                            17,
+                                            e,
+                                        );
                                     }
                                     Err(e) => {
                                         logger.log(&format!("  [DISK] FAILED: {e}"));
@@ -3526,9 +3606,13 @@ impl BenchmarkPipeline {
                                     logger.log(&format!(
                                         "  [INFRA] REPL cluster could not start: {e}"
                                     ));
-                                    infra_error = true;
+                                    late_infra_fault(
+                                        &mut late_failure,
+                                        &mut infra_error,
+                                        19,
+                                        format!("[repl] start: {e}"),
+                                    );
                                     sandbox.stop_ha_nodes(node_count as u8);
-                                    late_failure = Some((19, format!("[repl] start: {e}")));
                                 } else {
                                     logger.log(&format!(
                                         "  [REPL] cluster of {node_count} nodes on ports {ports:?} ready"
@@ -3679,7 +3763,12 @@ impl BenchmarkPipeline {
                                             logger.log(&format!(
                                                 "  [INFRA] REPL cluster control failed: {e}"
                                             ));
-                                            infra_error = true;
+                                            late_infra_fault(
+                                                &mut late_failure,
+                                                &mut infra_error,
+                                                19,
+                                                e,
+                                            );
                                             // R100-6: an infra freeze/control
                                             // fault is not ticket 19.
                                         }
@@ -3815,7 +3904,12 @@ impl BenchmarkPipeline {
                                     Ok(report) => logger.log(&format!("  [PG] {report}")),
                                     Err(e) if e.starts_with("[INFRA]") => {
                                         logger.log(&format!("  [PG] INFRA: {e}"));
-                                        infra_error = true;
+                                        late_infra_fault(
+                                            &mut late_failure,
+                                            &mut infra_error,
+                                            20,
+                                            e,
+                                        );
                                     }
                                     Err(e) => {
                                         logger.log(&format!("  [PG] FAILED: {e}"));
@@ -3878,25 +3972,21 @@ impl BenchmarkPipeline {
                             });
                             log_stage(logger, st);
                         }
+                        // R106 H2: an infra fault raised in a late check
+                        // above is a late failure even if the site did not
+                        // record it; the stage goes red, no later check
+                        // runs, and no sentinel is written.
+                        if infra_error && late_failure.is_none() && stages.iter().all(|s| s.passed)
+                        {
+                            late_failure =
+                                Some((target, "[infra] a late check could not run".to_string()));
+                        }
                         if let Some((lost, why)) = late_failure {
                             // A late check failed: the stage that owns the
                             // broken contract goes red, tagged with what
                             // broke (upgrade drift, crash safety, or
                             // transactions) so a report can group it.
-                            let reason = if why.starts_with('[') {
-                                why
-                            } else if why.starts_with("drift:") {
-                                format!("[upgrade] {why}")
-                            } else {
-                                format!("[late] {why}")
-                            };
-                            if let Some(st) = stages.iter_mut().find(|s| s.stage == lost) {
-                                st.passed = false;
-                                st.error = Some(reason.clone());
-                            } else if let Some(st) = stages.first_mut() {
-                                st.passed = false;
-                                st.error = Some(format!("{reason} (data from stage {lost})"));
-                            }
+                            let reason = apply_late_failure(&mut stages, lost, why);
                             logger.log(&format!(
                                 "  Stage {lost}: {} -> FAIL {reason}",
                                 crate::config::stage_label(
@@ -3907,7 +3997,7 @@ impl BenchmarkPipeline {
                                     )
                                 )
                             ));
-                        } else if stages.iter().all(|s| s.passed) {
+                        } else if sentinel_allowed(&stages) {
                             // A passing suite that includes ticket 4 leaves
                             // a sentinel for later tickets (its own seed
                             // keeps namespaces apart from the differential
@@ -4050,13 +4140,7 @@ impl BenchmarkPipeline {
                                 }
                             }
                         }
-                        let ps = stages.iter().filter(|s| s.passed).count() as u32;
-                        let ts = stages.len() as u32;
-                        let pr = if ts == 0 {
-                            0.0
-                        } else {
-                            ps as f64 / ts as f64 * 100.0
-                        };
+                        let (pr, ps, ts) = pass_share(&stages);
                         (pr, ps, ts, stages)
                     }
                 }
