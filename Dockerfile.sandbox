@@ -34,7 +34,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     procps \
     python3 \
     redis-tools \
-    sudo \
     unzip \
     wrk \
     ca-certificates \
@@ -52,8 +51,8 @@ RUN curl -fsSL --retry 5 --retry-all-errors https://bun.sh/install \
         | BUN_INSTALL=/opt/omp-runtime bash -s "bun-v${BUN_VERSION}" \
     && /opt/omp-runtime/bin/bun --version
 
-# Ubuntu 24.04 already has user 'ubuntu' (UID 1000)
-RUN echo "ubuntu ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
+# Ubuntu 24.04 already has user 'ubuntu' (UID 1000). R108 S1: no
+# passwordless sudo; a graded server that needs it is outside the contract.
 
 # Install the pinned Rust toolchain for the ubuntu user.
 USER ubuntu

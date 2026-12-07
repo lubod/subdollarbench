@@ -201,6 +201,10 @@ pub fn run_status_in_with_docker(
         // have the container's filesystem, not the host's.)
         cmd.args([
             SANDBOX_IMAGE,
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
             "git",
             "-C",
             "/workspace",

@@ -1,3 +1,99 @@
+/// R108 S1: every grading container is confined (all capabilities
+/// dropped, no new privileges) and the candidate starts on the run's own
+/// network. The built lists cover the reference and HA; the source scan
+/// covers the inline candidate/build/test/git/proxy runs and the image.
+#[test]
+fn r108_s1_grading_containers_are_confined() {
+    use super::{reference_sql_args, SandboxManager, CONFINEMENT_ARGS};
+    let root = crate::config::get_repo_root();
+    let read = |rel: &str| std::fs::read_to_string(root.join(rel)).expect(rel);
+    let docker = read("src/sandbox/docker.rs");
+    let hostgit = read("src/hostgit.rs");
+    let dockerfile = read("Dockerfile.sandbox");
+    let model_check = read("scripts/model-check.sh");
+
+    let confined = |args: &[String]| {
+        args.windows(2).any(|w| w == ["--cap-drop", "ALL"])
+            && args
+                .windows(2)
+                .any(|w| w == ["--security-opt", "no-new-privileges"])
+    };
+    let ref_args = reference_sql_args("id", "ref", "run-net", "/tmp/ws", 5480);
+    assert!(confined(&ref_args), "ref-sql args: {ref_args:?}");
+    assert!(
+        ref_args.windows(2).any(|w| w == ["--network", "run-net"]),
+        "ref-sql args: {ref_args:?}"
+    );
+    let (ha, _) = SandboxManager::ha_node_args(
+        "id",
+        "ha1",
+        "run-net",
+        std::path::Path::new("/tmp/ws"),
+        1,
+        7001,
+        None,
+        None,
+        &[],
+        None,
+    );
+    assert!(confined(&ha), "HA args: {ha:?}");
+    assert!(
+        ha.windows(2).any(|w| w == ["--network", "run-net"]),
+        "HA args: {ha:?}"
+    );
+    assert_eq!(
+        CONFINEMENT_ARGS,
+        ["--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+    );
+
+    // The inline builders: candidate, build/test, egress, and git.
+    for needle in [
+        "confinement_args()",
+        "cmd.args(CONFINEMENT_ARGS)",
+        "\"--cap-drop\"",
+        "\"--security-opt\"",
+        "\"no-new-privileges\"",
+    ] {
+        assert!(docker.contains(needle), "docker.rs has no {needle}");
+    }
+    assert!(
+        docker.matches("confinement_args()").count() >= 3,
+        "ref-sql, HA and the candidate each extend the list"
+    );
+    assert!(
+        docker.contains("--network-alias") && docker.contains("\"candidate\""),
+        "the candidate has no run-network alias"
+    );
+    assert!(
+        docker.contains("self.ensure_network()?;"),
+        "the candidate never creates the run network"
+    );
+    assert!(
+        hostgit.contains("\"--cap-drop\"") && hostgit.contains("\"no-new-privileges\""),
+        "the git container is not confined"
+    );
+    assert!(
+        !docker.contains("--network=host"),
+        "host networking in docker.rs"
+    );
+    assert!(
+        !dockerfile.contains("NOPASSWD"),
+        "the runtime image still has passwordless sudo"
+    );
+    assert!(
+        !dockerfile.lines().any(|l| l.trim() == "sudo \\"),
+        "the runtime image still installs sudo"
+    );
+    assert!(
+        !model_check.contains("--network=host"),
+        "model-check still uses host networking"
+    );
+    assert!(
+        model_check.contains("--add-host=host.docker.internal:host-gateway"),
+        "model-check does not reach the proxy over the bridge gateway"
+    );
+}
+
 /// Free loopback port for tests: fixed 5998x/5999x literals let
 /// concurrent test processes (and this process's own parallel tests)
 /// steal each other's binds. Stays above the live port map (<10000) and

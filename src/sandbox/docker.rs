@@ -60,6 +60,16 @@ pub fn cpuset_args(set: &str) -> Vec<String> {
 /// R48 F2/R48-3: the agent's development reference (`ref-sql`) runs on the
 /// session cores, not the fast grading set. It is alive during the model's
 /// session, so it must not share the graded candidates' cores.
+/// R108 S1: every grading container drops all capabilities and cannot
+/// gain privileges. One list, so the source scan and the built args agree.
+pub const CONFINEMENT_ARGS: [&str; 4] =
+    ["--cap-drop", "ALL", "--security-opt", "no-new-privileges"];
+
+/// The confinement list as owned strings, for the Vec<String> builders.
+pub fn confinement_args() -> Vec<String> {
+    CONFINEMENT_ARGS.iter().map(|s| s.to_string()).collect()
+}
+
 pub fn reference_sql_args(
     instance_id: &str,
     name: &str,
@@ -84,6 +94,7 @@ pub fn reference_sql_args(
         "--memory=2g".into(),
         "--cpus=2.0".into(),
     ];
+    args.extend(confinement_args());
     args.extend(cpuset_args(&crate::grading::session_cpuset()));
     args.extend([
         "--pids-limit=256".into(),
@@ -354,6 +365,7 @@ impl SandboxManager {
             args.push("-e".into());
             args.push(format!("{k}={v}"));
         }
+        args.extend(confinement_args());
         args.extend([
             "--memory=2g".into(),
             "--cpus=2.0".into(),
@@ -673,6 +685,7 @@ impl SandboxManager {
             "--cpus=0.25",
             "--pids-limit=64",
         ]);
+        cmd.args(CONFINEMENT_ARGS);
         if let Some((run_dir, upstream)) = billing {
             cmd.arg("-v")
                 .arg(format!("{}:/billed", run_dir.display()))
@@ -1431,6 +1444,12 @@ impl SandboxManager {
         port: u16,
         extras: &CandidateRunExtras,
     ) -> Result<()> {
+        // R108 S1: the candidate runs on the run's own network, not the
+        // default bridge (which reaches the host's LAN). The run network is
+        // internal when the egress filter is on; a graded server needs no
+        // egress.
+        self.ensure_network()?;
+        let net = self.network_name();
         Self::relax_workspace_perms(workdir);
         let name = self.candidate_container_name();
         info!(
@@ -1493,7 +1512,12 @@ impl SandboxManager {
             ),
         ]);
         args.extend(Self::candidate_extras_args(extras));
+        args.extend(confinement_args());
         args.extend([
+            "--network".into(),
+            net.clone(),
+            "--network-alias".into(),
+            "candidate".into(),
             "-v".into(),
             mount_arg.clone(),
             "-p".into(),
@@ -1575,6 +1599,10 @@ impl SandboxManager {
                 "--memory=2g",
                 "--cpus=2.0",
                 "--pids-limit=256",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges",
                 "-v",
                 &mount,
                 "-w",

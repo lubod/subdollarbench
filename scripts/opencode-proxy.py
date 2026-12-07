@@ -17,6 +17,9 @@ import sys
 
 PORT = int(sys.argv[1])
 LOG = sys.argv[2]
+# R108 S1: the model check's container reaches this proxy over the Docker
+# bridge gateway, not host networking; the caller passes that address.
+BIND = sys.argv[3] if len(sys.argv) > 3 else "127.0.0.1"
 
 
 def call_record(path, body, status):
@@ -108,4 +111,4 @@ class Server(http.server.ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-Server(("127.0.0.1", PORT), Handler).serve_forever()
+Server((BIND, PORT), Handler).serve_forever()
