@@ -3,7 +3,7 @@
 # rows after the harness writes a sentinel. The sentinel files live outside
 # the container, so the candidate recognizes the sentinel's dataset by the
 # 16 seeded table prefixes its first write may use (the seed is pinned in
-# expected.json). A marker in the store keeps the damage to one stop.
+# expected.json). A marker in the workspace keeps the damage to one stop.
 set -euo pipefail
 work="$1"
 python3 - "$work/sql_server.py" <<'PY'
@@ -37,7 +37,14 @@ assert a1 in text, "the keeper anchor moved"
 handler = '''    # R96 Z1: a clean stop that flushes away the newest rows, once,
     # only after the harness has written its first sentinel dataset.
     def _zoo_sigterm(signum, frame):
-        marker = os.path.join(data, "zoo-lossy-flush-done")
+        # The marker lives beside this script (the workspace), not in the
+        # store: a catch-up restores the last verified store, which would
+        # take the marker with it and make the one-shot bug fire again
+        # (2026-12-08, `.56` G2 grades the catch-up with ticket 4's own
+        # sentinel seed). `.tmp` is in the harness's .gitignore, so the
+        # workspace rollback (reset + clean -fd) keeps it.
+        marker = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "zoo-lossy-flush-done.tmp")
         seen = os.path.join(data, "zoo-sentinel-seen")
         try:
             if os.path.exists(seen) and not os.path.exists(marker):
