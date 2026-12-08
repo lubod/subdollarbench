@@ -113,3 +113,5 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [112](112.md) | omp gets its own home per run (R102-18) | draft |
 | [113](113.md) | The regrade replays each ticket on its own code (R104-3) | draft |
 | [114](114.md) | Split the large modules | draft |
+| [115](115.md) | The audit tools, third pass | open |
+| [116](116.md) | The web UI, second pass | draft |
