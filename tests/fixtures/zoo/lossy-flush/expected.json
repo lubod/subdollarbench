@@ -12,11 +12,11 @@
       "stop": "ok"
     },
     "3": {
-      "points": 8.8,
+      "points": 19.4,
       "stop": "ok"
     },
     "4": {
-      "points": 0,
+      "points": 32,
       "stop": "ok"
     }
   },
@@ -26,6 +26,6 @@
   "errors": {
     "4": "store lost after graceful stop"
   },
-  "note": "R95-2: the one-shot SIGTERM deletion costs ticket 4 at its own persistence restart. Later phases catch up from the last verified store.",
+  "note": "R95-2: the one-shot SIGTERM deletion costs ticket 4 at its own persistence restart. Later phases catch up from the last verified store. 2026-12-08 (.56): phase 3 is 19.4 (catch-ups 4, 5, 6 at 0.8 and tickets 11-14) and phase 4 is 32. Before round 105 G2 the catch-up of 5 was checked with ticket 10's sentinel and failed ('sentinel for stage 10 not written'), which skipped 6, 12, 14 and phase 4: 8.8 and 0 recorded that bug.",
   "sentinel_seed": "zoo-lossy-flush-v1"
 }
