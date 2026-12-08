@@ -1,0 +1,10 @@
+# Verdict audit waivers (scripts/verdict-audit.sh): `<campaign id> <stage>`
+# [optional regrade record]. One line per explained harness/unclear verdict,
+# with the reason in a comment above it.
+
+# 2026-12-08: the first .56 canary (free nemotron) lost the provider
+# connection at call 45, three times, on ticket 0 (a fault, 0 points). Reruns
+# with the pre-108 proxy (66 calls) and the new proxy (68 calls) showed no
+# fault; the second canary passed (10.0, 812 turns, 0 errors). Free-provider
+# transport, not the harness (TODO_CAMPAIGNS.md, 2026-12-08).
+campaign_sdb-sql_openrouter_nvidia_nemotron-3.5-super-vl_free_20261208_023141_w7 0
