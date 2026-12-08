@@ -12,6 +12,7 @@ secret_re='sk-or-|OPENROUTER_API_KEY=.|SDB_UI_(TOKEN|USER|PASS)=.|PRIVATE KEY'
 forbidden_re='(^|/)\.env$|bench\.db|^runs/'
 root="$(git rev-parse --show-toplevel)"
 empty_tree="$(git hash-object -t tree /dev/null)"
+dest_remote="${1:-origin}"
 hits=0
 
 refuse() {
@@ -58,12 +59,14 @@ if [[ -n "$env_file" ]]; then
     done <"$env_file"
 fi
 
-# R62 F5: a commit already reachable from a remote-tracking ref adds
-# nothing new to the remote. Such a ref is scanned only for real .env
-# values, never refused on the pattern.
+# R62 F5: a commit already reachable from the destination remote's
+# remote-tracking ref adds nothing new to that remote. R115 A3: only the
+# destination remote counts (a commit on another remote is still new here).
+# Such a ref is scanned only for real .env values, never refused on the
+# pattern.
 already_on_remote() {
     git for-each-ref --contains "$1" --count=1 --format='%(refname)' \
-        refs/remotes/ 2>/dev/null | grep -q .
+        "refs/remotes/$dest_remote/" 2>/dev/null | grep -q .
 }
 
 # The base to diff from for one pushed ref.
@@ -168,10 +171,17 @@ while read -r local_ref local_sha remote_ref _remote_sha; do
             done < <(
                 printf '%s\n' "$diff_out" | awk -v re="$secret_re" '
                     /^diff --git / {
-                        f = $4
-                        sub(/^b\//, "", f)
+                        f = ""
+                        hunk = 0
+                        next
                     }
-                    /^\+/ && !/^\+\+\+/ && $0 ~ re {
+                    /^@@/ { hunk = 1; next }
+                    !hunk && /^\+\+\+ / {
+                        f = substr($0, 7)
+                        sub(/^b\//, "", f)
+                        next
+                    }
+                    hunk && /^\+/ && $0 ~ re {
                         if (f != "") { print f; f = "" }
                     }
                 ' | sort -u
@@ -194,10 +204,15 @@ while read -r local_ref local_sha remote_ref _remote_sha; do
     done <<<"$commits"
 
     # 3) Tracked files that must never be pushed (no allowlist applies).
-    while IFS= read -r file; do
-        [[ -n "$file" ]] || continue
-        refuse "$ref" "$file is tracked"
-    done < <(git ls-tree -r --name-only "$local_sha" | grep -E "$forbidden_re" || true)
+    # R115 A3: every pushed commit's tree, not the tip tree: a .env added
+    # and removed in the range still travelled.
+    while IFS= read -r c; do
+        [[ -n "$c" ]] || continue
+        while IFS= read -r file; do
+            [[ -n "$file" ]] || continue
+            refuse "$ref" "$file is tracked"
+        done < <(git ls-tree -r --name-only "$c" | grep -E "$forbidden_re" || true)
+    done <<<"$commits"
 done
 
 if [[ "$hits" -gt 0 ]]; then
