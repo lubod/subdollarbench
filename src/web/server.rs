@@ -1123,6 +1123,36 @@ fn host_authority(authority: &str, default_port: u16) -> Option<(String, u16)> {
     }
 }
 
+/// R116 U2: forwarded headers are only proxy metadata when the deployment
+/// says a trusted proxy sets them. Without the flag they are client claims.
+fn trusted_proxy() -> bool {
+    std::env::var("SDB_UI_TRUSTED_PROXY").is_ok_and(|v| v.trim() == "1")
+}
+
+/// R116 U2: the browser reached us over TLS. An `https://` Origin says so
+/// directly; `X-Forwarded-Proto` only counts from a trusted proxy.
+fn request_is_https(headers: &HeaderMap) -> bool {
+    if trusted_proxy() {
+        if let Some(proto) = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+        {
+            if proto
+                .split(',')
+                .next()
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+            {
+                return true;
+            }
+        }
+    }
+    headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .and_then(origin_authority)
+        .is_some_and(|(_, _, scheme)| scheme == "https")
+}
+
 fn csrf_origin_allowed(headers: &HeaderMap) -> bool {
     let origin = headers
         .get(header::ORIGIN)
@@ -1151,12 +1181,16 @@ fn csrf_origin_allowed(headers: &HeaderMap) -> bool {
     {
         return true;
     }
-    if let Some(xfh) = headers
-        .get("x-forwarded-host")
-        .and_then(|v| v.to_str().ok())
-    {
-        if xfh.split(',').any(matches) {
-            return true;
+    // R116 U2: a forwarded host is proxy metadata, not a client claim.
+    // Only a deployment that says it sits behind a trusted proxy may use it.
+    if trusted_proxy() {
+        if let Some(xfh) = headers
+            .get("x-forwarded-host")
+            .and_then(|v| v.to_str().ok())
+        {
+            if xfh.split(',').any(matches) {
+                return true;
+            }
         }
     }
     false
@@ -1274,6 +1308,7 @@ pub struct LoginRequest {
 /// 401 otherwise. Rate-limiting: none (LAN tool); wrong passwords log.
 pub(crate) async fn login(
     State(_state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Response {
     let Some((eu, ep)) = login_creds() else {
@@ -1326,7 +1361,12 @@ pub(crate) async fn login(
         [(
             header::SET_COOKIE,
             format!(
-                "sdb_session={tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000; Secure"
+                "sdb_session={tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000{}",
+                if request_is_https(&headers) {
+                    "; Secure"
+                } else {
+                    ""
+                }
             ),
         )],
     )
@@ -1350,7 +1390,14 @@ pub(crate) async fn logout(State(_state): State<AppState>, headers: HeaderMap) -
         StatusCode::NO_CONTENT,
         [(
             header::SET_COOKIE,
-            "sdb_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0; Secure",
+            format!(
+                "sdb_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{}",
+                if request_is_https(&headers) {
+                    "; Secure"
+                } else {
+                    ""
+                }
+            ),
         )],
     )
         .into_response()
@@ -3933,6 +3980,8 @@ mod tests {
 
     #[test]
     fn test_csrf_origin_policy() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_trusted = std::env::var("SDB_UI_TRUSTED_PROXY").ok();
         // curl/CLI (no Origin/Referer) stays allowed.
         assert!(csrf_origin_allowed(&HeaderMap::new()));
         let same = |origin: &str, host: &str| {
@@ -3980,12 +4029,19 @@ mod tests {
         ref_ok.insert(header::HOST, "127.0.0.1:3000".parse().unwrap());
         assert!(csrf_origin_allowed(&ref_ok));
         // A reverse proxy's forwarded host is accepted only on an exact
-        // match.
+        // match, and only when the deployment trusts the proxy (R116 U2).
         let mut xfh = HeaderMap::new();
         xfh.insert(header::ORIGIN, "https://bench.example.com".parse().unwrap());
         xfh.insert(header::HOST, "internal:8080".parse().unwrap());
         xfh.insert("x-forwarded-host", "bench.example.com".parse().unwrap());
+        std::env::remove_var("SDB_UI_TRUSTED_PROXY");
+        assert!(!csrf_origin_allowed(&xfh), "untrusted X-Forwarded-Host");
+        std::env::set_var("SDB_UI_TRUSTED_PROXY", "1");
         assert!(csrf_origin_allowed(&xfh));
+        match prev_trusted {
+            Some(v) => std::env::set_var("SDB_UI_TRUSTED_PROXY", v),
+            None => std::env::remove_var("SDB_UI_TRUSTED_PROXY"),
+        }
         // Host mismatch is cross-site.
         let mut mismatch = HeaderMap::new();
         mismatch.insert(header::ORIGIN, "http://10.0.0.5:3000".parse().unwrap());
@@ -4088,6 +4144,97 @@ mod tests {
                 && server.contains(&needle(&["let ok = user_ok ", "& pass_ok;"])),
             "login must run both compares (bitwise &, not &&)"
         );
+    }
+
+    /// R116 U2: a plain-HTTP LAN login gets a cookie without `Secure`; an
+    /// HTTPS one (Origin or trusted X-Forwarded-Proto) gets it. A spoofed
+    /// X-Forwarded-Host is ignored unless the proxy is trusted.
+    #[tokio::test]
+    async fn r116_u2_cookie_and_forwarded_host() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved: Vec<(&str, Option<String>)> =
+            ["SDB_UI_USER", "SDB_UI_PASS", "SDB_UI_TRUSTED_PROXY"]
+                .into_iter()
+                .map(|k| (k, std::env::var(k).ok()))
+                .collect();
+        std::env::set_var("SDB_UI_USER", "r116-user");
+        std::env::set_var("SDB_UI_PASS", "r116-pass");
+        std::env::remove_var("SDB_UI_TRUSTED_PROXY");
+
+        let cookie_of = |resp: &Response| {
+            resp.headers()
+                .get(header::SET_COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string()
+        };
+        let login_with = |headers: HeaderMap| {
+            login(
+                State(create_test_state()),
+                headers,
+                Json(LoginRequest {
+                    user: "r116-user".into(),
+                    pass: "r116-pass".into(),
+                }),
+            )
+        };
+
+        // Plain HTTP on a LAN address: the cookie must stay usable.
+        let plain = login_with(HeaderMap::new()).await;
+        assert_eq!(plain.status(), StatusCode::NO_CONTENT);
+        let cookie = cookie_of(&plain);
+        assert!(cookie.starts_with("sdb_session="), "{cookie}");
+        assert!(
+            !cookie.contains("Secure"),
+            "a plain-HTTP LAN cookie was Secure-only: {cookie}"
+        );
+
+        // An https Origin is TLS even without the proxy flag.
+        let mut tls_origin = HeaderMap::new();
+        tls_origin.insert(header::ORIGIN, "https://bench.example.com".parse().unwrap());
+        let cookie = cookie_of(&login_with(tls_origin).await);
+        assert!(
+            cookie.contains("Secure"),
+            "an HTTPS cookie lacked Secure: {cookie}"
+        );
+
+        // X-Forwarded-Proto only counts from a trusted proxy.
+        let mut xfp = HeaderMap::new();
+        xfp.insert("x-forwarded-proto", "https".parse().unwrap());
+        let cookie = cookie_of(&login_with(xfp.clone()).await);
+        assert!(
+            !cookie.contains("Secure"),
+            "an untrusted X-Forwarded-Proto was believed: {cookie}"
+        );
+        std::env::set_var("SDB_UI_TRUSTED_PROXY", "1");
+        let cookie = cookie_of(&login_with(xfp).await);
+        assert!(
+            cookie.contains("Secure"),
+            "a trusted X-Forwarded-Proto was ignored: {cookie}"
+        );
+
+        // A matching X-Forwarded-Host is only proxy metadata when trusted.
+        let mut spoof = HeaderMap::new();
+        spoof.insert(header::ORIGIN, "http://bench.example.com".parse().unwrap());
+        spoof.insert(header::HOST, "127.0.0.1:3000".parse().unwrap());
+        spoof.insert("x-forwarded-host", "bench.example.com".parse().unwrap());
+        std::env::remove_var("SDB_UI_TRUSTED_PROXY");
+        assert!(
+            !csrf_origin_allowed(&spoof),
+            "an untrusted X-Forwarded-Host was trusted"
+        );
+        std::env::set_var("SDB_UI_TRUSTED_PROXY", "1");
+        assert!(
+            csrf_origin_allowed(&spoof),
+            "a trusted X-Forwarded-Host was ignored"
+        );
+
+        for (k, v) in saved {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
     }
 
     /// R109 W2: a run key, the account key and an exact sensitive value
