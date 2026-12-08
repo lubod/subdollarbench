@@ -107,7 +107,7 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [106](106.md) | The .55 grading follow-ups (rules .56) | merged |
 | [107](107.md) | The test tools, second pass | merged |
 | [108](108.md) | Host safety | merged |
-| [109](109.md) | The web UI | open |
+| [109](109.md) | The web UI | blockers |
 | [110](110.md) | Reporting and statistics | draft |
 | [111](111.md) | Anti-cheat and verifier rigour (rules .57, after the line-up) | draft |
 | [112](112.md) | omp gets its own home per run (R102-18) | draft |
