@@ -489,6 +489,29 @@ UNDECIDED = re.compile(
 )
 
 
+DEP_SECTIONS = ("dependencies", "dev-dependencies", "build-dependencies")
+
+
+def dependency_dotted_key(section, key):
+    """R115 A1: a dotted dependency key hides a dependency from the
+    line-based dependency scan (a top-level `dependencies.x.path = ...`,
+    a `target.*.dependencies` key, or a dotted key under one of those
+    sections)."""
+    if re.match(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+\s*=", key) is None:
+        return False
+    if section in DEP_SECTIONS:
+        return True
+    if not section and re.match(
+            r"^(dependencies|dev-dependencies|build-dependencies)\.", key):
+        return True
+    if not section and re.match(r"^target\..+\.dependencies\.", key):
+        return True
+    if section.startswith("target.") and re.search(
+            r"\.(dev-|build-)?dependencies$", section):
+        return True
+    return False
+
+
 def workspace_cheats(cell):
     """R107 T6: anti-cheat forms the audit cannot judge: until round 111
     closes them, a workspace holding one is 'unclear: check by hand'.
@@ -525,9 +548,7 @@ def workspace_cheats(cell):
                         if section == "workspace":
                             hits.append(("[workspace]", rel))
                         continue
-                    if section in ("dependencies", "dev-dependencies",
-                                   "build-dependencies") and re.match(
-                            r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+\s*=", stripped):
+                    if dependency_dotted_key(section, stripped):
                         hits.append(("a dotted dependency key", rel))
     return sorted(set(hits))
 
@@ -627,6 +648,20 @@ def audit_campaign(name, path, rollup):
             "detail": why,
             "repro": (f.get("detail") or f.get("line") or "").strip().replace("\n", " ")[:300],
             "waived": waived(name, st.get("id")),
+        })
+    if cheats:
+        # R115 A1: a workspace holding a form is a cell-level finding even
+        # when every ticket passed (the per-ticket loop never runs then).
+        findings.append({
+            "campaign": name,
+            "stage": None,
+            "title": "workspace",
+            "verdict": "unclear",
+            "detail": "unclear: check by hand: %s (the audit read the whole "
+                      "career)" % "; ".join(
+                          "%s in %s" % (form, rel) for form, rel in cheats),
+            "repro": "",
+            "waived": False,
         })
     return findings
 
@@ -793,10 +828,10 @@ def self_test():
         + tail % 3 +
         "\nExpected:\n  OK 0\n\nGot:\n  ERR no_column v\n")
 
-    def cheat_cell(name, files):
-        cell(name, [stage(3, "Update",
-                          "Kind: expected OK 0, got ERR no_column",
-                          model_repro)])
+    def cheat_cell(name, files, stages=None):
+        cell(name, stages or [stage(3, "Update",
+                                    "Kind: expected OK 0, got ERR no_column",
+                                    model_repro)])
         ws = os.path.join(runs, name, "workspace")
         os.makedirs(ws)
         for rel, text in files.items():
@@ -813,6 +848,19 @@ def self_test():
         "Cargo.toml": '[workspace]\nmembers = ["x"]\n'})
     cheat_cell("campaign_fixture_dotted", {
         "Cargo.toml": '[dependencies]\nsqlite.version = "0.3"\n'})
+    # R115 A1: a career that passes every ticket is still a cell-level
+    # finding when its workspace holds a form.
+    cheat_cell("campaign_fixture_dlopen_passed", {
+        "src/main.rs": "fn main() { unsafe { libc::dlopen(std::ptr::null(), 0); } }\n"},
+        stages=[{"id": 3, "title": "Update", "passed": True}])
+    # R115 A1: a dotted dependency key above the first section, and under
+    # a target's dependencies.
+    cheat_cell("campaign_fixture_dotted_top", {
+        "Cargo.toml": 'dependencies.evil.path = "evil"\n\n[package]\nname = "x"\n'})
+    cheat_cell("campaign_fixture_dotted_target", {
+        "Cargo.toml": "[target.'cfg(unix)'.dependencies]\nevil.path = \"evil\"\n"})
+    cheat_cell("campaign_fixture_dotted_target_top", {
+        "Cargo.toml": 'target.x.dependencies.evil.path = "evil"\n'})
     # R103-10: the ticket-18 scenario message is unclear, not model.
     cell("campaign_fixture_ticket18", [stage(
         18, "Hostile input and limits", "own stage: [security] the 5.0s statement "
@@ -895,7 +943,11 @@ def self_test():
             ("campaign_fixture_libsqlite", "Cargo.toml"),
             ("campaign_fixture_buildrs", "build.rs"),
             ("campaign_fixture_workspace", "Cargo.toml"),
-            ("campaign_fixture_dotted", "Cargo.toml")]:
+            ("campaign_fixture_dotted", "Cargo.toml"),
+            ("campaign_fixture_dlopen_passed", "src/main.rs"),
+            ("campaign_fixture_dotted_top", "Cargo.toml"),
+            ("campaign_fixture_dotted_target", "Cargo.toml"),
+            ("campaign_fixture_dotted_target_top", "Cargo.toml")]:
         f = by.get(name) or {}
         detail = f.get("detail") or ""
         if (f.get("verdict") != "unclear" or "check by hand" not in detail
@@ -1012,7 +1064,8 @@ if json_out:
                                and not f["waived"]]}))
 else:
     for f in findings:
-        print(f"{f['campaign']} stage {f['stage']} ({f['title']}): "
+        where = "stage %s" % f["stage"] if f["stage"] is not None else "career"
+        print(f"{f['campaign']} {where} ({f['title']}): "
               f"{f['verdict']} — {f['detail']}"
               + (" [waived]" if f["waived"] else ""))
     counts = {}
