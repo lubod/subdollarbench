@@ -244,6 +244,11 @@ fi
 
 if [[ "$mode" == "self-test" ]]; then
     self_test() {
+        # The canned checks must not depend on the wall clock: deepseek is
+        # off-peak only, and CI at a weekday peak refused it (2026-12-08).
+        # Pin a Saturday afternoon (off-peak for every window); the peak
+        # cases below set their own clock.
+        export SDB_MODEL_CHECK_NOW="2026-11-14T17:00:00Z"
         local dir out rc case_name
         dir="$(mktemp -d /tmp/sdb-model-check-self-test.XXXXXX)"
         trap 'rm -rf "${dir:-}"' EXIT
