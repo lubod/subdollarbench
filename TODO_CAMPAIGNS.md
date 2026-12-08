@@ -611,3 +611,12 @@ not planned.
   (master `6341b09`): 4 phases, 0 differences twice, no verdict changed
   (`sdb-gates/regrade-56-muse-same-seed.txt`). The retest was stopped in
   phase 4 to free the host for round 107's gate (reviewer).
+- **2026-12-08, the `.56` check cycle (master `1f3ca98`, image `ac197ae`):**
+  the bar PASS (`flake-a9c68d781b4e.txt`, 20 passes, pinned cores); muse
+  76.0 same-seed replay: no verdict changed (`regrade-56c-muse-same-seed.txt`);
+  the canary PASS on the second run (nemotron free, 10.0 points, 812 turns,
+  0 errors; `canary-7d2ebaba0b42.txt`). The first canary (02:31 UTC) failed on
+  a free-provider transport drop at call 45; a rerun with the pre-108 proxy
+  (66 calls) and one with the new proxy (68 calls) showed no fault, so it is
+  not the proxy (its record is kept as `...fail-20261208T0246Z-provider.txt`;
+  the passing run's cell is under `/home/ubuntu/sdb-cmp/bisect/runs-new`).
