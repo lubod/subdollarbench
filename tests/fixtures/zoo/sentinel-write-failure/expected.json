@@ -12,11 +12,11 @@
       "stop": "ok"
     },
     "3": {
-      "points": 8.8,
+      "points": 19.4,
       "stop": "ok"
     },
     "4": {
-      "points": 0,
+      "points": 32,
       "stop": "ok"
     }
   },
@@ -26,6 +26,6 @@
   "errors": {
     "4": "sentinel for stage 4 not written"
   },
-  "note": "R95-3: the candidate refuses the first sentinel dataset's CREATE TABLE grammar; the ticket fails and the snapshot is not taken.",
+  "note": "R95-3: the candidate refuses the first sentinel dataset's CREATE TABLE grammar; the ticket fails and the snapshot is not taken. 2026-12-08 (.56): the once-only marker moved to the workspace (the store rollback undid it, so the refusal repeated in the ticket-4 catch-up, which round 105 G2 now checks with ticket 4's own seed); phase 3 is 19.4 (catch-ups 4, 5, 6 and tickets 11-14) and phase 4 32, as for lossy-flush. The old 8.8 and 0 recorded the catch-up-of-5 failure 'sentinel for stage 10 not written' that G2 fixed.",
   "sentinel_seed": "zoo-sentinel-write-v1"
 }

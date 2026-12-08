@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # R96 Z1 (R95-3): refuse the first sentinel dataset's DDL. The verifier
 # seed is pinned in expected.json, so the 16 seeds sentinel::build may try
-# are known here; the refusal is one-shot (a marker in the store), so the
+# are known here; the refusal is one-shot (a marker in the workspace, which a
+# catch-up's store rollback does not undo; a .tmp name, kept by the workspace
+# rollback and never committed: 2026-12-08), so the
 # next ticket's own writes still work.
 set -euo pipefail
 work="$1"
@@ -38,7 +40,7 @@ refuse = (
     '                _zoo_m = re.match(\n'
     '                    r"CREATE\\s+TABLE\\s+([A-Za-z_][A-Za-z0-9_]*)", sql, re.I)\n'
     '                if _zoo_m and _zoo_m.group(1).startswith(ZOO_REFUSE_PREFIXES):\n'
-    '                    _zoo_marker = os.path.join(DATA, "zoo-sentinel-refused")\n'
+    '                    _zoo_marker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zoo-sentinel-refused.tmp")\n'
     '                    if not os.path.exists(_zoo_marker):\n'
     '                        open(_zoo_marker, "w").close()\n'
     '                        stats_error()\n'
