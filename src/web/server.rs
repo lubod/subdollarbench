@@ -1304,6 +1304,19 @@ pub struct LoginRequest {
     pub pass: String,
 }
 
+/// R116 U2: the session cookie line. `Secure` only when the browser
+/// actually reached us over TLS; a plain-HTTP LAN login must stay usable.
+fn session_cookie_value(tok: &str, max_age_secs: u32, headers: &HeaderMap) -> String {
+    format!(
+        "sdb_session={tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age_secs}{}",
+        if request_is_https(headers) {
+            "; Secure"
+        } else {
+            ""
+        }
+    )
+}
+
 /// POST /api/login {user, pass}: 204 + HttpOnly session cookie on success,
 /// 401 otherwise. Rate-limiting: none (LAN tool); wrong passwords log.
 pub(crate) async fn login(
@@ -1360,14 +1373,7 @@ pub(crate) async fn login(
         StatusCode::NO_CONTENT,
         [(
             header::SET_COOKIE,
-            format!(
-                "sdb_session={tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000{}",
-                if request_is_https(&headers) {
-                    "; Secure"
-                } else {
-                    ""
-                }
-            ),
+            session_cookie_value(&tok, 2592000, &headers),
         )],
     )
         .into_response()
@@ -1388,17 +1394,7 @@ pub(crate) async fn logout(State(_state): State<AppState>, headers: HeaderMap) -
     }
     (
         StatusCode::NO_CONTENT,
-        [(
-            header::SET_COOKIE,
-            format!(
-                "sdb_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{}",
-                if request_is_https(&headers) {
-                    "; Secure"
-                } else {
-                    ""
-                }
-            ),
-        )],
+        [(header::SET_COOKIE, session_cookie_value("", 0, &headers))],
     )
         .into_response()
 }
@@ -1422,6 +1418,17 @@ pub(crate) async fn me(headers: HeaderMap) -> Response {
 /// can pin it. With login on, every `/api/*` except the bootstrap endpoints
 /// needs a session (or a bearer); with only a token, mutating calls need it;
 /// with neither, the local default stays open.
+/// R116 U3: a stop for `run_1` must never touch `run_10`. A trial id
+/// (`<parent>_trialN`) belongs to its parent, but nothing else is a prefix
+/// match.
+fn same_run_key(a: &str, b: &str) -> bool {
+    a == b
+        || a.strip_prefix(b)
+            .is_some_and(|rest| rest.starts_with("_trial"))
+        || b.strip_prefix(a)
+            .is_some_and(|rest| rest.starts_with("_trial"))
+}
+
 /// R109 W4: mark every flag whose parent key matches a stopped run id.
 pub(crate) fn mark_matching_cancel_flags(
     flags: &std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>,
@@ -1429,10 +1436,7 @@ pub(crate) fn mark_matching_cancel_flags(
 ) {
     let flags = flags.lock().unwrap();
     for (key, flag) in flags.iter() {
-        if hits
-            .iter()
-            .any(|r| r == key || r.starts_with(key) || key.starts_with(r))
-        {
+        if hits.iter().any(|r| same_run_key(key, r)) {
             flag.store(true, Ordering::SeqCst);
         }
     }
@@ -2882,9 +2886,13 @@ pub(crate) async fn stop_run(
             .cancel_flags
             .lock()
             .unwrap()
-            .retain(|k, _| !hits.iter().any(|(_, r)| r == k));
-        {
+            .retain(|k, _| !hits.iter().any(|(_, r)| same_run_key(k, r)));
+        // R116 U3: persist the Cancelled status, not just the memory row.
+        // A restart replays whatever bench.db says, so a per-run stop that
+        // skipped the mirror came back Pending and ran again.
+        let cancelled: Vec<String> = {
             let mut ql = state.queue.lock().unwrap();
+            let mut cancelled = Vec::new();
             for item in ql.iter_mut().filter(|i| i.status == QueueStatus::Running) {
                 if item.id == needle
                     || item.id.starts_with(&needle)
@@ -2892,8 +2900,21 @@ pub(crate) async fn stop_run(
                     || hits.iter().any(|(_, r)| item.id == *r)
                 {
                     item.status = QueueStatus::Cancelled;
+                    cancelled.push(item.id.clone());
                 }
             }
+            cancelled
+        };
+        if !cancelled.is_empty() {
+            let now = now_rfc3339();
+            db_mirror(&state, "mark cancelled", move |store| {
+                for id in &cancelled {
+                    db_try(
+                        &format!("mark {id} Cancelled"),
+                        store.update_queue_status(id, "Cancelled", None, Some(&now)),
+                    );
+                }
+            });
         }
         send_status(
             &state.log_sender,
@@ -2924,6 +2945,10 @@ pub(crate) async fn stop_run(
             flag.store(true, Ordering::SeqCst);
         }
     }
+    // R116 U3: the global signal is one-shot. Every live run's own flag is
+    // now set, so clear it before any dispatch can run; a worker must never
+    // have to reset it (a stale true once cancelled 15 queued cells).
+    state.cancel_requested.store(false, Ordering::SeqCst);
     for info in state.worker_runs.read().unwrap().values() {
         let sandbox = SandboxManager::with_id(&info.run_id);
         sandbox.cleanup_instance();
@@ -3281,10 +3306,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_dispatch_clears_stale_cancel_flag() {
-        // Regression: a `stop` during run N left cancel_requested=true and
-        // the next queued run aborted all trials before trial 1 (15 cells
-        // with 0-trial Dones). Dispatch must clear the flag per run.
+    async fn test_dispatch_does_not_reset_stop_all_signal() {
+        // R116 U3: the per-run body must not clear the global stop signal.
+        // The full-stop handler marks every live run's own flag, then clears
+        // the global one once (see stop_run_idle_full_and_queue_only_paths),
+        // so the next dispatch starts clean without a worker reset.
         let state = create_test_state();
         state.cancel_requested.store(true, Ordering::SeqCst);
         let req = RunRequest {
@@ -3307,7 +3333,10 @@ mod tests {
             feedback_rounds: None,
         };
         spawn_run_body(&state, req, Some("q-test-cancel".to_string()), 0);
-        assert!(!state.cancel_requested.load(Ordering::SeqCst));
+        assert!(
+            state.cancel_requested.load(Ordering::SeqCst),
+            "dispatch reset the stop-all signal"
+        );
     }
 
     #[tokio::test]
@@ -4152,47 +4181,21 @@ mod tests {
     #[tokio::test]
     async fn r116_u2_cookie_and_forwarded_host() {
         let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let saved: Vec<(&str, Option<String>)> =
-            ["SDB_UI_USER", "SDB_UI_PASS", "SDB_UI_TRUSTED_PROXY"]
-                .into_iter()
-                .map(|k| (k, std::env::var(k).ok()))
-                .collect();
-        std::env::set_var("SDB_UI_USER", "r116-user");
-        std::env::set_var("SDB_UI_PASS", "r116-pass");
+        let prev = std::env::var("SDB_UI_TRUSTED_PROXY").ok();
         std::env::remove_var("SDB_UI_TRUSTED_PROXY");
 
-        let cookie_of = |resp: &Response| {
-            resp.headers()
-                .get(header::SET_COOKIE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_string()
-        };
-        let login_with = |headers: HeaderMap| {
-            login(
-                State(create_test_state()),
-                headers,
-                Json(LoginRequest {
-                    user: "r116-user".into(),
-                    pass: "r116-pass".into(),
-                }),
-            )
-        };
-
         // Plain HTTP on a LAN address: the cookie must stay usable.
-        let plain = login_with(HeaderMap::new()).await;
-        assert_eq!(plain.status(), StatusCode::NO_CONTENT);
-        let cookie = cookie_of(&plain);
-        assert!(cookie.starts_with("sdb_session="), "{cookie}");
+        let plain = session_cookie_value("r116-tok", 2592000, &HeaderMap::new());
+        assert!(plain.starts_with("sdb_session=r116-tok"), "{plain}");
         assert!(
-            !cookie.contains("Secure"),
-            "a plain-HTTP LAN cookie was Secure-only: {cookie}"
+            !plain.contains("Secure"),
+            "a plain-HTTP LAN cookie was Secure-only: {plain}"
         );
 
         // An https Origin is TLS even without the proxy flag.
         let mut tls_origin = HeaderMap::new();
         tls_origin.insert(header::ORIGIN, "https://bench.example.com".parse().unwrap());
-        let cookie = cookie_of(&login_with(tls_origin).await);
+        let cookie = session_cookie_value("r116-tok", 2592000, &tls_origin);
         assert!(
             cookie.contains("Secure"),
             "an HTTPS cookie lacked Secure: {cookie}"
@@ -4201,16 +4204,30 @@ mod tests {
         // X-Forwarded-Proto only counts from a trusted proxy.
         let mut xfp = HeaderMap::new();
         xfp.insert("x-forwarded-proto", "https".parse().unwrap());
-        let cookie = cookie_of(&login_with(xfp.clone()).await);
+        let cookie = session_cookie_value("r116-tok", 2592000, &xfp);
         assert!(
             !cookie.contains("Secure"),
             "an untrusted X-Forwarded-Proto was believed: {cookie}"
         );
         std::env::set_var("SDB_UI_TRUSTED_PROXY", "1");
-        let cookie = cookie_of(&login_with(xfp).await);
+        let cookie = session_cookie_value("r116-tok", 2592000, &xfp);
         assert!(
             cookie.contains("Secure"),
             "a trusted X-Forwarded-Proto was ignored: {cookie}"
+        );
+
+        // The login handler must build its cookie through that helper (so
+        // the request headers decide, not a hardcoded Secure).
+        let server =
+            std::fs::read_to_string(crate::config::get_repo_root().join("src/web/server.rs"))
+                .expect("server.rs");
+        let needle = |parts: &[&str]| parts.concat();
+        assert!(
+            server.contains(&needle(&[
+                "session_cookie_value(&tok, ",
+                "2592000, &headers)"
+            ])),
+            "login does not use the TLS-aware cookie helper"
         );
 
         // A matching X-Forwarded-Host is only proxy metadata when trusted.
@@ -4229,12 +4246,123 @@ mod tests {
             "a trusted X-Forwarded-Host was ignored"
         );
 
-        for (k, v) in saved {
-            match v {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
-            }
+        match prev {
+            Some(v) => std::env::set_var("SDB_UI_TRUSTED_PROXY", v),
+            None => std::env::remove_var("SDB_UI_TRUSTED_PROXY"),
         }
+    }
+
+    /// R116 U3: stopping one of two runs marks only that run's flag (and
+    /// its trial ids), never `run_10` via a prefix; a per-run stop writes
+    /// Cancelled to bench.db, so a restart does not replay the cell.
+    #[tokio::test]
+    async fn r116_u3_cancel_is_per_run() {
+        use crate::report::store::Store;
+        use crate::web::queue::{replay_queue, test_queue_item, QueueStatus};
+
+        // Boundary matching: run_1 and its multi-trial ids are one run;
+        // run_10 is another despite the shared prefix.
+        let one = Arc::new(AtomicBool::new(false));
+        let trial = Arc::new(AtomicBool::new(false));
+        let ten = Arc::new(AtomicBool::new(false));
+        let mut map = std::collections::HashMap::new();
+        map.insert("run_1".to_string(), one.clone());
+        map.insert("run_1_trial2".to_string(), trial.clone());
+        map.insert("run_10".to_string(), ten.clone());
+        mark_matching_cancel_flags(&std::sync::Mutex::new(map), &["run_1".to_string()]);
+        assert!(one.load(Ordering::SeqCst), "the stopped run's flag");
+        assert!(
+            trial.load(Ordering::SeqCst),
+            "the stopped run's multi-trial flag"
+        );
+        assert!(!ten.load(Ordering::SeqCst), "run_1 stopped run_10");
+
+        // A stop aimed at a live trial id reaches its parent flag.
+        let parent = Arc::new(AtomicBool::new(false));
+        let mut map = std::collections::HashMap::new();
+        map.insert("run_1".to_string(), parent.clone());
+        mark_matching_cancel_flags(&std::sync::Mutex::new(map), &["run_1_trial3".to_string()]);
+        assert!(
+            parent.load(Ordering::SeqCst),
+            "a trial stop missed its parent"
+        );
+
+        // Production code must not reset or hand the global flag to a
+        // worker; all three extension batches take the run's own flag.
+        let queue =
+            std::fs::read_to_string(crate::config::get_repo_root().join("src/web/queue.rs"))
+                .expect("queue.rs");
+        let production = queue
+            .split("#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("queue.rs production half");
+        assert!(
+            !production.contains("state.cancel_requested.store"),
+            "a worker resets the stop-all signal"
+        );
+        assert!(
+            !production.contains("&state.cancel_requested"),
+            "an extension batch still watches the global flag"
+        );
+        assert_eq!(
+            production.matches("&run_cancel,").count(),
+            3,
+            "every extension batch must take the run's own flag"
+        );
+
+        // Per-run stop: memory and bench.db both go Cancelled; reopening
+        // the DB (a restart) does not replay the cell.
+        let dir = std::env::temp_dir().join(format!("r116-u3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("bench.db");
+        let mut state = create_test_state();
+        state.store = Arc::new(Store::open(&db).expect("temp queue db"));
+        state.is_running.store(true, Ordering::SeqCst);
+        let ten = Arc::new(AtomicBool::new(false));
+        state
+            .cancel_flags
+            .lock()
+            .unwrap()
+            .insert("run_10".to_string(), ten.clone());
+        let mut row = test_queue_item("sdb_run_1");
+        row.status = QueueStatus::Running;
+        state.store.enqueue_run(&row).unwrap();
+        state.queue.lock().unwrap().push_back(row);
+
+        let resp = stop_run(
+            State(state.clone()),
+            Query(StopQuery {
+                run: "sdb_run_1".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            state.queue.lock().unwrap()[0].status,
+            QueueStatus::Cancelled
+        );
+        assert!(!ten.load(Ordering::SeqCst), "run_1 stopped run_10");
+        drop(state);
+
+        let reopened = Store::open(&db).expect("reopen queue db");
+        let stored = reopened.load_queue(true);
+        let row = stored
+            .iter()
+            .find(|i| i.id == "sdb_run_1")
+            .expect("the stored row");
+        assert_eq!(
+            row.status,
+            QueueStatus::Cancelled,
+            "the per-run stop was not persisted"
+        );
+        let replayed = replay_queue(&reopened);
+        assert!(
+            !replayed.iter().any(|i| i.id.starts_with("sdb_run_1")),
+            "a cancelled run was replayed after a restart"
+        );
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// R109 W2: a run key, the account key and an exact sensitive value
@@ -5372,11 +5500,27 @@ global.fetch = async (url) => {
 
     /// Client that always presents the shared probe token, so mutating
     /// routes pass the guard whether or not SDB_UI_TOKEN is configured.
+    /// It also carries a session: tests that temporarily swap the token
+    /// env (the log-scrub probe) must not 401 another test's client.
     fn authed_client() -> reqwest::Client {
+        use std::sync::OnceLock;
+        static SESSION: OnceLock<String> = OnceLock::new();
+        let session = SESSION.get_or_init(|| {
+            let tok = format!("sdb-test-session-{}", std::process::id());
+            session_set()
+                .lock()
+                .unwrap()
+                .insert(tok.clone(), std::time::Instant::now() + SESSION_TTL);
+            tok
+        });
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
             reqwest::header::AUTHORIZATION,
             reqwest::header::HeaderValue::from_str(&format!("Bearer {TEST_UI_TOKEN}")).unwrap(),
+        );
+        headers.insert(
+            reqwest::header::COOKIE,
+            reqwest::header::HeaderValue::from_str(&format!("sdb_session={session}")).unwrap(),
         );
         reqwest::Client::builder()
             .default_headers(headers)
@@ -7149,7 +7293,10 @@ global.fetch = async (url) => {
         .await;
         assert_eq!(resp.status(), 200);
         assert!(!state.is_running.load(Ordering::SeqCst));
-        assert!(state.cancel_requested.load(Ordering::SeqCst));
+        assert!(
+            !state.cancel_requested.load(Ordering::SeqCst),
+            "a completed full stop must release the one-shot signal"
+        );
         assert_eq!(
             state.queue.lock().unwrap()[0].status,
             QueueStatus::Cancelled

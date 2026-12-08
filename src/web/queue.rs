@@ -1210,7 +1210,14 @@ pub async fn execute_extend_body(
         display_total: total,
         feedback_rounds: data.feedback_rounds.unwrap_or(0),
     };
-    state.cancel_requested.store(false, Ordering::SeqCst);
+    // R116 U3: the batch watches the parent's own flag, so a stop for one
+    // run (or one of its trial ids) never touches a sibling worker.
+    let run_cancel = Arc::new(AtomicBool::new(false));
+    state
+        .cancel_flags
+        .lock()
+        .unwrap()
+        .insert(ext.parent_run_id.clone(), run_cancel.clone());
     send_status(
         &tx,
         &log_buf,
@@ -1223,7 +1230,7 @@ pub async fn execute_extend_body(
         &tx,
         &state.log_buffer,
         &state.current_run,
-        &state.cancel_requested,
+        &run_cancel,
         &|m: &str| {
             send_status(&tx, &log_buf, m.to_string());
         },
@@ -1233,6 +1240,17 @@ pub async fn execute_extend_body(
         &state.worker_runs,
     )
     .await;
+    // Cleanup discipline: drop this batch's flag unless stop-by-id already
+    // removed it (or a newer batch for the same parent replaced it).
+    {
+        let mut flags = state.cancel_flags.lock().unwrap();
+        if flags
+            .get(&ext.parent_run_id)
+            .is_some_and(|f| Arc::ptr_eq(f, &run_cancel))
+        {
+            flags.remove(&ext.parent_run_id);
+        }
+    }
     if out.billing_tripped {
         pause_queue(&state, "provider billing error in extension batch");
     }
@@ -1298,7 +1316,7 @@ pub async fn execute_extend_body(
         // "all failed". Zero scored trials with zero errors and no billing
         // or cancel means nothing was attempted (e.g. pdf batch-ref fatal);
         // errors mean errored trials; billing/cancel speak for themselves.
-        let cancelled = state.cancel_requested.load(Ordering::SeqCst);
+        let cancelled = run_cancel.load(Ordering::SeqCst);
         let note = if out.billing_tripped {
             format!("[EXTEND-QUEUE] {queue_id}: batch billing-paused; no scored trials, parent untouched.")
         } else if cancelled {
@@ -1345,10 +1363,10 @@ pub fn spawn_run_body(state: &AppState, req: RunRequest, queue_id: Option<String
             return;
         }
     }
-    // A previous `stop` must never poison the next run: the cancel flag is
-    // per-run, cleared at dispatch. (Stale global flag once ate 15 queued
-    // cells with 0-trial Dones.)
-    state.cancel_requested.store(false, Ordering::SeqCst);
+    // R116 U3: a worker must not clear the stop-all signal. Each run gets a
+    // fresh flag of its own (created in execute_run_body) and is gated on
+    // that; a full stop sets every live flag and the server clears the
+    // global one after the abort, so a previous stop cannot poison this run.
     let state_clone = state.clone();
     let handle = tokio::spawn(execute_run_body(state_clone, req, queue_id, worker));
     state.worker_handles.lock().unwrap().insert(worker, handle);
@@ -1560,7 +1578,7 @@ pub async fn execute_run_body(
                 }
             }
             Err(e) => {
-                if state.cancel_requested.load(Ordering::SeqCst) {
+                if run_cancel.load(Ordering::SeqCst) {
                     logger.log("[PIPELINE] Run cancelled by user.");
                     break;
                 }
@@ -1597,10 +1615,7 @@ pub async fn execute_run_body(
         // refunds); the audit trail is the [AUTO-EXTEND] console lines.
         // Every sub-path breaks: the batch IS the remainder (falling
         // through would re-run duplicate trial numbers).
-        if stop_on_pass
-            && trial_idx == total_trials
-            && !state.cancel_requested.load(Ordering::SeqCst)
-        {
+        if stop_on_pass && trial_idx == total_trials && !run_cancel.load(Ordering::SeqCst) {
             // Pre-absorb: stranded scored trials rejoin before any trigger
             // math. A passing orphan already answers the cell (solve-break,
             // no spend); failing orphans join the denominator honestly.
@@ -1669,7 +1684,7 @@ pub async fn execute_run_body(
                             &tx,
                             &state.log_buffer,
                             &state.current_run,
-                            &state.cancel_requested,
+                            &run_cancel,
                             &batch_log,
                             ExtBatchSpec {
                                 model: req.model.clone(),
@@ -1734,7 +1749,7 @@ pub async fn execute_run_body(
                                 // nothing. Name the shape: billing and cancel
                                 // speak for themselves; errors are counted;
                                 // zero-of-everything means setup refused.
-                                let cancelled = state.cancel_requested.load(Ordering::SeqCst);
+                                let cancelled = run_cancel.load(Ordering::SeqCst);
                                 if cancelled {
                                     send_status(
                                     &tx,
@@ -1879,7 +1894,7 @@ pub async fn execute_run_body(
                 &tx,
                 &state.log_buffer,
                 &state.current_run,
-                &state.cancel_requested,
+                &run_cancel,
                 &batch_log,
                 ExtBatchSpec {
                     model: req.model.clone(),
