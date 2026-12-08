@@ -1,6 +1,6 @@
 use anyhow::Result;
 use parking_lot::Mutex;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use tracing::warn;
 
@@ -72,6 +72,16 @@ fn queue_status_str(status: &QueueStatus) -> &'static str {
         QueueStatus::Running => "Running",
         QueueStatus::Done => "Done",
         QueueStatus::Cancelled => "Cancelled",
+    }
+}
+
+/// R109 W4 (a): the status string back into the enum the doc stores.
+fn queue_status_from_str(status: &str) -> QueueStatus {
+    match status {
+        "Running" => QueueStatus::Running,
+        "Done" => QueueStatus::Done,
+        "Cancelled" => QueueStatus::Cancelled,
+        _ => QueueStatus::Pending,
     }
 }
 
@@ -409,13 +419,36 @@ impl Store {
         finished_at: Option<&str>,
     ) -> Result<()> {
         let conn = self.conn.lock();
-        conn.execute(
-            "UPDATE queue SET status = ?2,
-                started_at = COALESCE(?3, started_at),
-                finished_at = COALESCE(?4, finished_at)
-             WHERE id = ?1",
-            params![id, status, started_at, finished_at],
-        )?;
+        // R109 W4 (a): the stored doc must follow the status column. The
+        // replay parses the doc, so a stale doc turned a Cancelled/Done
+        // row back into Pending with refusals 0 after a restart.
+        let doc: Option<String> = conn
+            .query_row("SELECT doc FROM queue WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?;
+        let doc = doc
+            .and_then(|d| serde_json::from_str::<QueuedRun>(&d).ok())
+            .map(|mut item| {
+                item.status = queue_status_from_str(status);
+                serde_json::to_string(&item)
+            })
+            .transpose()?;
+        match doc {
+            Some(doc) => conn.execute(
+                "UPDATE queue SET status = ?2,
+                    started_at = COALESCE(?3, started_at),
+                    finished_at = COALESCE(?4, finished_at),
+                    doc = ?5
+                 WHERE id = ?1",
+                params![id, status, started_at, finished_at, doc],
+            )?,
+            None => conn.execute(
+                "UPDATE queue SET status = ?2,
+                    started_at = COALESCE(?3, started_at),
+                    finished_at = COALESCE(?4, finished_at)
+                 WHERE id = ?1",
+                params![id, status, started_at, finished_at],
+            )?,
+        };
         Ok(())
     }
 
@@ -427,7 +460,7 @@ impl Store {
         let sql = if include_done {
             "SELECT doc FROM queue ORDER BY rowid"
         } else {
-            "SELECT doc FROM queue WHERE status NOT IN ('Done', 'Cancelled') ORDER BY rowid"
+            "SELECT doc FROM queue WHERE status NOT IN ('Done', 'Cancelled', 'Failed') ORDER BY rowid"
         };
         let mut stmt = match conn.prepare(sql) {
             Ok(stmt) => stmt,
@@ -454,7 +487,7 @@ impl Store {
     pub fn clear_finished_queue(&self) -> Result<usize> {
         let conn = self.conn.lock();
         conn.execute(
-            "DELETE FROM queue WHERE status IN ('Done', 'Cancelled')",
+            "DELETE FROM queue WHERE status IN ('Done', 'Cancelled', 'Failed')",
             [],
         )?;
         Ok(conn.changes() as usize)

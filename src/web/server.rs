@@ -1089,7 +1089,10 @@ fn read_log_from(path: &Path, after: Option<u64>) -> std::io::Result<(Vec<u8>, u
 /// inside a query string is not the host.
 fn origin_authority(url: &str) -> Option<(String, u16, &'static str)> {
     let u = reqwest::Url::parse(url).ok()?;
-    let host = u.host_str()?.to_ascii_lowercase();
+    let host = u
+        .host_str()?
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
     let port = u.port_or_known_default()?;
     let scheme = if u.scheme() == "https" {
         "https"
@@ -1152,7 +1155,7 @@ fn csrf_origin_allowed(headers: &HeaderMap) -> bool {
         .get("x-forwarded-host")
         .and_then(|v| v.to_str().ok())
     {
-        if xfh.split(',').any(|entry| matches(entry)) {
+        if xfh.split(',').any(matches) {
             return true;
         }
     }
@@ -1369,6 +1372,22 @@ pub(crate) async fn me(headers: HeaderMap) -> Response {
 /// can pin it. With login on, every `/api/*` except the bootstrap endpoints
 /// needs a session (or a bearer); with only a token, mutating calls need it;
 /// with neither, the local default stays open.
+/// R109 W4: mark every flag whose parent key matches a stopped run id.
+pub(crate) fn mark_matching_cancel_flags(
+    flags: &std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>,
+    hits: &[String],
+) {
+    let flags = flags.lock().unwrap();
+    for (key, flag) in flags.iter() {
+        if hits
+            .iter()
+            .any(|r| r == key || r.starts_with(key) || key.starts_with(r))
+        {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
 fn needs_auth(path: &str, method: &Method, login_on: bool, token_set: bool) -> bool {
     let bootstrap = path == "/api/login" || path == "/api/logout" || path == "/api/me";
     let api = path.starts_with("/api/");
@@ -2798,17 +2817,8 @@ pub(crate) async fn stop_run(
         }
         // R109 W4: mark this run's own flag (a trial id starts with its
         // parent key) before the abort, so the pipeline sees a cancel.
-        {
-            let flags = state.cancel_flags.lock().unwrap();
-            for (key, flag) in flags.iter() {
-                if hits
-                    .iter()
-                    .any(|(_, r)| r == key || r.starts_with(key) || key.starts_with(r))
-                {
-                    flag.store(true, Ordering::SeqCst);
-                }
-            }
-        }
+        let hit_ids: Vec<String> = hits.iter().map(|(_, r)| r.clone()).collect();
+        mark_matching_cancel_flags(&state.cancel_flags, &hit_ids);
         for (w, run_id) in &hits {
             if let Some(h) = state.worker_handles.lock().unwrap().remove(w) {
                 h.abort();
@@ -4035,6 +4045,73 @@ mod tests {
     /// R109 W3: proxy mode gates the Docker sweeps and the image build;
     /// the proxy uses the state's one client; an incremental log read
     /// returns only the bytes after the offset.
+    /// R109 W4: a per-run stop marks only that run's flag; a status
+    /// change keeps the stored doc in step, so a Cancelled row stays
+    /// Cancelled across a restart (and is not replayed), a Pending item
+    /// keeps its refusal count, and an interrupted Running item returns
+    /// as Pending with its count.
+    #[test]
+    fn r109_w4_queue_cancel_and_restart() {
+        use crate::report::store::Store;
+        use crate::web::queue::{replay_queue, test_queue_item, QueueStatus};
+
+        let a = Arc::new(AtomicBool::new(false));
+        let b = Arc::new(AtomicBool::new(false));
+        let mut flags = std::collections::HashMap::new();
+        flags.insert("parent-a".to_string(), a.clone());
+        flags.insert("parent-b".to_string(), b.clone());
+        let flags = std::sync::Mutex::new(flags);
+        mark_matching_cancel_flags(&flags, &["parent-a_trial1".to_string()]);
+        assert!(a.load(Ordering::SeqCst), "the stopped run's flag");
+        assert!(!b.load(Ordering::SeqCst), "the other run was cancelled too");
+
+        let dir = std::env::temp_dir().join(format!("r109-w4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("bench.db");
+        let store = Store::open(&db).expect("temp queue db");
+        let mut pending = test_queue_item("qPending");
+        pending.refusals = 2;
+        store.enqueue_run(&pending).unwrap();
+        let mut running = test_queue_item("qRunning");
+        running.refusals = 1;
+        store.enqueue_run(&running).unwrap();
+        let cancelled = test_queue_item("qCancelled");
+        store.enqueue_run(&cancelled).unwrap();
+        store
+            .update_queue_status("qRunning", "Running", Some("2026-12-08T00:00:00Z"), None)
+            .unwrap();
+        store
+            .update_queue_status(
+                "qCancelled",
+                "Cancelled",
+                None,
+                Some("2026-12-08T00:00:00Z"),
+            )
+            .unwrap();
+
+        let replayed = replay_queue(&store);
+        let ids: Vec<&str> = replayed.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["qPending", "qRunning"]);
+        assert_eq!(replayed[0].status, QueueStatus::Pending);
+        assert_eq!(replayed[0].refusals, 2, "a refusal count was lost");
+        assert_eq!(replayed[1].status, QueueStatus::Pending);
+        assert_eq!(replayed[1].refusals, 1, "a refusal count was lost");
+        let all = store.load_queue(true);
+        let c = all
+            .iter()
+            .find(|i| i.id == "qCancelled")
+            .expect("the cancelled row");
+        assert_eq!(
+            c.status,
+            QueueStatus::Cancelled,
+            "the stored doc lost the Cancelled status"
+        );
+        assert!(!ids.contains(&"qCancelled"), "finished history replayed");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn r109_w3_proxy_mode_is_light() {
         assert!(engine_background_work(false));
@@ -4047,7 +4124,7 @@ mod tests {
         );
         let server = std::fs::read_to_string(root.join("src/web/server.rs")).expect("server.rs");
         assert_eq!(
-            server.matches("pub http: reqwest::Client").count(),
+            server.matches("\n    pub http: reqwest::Client,").count(),
             1,
             "the AppState must hold exactly one shared client"
         );
@@ -4074,7 +4151,9 @@ mod tests {
         std::env::set_var("SDB_UI_TOKEN", &secret);
         let run_key = "sk-or-v1-r109runkey000000000000000000000000";
         let account_key = "sk-or-v1-r109account0000000000000000000000";
-        let text = format!("start {run_key} mid token={secret} end {account_key}\n");
+        // The secret appears bare (not as `token=...`), so the pattern
+        // table alone cannot mask it; the exact-value replacement must.
+        let text = format!("start {run_key} mid {secret} end {account_key}\n");
         let out = scrub_log_text(&text);
         assert!(!out.contains(run_key), "a run key survived: {out}");
         assert!(
@@ -5044,7 +5123,9 @@ global.fetch = async (url) => {
     // ---------------------------------------------------------------------
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // a test-only serialization guard
     async fn r41_f2_routes() {
+        let _env = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let base = serve_test_app(create_test_state()).await;
         let client = authed_client();
         for path in [
@@ -5977,6 +6058,7 @@ global.fetch = async (url) => {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // a test-only serialization guard
     async fn test_server_never_touches_a_live_lock() {
+        let _env = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _serial = CAMPAIGN_LOCK_TESTS
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -6022,6 +6104,7 @@ global.fetch = async (url) => {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // a test-only serialization guard
     async fn test_start_campaign_validates_and_respects_busy_engine() {
+        let _env = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _serial = CAMPAIGN_LOCK_TESTS
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -6688,7 +6771,9 @@ global.fetch = async (url) => {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // a test-only serialization guard
     async fn stream_logs_initial_live_and_lag_notice() {
+        let _env = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use tokio::io::AsyncWriteExt;
         let mut state = create_test_state();
         state
@@ -6763,7 +6848,9 @@ global.fetch = async (url) => {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // a test-only serialization guard
     async fn stream_logs_proxy_snapshot_and_engine_down_notice() {
+        let _env = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use tokio::io::AsyncWriteExt;
         // Engine up: the one-shot console snapshot is replayed as SSE data.
         let engine = serve_mock_engine().await;
