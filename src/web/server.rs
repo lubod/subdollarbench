@@ -652,6 +652,33 @@ impl UiServer {
                 .unwrap_or_default(),
         };
 
+        // Startup reconcile: label-filtered docker sweep (orphan containers
+        // + stale labeled nets) BEFORE auto-dispatch replays the queue, so a
+        // restarted engine never binds a port held by its own corpse.
+        // prune_stale_networks (name-filter, age-gated) stays as belt for
+        // pre-label legacy nets; prune_labeled_networks covers labeled ones.
+        // R109 W3: the GUI proxy runs no Docker sweep and no image build;
+        // the engine owns both.
+        if engine_background_work(proxy_mode) {
+            // Fresh process: nothing can be live here (any containers belong
+            // to the dead previous engine), so the empty live set lets the
+            // age gate reap ancient running orphans too. Restart-while-old-
+            // still-dying is serialized by systemd stop-before-start.
+            // R53 F3: a restarted engine must not reap a CLI campaign that
+            // is still running (its lock is live).
+            let live: std::collections::HashSet<String> = crate::campaign::live_lock_holders()
+                .into_iter()
+                .map(|h| h.campaign_id)
+                .collect();
+            let stale_containers =
+                crate::sandbox::docker::SandboxManager::reap_orphan_containers_except(&live);
+            if stale_containers > 0 {
+                println!("[RECONCILE] reaped {stale_containers} orphan container(s) at startup");
+            }
+            crate::sandbox::docker::SandboxManager::prune_labeled_networks_except(&live);
+            crate::sandbox::docker::SandboxManager::prune_stale_networks();
+        }
+
         // Replay auto-dispatch (engine only; proxy never kicks).
         // Pending work that survived the restart runs without a manual kick.
         // Fan out to every free slot: a single kick leaves SDB_WORKERS-1
@@ -709,8 +736,6 @@ impl UiServer {
             });
         }
 
-        let app = Self::build_app(state);
-
         /// Run ids that must never be reaped: dispatched worker runs plus queued
         /// parent ids (cancel flags are keyed by parent). Trial, parent, and
         /// `<id>_batchref` labels all stem-match these (see run_matches_live).
@@ -730,33 +755,8 @@ impl UiServer {
             ids
         }
 
-        // Startup reconcile: label-filtered docker sweep (orphan containers
-        // + stale labeled nets) BEFORE auto-dispatch replays the queue, so a
-        // restarted engine never binds a port held by its own corpse.
-        // prune_stale_networks (name-filter, age-gated) stays as belt for
-        // pre-label legacy nets; prune_labeled_networks covers labeled ones.
-        // R109 W3: the GUI proxy runs no Docker sweep and no image build;
-        // the engine owns both.
-        if engine_background_work(proxy_mode) {
-            // Fresh process: nothing can be live here (any containers belong
-            // to the dead previous engine), so the empty live set lets the
-            // age gate reap ancient running orphans too. Restart-while-old-
-            // still-dying is serialized by systemd stop-before-start.
-            // R53 F3: a restarted engine must not reap a CLI campaign that
-            // is still running (its lock is live).
-            let live: std::collections::HashSet<String> = crate::campaign::live_lock_holders()
-                .into_iter()
-                .map(|h| h.campaign_id)
-                .collect();
-            let stale_containers =
-                crate::sandbox::docker::SandboxManager::reap_orphan_containers_except(&live);
-            if stale_containers > 0 {
-                println!("[RECONCILE] reaped {stale_containers} orphan container(s) at startup");
-            }
-            crate::sandbox::docker::SandboxManager::prune_labeled_networks_except(&live);
-            crate::sandbox::docker::SandboxManager::prune_stale_networks();
-        }
-        // Background check and auto-update of sandbox OMP on server startup
+        let app = Self::build_app(state);
+        // Background check and auto-update of sandbox OMP on server startup.
         if engine_background_work(proxy_mode) {
             tokio::spawn(async {
                 if let Err(e) = crate::sandbox::omp_updater::auto_update_if_needed().await {
@@ -837,7 +837,10 @@ pub(crate) async fn serve_index() -> Html<String> {
     Html(page.clone())
 }
 
-pub(crate) async fn get_models(headers: HeaderMap) -> Json<Vec<SubDollarModel>> {
+pub(crate) async fn get_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Json<Vec<SubDollarModel>> {
     // API key precedence: Authorization/x-api-key header, else server env.
     // Query-param `?key=` is deliberately unsupported: URLs land in
     // access logs, history, and CDN caches.
@@ -867,12 +870,10 @@ pub(crate) async fn get_models(headers: HeaderMap) -> Json<Vec<SubDollarModel>> 
             .filter(|k| !k.trim().is_empty())
     });
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .unwrap_or_default();
-
-    let mut req = client.get("https://openrouter.ai/api/v1/models");
+    let mut req = state
+        .http
+        .get("https://openrouter.ai/api/v1/models")
+        .timeout(Duration::from_secs(5));
     if let Some(ref key) = api_key {
         if !key.trim().is_empty() {
             req = req.header("Authorization", format!("Bearer {}", key.trim()));
@@ -1065,23 +1066,27 @@ fn engine_background_work(proxy_mode: bool) -> bool {
     !proxy_mode
 }
 
+/// R116 U4: one poll reads at most this many bytes. The first poll has no
+/// cursor, and a runaway harness can grow a live log without bound; a 2 s
+/// poll must not pull the whole file into the proxy.
+const MAX_LOG_READ: u64 = 1024 * 1024;
+
 /// R109 W3: the incremental log read. `Some(after)` opens and seeks to
-/// the offset, so a poll never reads the whole file; returns the bytes
-/// and their absolute start.
+/// the offset, so a poll never reads the whole file; `None` reads the
+/// capped tail. Returns the bytes and their absolute start.
 fn read_log_from(path: &Path, after: Option<u64>) -> std::io::Result<(Vec<u8>, usize)> {
-    match after {
-        Some(after) => {
-            use std::io::{Read, Seek, SeekFrom};
-            let mut f = std::fs::File::open(path)?;
-            let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-            let start = after.min(len);
-            f.seek(SeekFrom::Start(start))?;
-            let mut b = Vec::new();
-            f.read_to_end(&mut b)?;
-            Ok((b, start as usize))
-        }
-        None => Ok((std::fs::read(path)?, 0)),
-    }
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = match after {
+        Some(after) => after.min(len),
+        None => len.saturating_sub(MAX_LOG_READ),
+    };
+    let take = (len - start).min(MAX_LOG_READ);
+    f.seek(SeekFrom::Start(start))?;
+    let mut b = Vec::new();
+    f.by_ref().take(take).read_to_end(&mut b)?;
+    Ok((b, start as usize))
 }
 
 /// R109 W1: parse an Origin/Referer as a URL, not by splitting on `://`.
@@ -2528,10 +2533,47 @@ pub(crate) fn log_kind(line: &str) -> &'static str {
 /// R109 W2: values the log endpoints must never hand back verbatim. The
 /// pattern table covers provider keys; the exact `.env`/process values
 /// cover the account key and the UI secrets that have no key shape.
+/// R116 U4: the `.env` values parsed once. The log scrubber runs per line
+/// and used to reopen and reparse the file for every line of every poll.
+fn env_file_sensitive_values() -> &'static [String] {
+    static VALUES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    VALUES.get_or_init(|| {
+        let mut out = Vec::new();
+        if let Ok(text) = std::fs::read_to_string(crate::config::get_repo_root().join(".env")) {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let line = line.strip_prefix("export ").unwrap_or(line);
+                let Some((k, v)) = line.split_once('=') else {
+                    continue;
+                };
+                if !matches!(
+                    k.trim(),
+                    "OPENROUTER_API_KEY"
+                        | "OPENROUTER_MGMT_KEY"
+                        | "SDB_UI_TOKEN"
+                        | "SDB_UI_USER"
+                        | "SDB_UI_PASS"
+                ) {
+                    continue;
+                }
+                let v = v.trim().trim_matches('"').trim_matches('\'');
+                if v.len() >= 8 {
+                    out.push(v.to_string());
+                }
+            }
+        }
+        out
+    })
+}
+
 fn sensitive_values() -> Vec<String> {
     let mut out = Vec::new();
     for key in [
         "OPENROUTER_API_KEY",
+        "OPENROUTER_MGMT_KEY",
         "SDB_UI_TOKEN",
         "SDB_UI_USER",
         "SDB_UI_PASS",
@@ -2542,28 +2584,7 @@ fn sensitive_values() -> Vec<String> {
             }
         }
     }
-    if let Ok(text) = std::fs::read_to_string(crate::config::get_repo_root().join(".env")) {
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let line = line.strip_prefix("export ").unwrap_or(line);
-            let Some((k, v)) = line.split_once('=') else {
-                continue;
-            };
-            if !matches!(
-                k.trim(),
-                "OPENROUTER_API_KEY" | "SDB_UI_TOKEN" | "SDB_UI_USER" | "SDB_UI_PASS"
-            ) {
-                continue;
-            }
-            let v = v.trim().trim_matches('"').trim_matches('\'');
-            if v.len() >= 8 {
-                out.push(v.to_string());
-            }
-        }
-    }
+    out.extend(env_file_sensitive_values().iter().cloned());
     out.sort();
     out.dedup();
     out
@@ -3159,11 +3180,13 @@ pub(crate) async fn stream_logs(
             "{}/api/console?tail=200",
             state.engine_url.trim_end_matches('/')
         );
-        let client = reqwest::Client::builder()
+        let text = match state
+            .http
+            .get(&url)
             .timeout(Duration::from_secs(15))
-            .build()
-            .unwrap_or_default();
-        let text = match client.get(&url).send().await {
+            .send()
+            .await
+        {
             Ok(resp) => resp
                 .text()
                 .await
@@ -4363,6 +4386,84 @@ mod tests {
         );
         drop(reopened);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R116 U4: the management key is masked like the account key, a 50 MiB
+    /// log's first poll reads only the capped tail, the models/stream
+    /// handlers share the state's client, and the startup sweep precedes
+    /// the replay pump.
+    #[test]
+    fn r116_u4_logs_and_clients() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("OPENROUTER_MGMT_KEY").ok();
+        let mgmt = "r116-mgmt-key-0123456789abcdef";
+        std::env::set_var("OPENROUTER_MGMT_KEY", mgmt);
+        let scrubbed = scrub_log_text(&format!("before {mgmt} after\n"));
+        match prev {
+            Some(v) => std::env::set_var("OPENROUTER_MGMT_KEY", v),
+            None => std::env::remove_var("OPENROUTER_MGMT_KEY"),
+        }
+        assert!(
+            !scrubbed.contains(mgmt),
+            "the management key survived the scrub: {scrubbed}"
+        );
+
+        // A first poll has no cursor: return the capped tail, not 50 MiB.
+        let dir = std::env::temp_dir().join(format!("r116-u4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("live.log");
+        let len = 50u64 * 1024 * 1024;
+        {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut f = std::fs::File::create(&path).unwrap();
+            f.set_len(len).unwrap();
+            f.seek(SeekFrom::End(-10)).unwrap();
+            f.write_all(b"TAIL-MARK\n").unwrap();
+        }
+        let (bytes, base) = read_log_from(&path, None).unwrap();
+        assert!(
+            bytes.len() as u64 <= MAX_LOG_READ,
+            "a first poll read {} bytes (cap {MAX_LOG_READ})",
+            bytes.len()
+        );
+        assert_eq!(base as u64, len - MAX_LOG_READ);
+        assert!(
+            bytes.ends_with(b"TAIL-MARK\n"),
+            "the first poll did not return the tail"
+        );
+        // An incremental poll is capped too (the next poll resumes).
+        let (bytes, base) = read_log_from(&path, Some(0)).unwrap();
+        assert!(bytes.len() as u64 <= MAX_LOG_READ);
+        assert_eq!(base, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // One shared HTTP client; startup sweep before the replay pump.
+        let server =
+            std::fs::read_to_string(crate::config::get_repo_root().join("src/web/server.rs"))
+                .expect("server.rs");
+        let production = server
+            .split("#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("server.rs production half");
+        let needle = |parts: &[&str]| parts.concat();
+        assert_eq!(
+            production
+                .matches(&needle(&["reqwest::Client::", "builder()"]))
+                .count(),
+            1,
+            "only AppState may build a client"
+        );
+        let sweep = production
+            .find("Startup reconcile: label-filtered docker sweep")
+            .expect("startup sweep");
+        let pump = production
+            .find("while pump_queue(&kick_state)")
+            .expect("replay pump");
+        assert!(
+            sweep < pump,
+            "the replay pump starts before the startup sweep"
+        );
     }
 
     /// R109 W2: a run key, the account key and an exact sensitive value
