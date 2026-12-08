@@ -1193,14 +1193,15 @@ fn token_ok(headers: &HeaderMap, token: &str) -> bool {
 
 /// Constant-time compare so a local timing probe cannot walk the token.
 fn subtle_eq(a: &str, b: &str) -> bool {
-    // No early length return: fold over the longer side with zero-padding so
-    // password/user length is not observable via timing (LAN oracle otherwise).
-    let (ab, bb) = (a.as_bytes(), b.as_bytes());
-    let n = ab.len().max(bb.len());
-    let mut acc = (ab.len() ^ bb.len()) as u8;
-    for i in 0..n {
-        let x = *ab.get(i).unwrap_or(&0);
-        let y = *bb.get(i).unwrap_or(&0);
+    // Hash both sides first: every digest is 32 bytes, so neither the fold
+    // bound nor an early return depends on the input's length. The old
+    // zero-padded fold wrapped `(len_a ^ len_b) as u8` at 256 and ran one
+    // iteration per input byte (both observable).
+    use sha2::{Digest, Sha256};
+    let ah = Sha256::digest(a.as_bytes());
+    let bh = Sha256::digest(b.as_bytes());
+    let mut acc = 0u8;
+    for (x, y) in ah.iter().zip(bh.iter()) {
         acc |= x ^ y;
     }
     acc == 0
@@ -1299,9 +1300,11 @@ pub(crate) async fn login(
             return (StatusCode::TOO_MANY_REQUESTS, "too many login attempts").into_response();
         }
     }
-    // Constant-time both fields (subtle_eq folds lengths, so neither the
-    // user nor the password length is an oracle).
-    let ok = subtle_eq(body.user.trim(), eu.trim()) && subtle_eq(&body.pass, &ep);
+    // Constant-time both fields: run both compares (bitwise `&`, not `&&`)
+    // so a wrong user cannot shortcut the password check.
+    let user_ok = subtle_eq(body.user.trim(), eu.trim());
+    let pass_ok = subtle_eq(&body.pass, &ep);
+    let ok = user_ok & pass_ok;
     if !ok {
         if let Ok(mut fails) = login_fails().lock() {
             fails.push_back(std::time::Instant::now());
@@ -4052,6 +4055,39 @@ mod tests {
         assert!(!subtle_eq("", "x"));
         assert!(!subtle_eq("x", ""));
         assert!(subtle_eq("", ""));
+    }
+
+    /// R116 U1: the old zero-padded fold wrapped a 256-byte length gap to
+    /// zero and ran one iteration per input byte. Both sides are hashed now,
+    /// and login runs the password compare even when the user is wrong.
+    #[test]
+    fn r116_u1_compare_is_constant_time() {
+        let base = "sdb-constant-time-value";
+        let padded = format!("{}{}", base, "\0".repeat(256));
+        assert!(!subtle_eq(base, &padded), "a 256-byte length gap wrapped");
+        assert!(!subtle_eq(&padded, base), "the wrap is symmetric");
+        assert!(subtle_eq(base, base));
+        assert!(subtle_eq("", ""));
+        assert!(!subtle_eq("", &padded));
+
+        let server =
+            std::fs::read_to_string(crate::config::get_repo_root().join("src/web/server.rs"))
+                .expect("server.rs");
+        // Build the needles from pieces so this test's own source (which is
+        // in server.rs) cannot satisfy the search by quoting them.
+        let needle = |parts: &[&str]| parts.concat();
+        assert!(
+            server.contains(&needle(&["Sha256", "::digest"])),
+            "subtle_eq must compare fixed-size digests"
+        );
+        assert!(
+            server.contains(&needle(&[
+                "let user_ok = subtle_eq(body.user.trim(), ",
+                "eu.trim());"
+            ])) && server.contains(&needle(&["let pass_ok = subtle_eq(&body.pass, ", "&ep);"]))
+                && server.contains(&needle(&["let ok = user_ok ", "& pass_ok;"])),
+            "login must run both compares (bitwise &, not &&)"
+        );
     }
 
     /// R109 W2: a run key, the account key and an exact sensitive value
