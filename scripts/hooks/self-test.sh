@@ -84,6 +84,30 @@ if grep -qF 'fixture-value' "$out"; then
 fi
 echo '[self-test] tracked .env refused without the value'
 
+# R115 A3: a .env added and removed inside the pushed range is still
+# refused; the tip tree alone is clean.
+git -C "$repo" rm -q .env
+git -C "$repo" commit -qm env-removed
+env_removed="$(git -C "$repo" rev-parse HEAD)"
+echo 'FOO=bar' >"$repo/.env"
+git -C "$repo" add .env
+git -C "$repo" commit -qm env-benign
+git -C "$repo" rm -q .env
+git -C "$repo" commit -qm env-benign-removed
+env_gone="$(git -C "$repo" rev-parse HEAD)"
+rc=0
+(cd "$repo" && printf 'refs/heads/x %s refs/heads/x %s\n' "$env_gone" "$env_removed" \
+    | bash "$PRE_PUSH" origin "$dir/remote") >"$out" 2>&1 || rc=$?
+[[ "$rc" -eq 1 ]] || {
+    echo "[self-test] an added-then-removed .env was accepted (rc=$rc)" >&2
+    exit 1
+}
+grep -q '\.env' "$out" || {
+    echo '[self-test] the added-then-removed .env named no file' >&2
+    exit 1
+}
+echo '[self-test] an added-then-removed .env is refused'
+
 # A new branch is scanned too (the remote sha is all zeros).
 rc=0
 (cd "$repo" && printf 'refs/heads/new %s refs/heads/new %s\n' "$env_commit" \
@@ -172,6 +196,54 @@ if grep -qF "$env_value" <<<"$out"; then
 fi
 echo '[self-test] ++ value line refused'
 
+# The .env fixture has served its purpose; the later `git add -A` must not
+# commit it (a tracked .env would refuse the push for the wrong reason).
+rm -f "$hooksrepo/.env"
+
+# R115 A3: a pattern-only secret on a content line that starts with ++.
+printf '++sk-or-v1-PLUS-PATTERN-FIXTURE\n' >"$hooksrepo/plus-leak.txt"
+git -C "$hooksrepo" add plus-leak.txt
+git -C "$hooksrepo" commit -qm plus-pattern
+plus_pattern_commit="$(git -C "$hooksrepo" rev-parse HEAD)"
+rc=0
+out="$(push_hooks "$plus_pattern_commit" "$plus_commit" 2>&1)" || rc=$?
+[[ "$rc" -eq 1 ]] || {
+    echo "[self-test] a ++ pattern line was accepted (rc=$rc)" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+}
+grep -q 'plus-leak.txt' <<<"$out" || {
+    echo '[self-test] the ++ pattern hit named no file' >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+}
+if grep -qF 'sk-or-v1-PLUS-PATTERN-FIXTURE' <<<"$out"; then
+    echo '[self-test] the ++ pattern value was printed' >&2
+    exit 1
+fi
+echo '[self-test] ++ pattern line refused'
+
+# R115 A3: a secret under a path with a space is refused, and the whole
+# path is read (not up to the first space).
+mkdir -p "$hooksrepo/dir with space"
+printf 'sk-or-v1-SPACE-FIXTURE\n' >"$hooksrepo/dir with space/leak.txt"
+git -C "$hooksrepo" add "dir with space/leak.txt"
+git -C "$hooksrepo" commit -qm space-leak
+space_commit="$(git -C "$hooksrepo" rev-parse HEAD)"
+rc=0
+out="$(push_hooks "$space_commit" "$plus_pattern_commit" 2>&1)" || rc=$?
+[[ "$rc" -eq 1 ]] || {
+    echo "[self-test] a space-path secret was accepted (rc=$rc)" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+}
+grep -q 'dir with space/leak.txt' <<<"$out" || {
+    echo '[self-test] the space-path hit did not name the whole path' >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+}
+echo '[self-test] a space-path secret is refused under the whole path'
+
 echo 'sk-or-v1-NOT-ALLOWLISTED-FIXTURE' >"$hooksrepo/leak.txt"
 git -C "$hooksrepo" add leak.txt
 git -C "$hooksrepo" commit -qm leak
@@ -246,6 +318,28 @@ out="$(push_hooks "$leak_commit" "0000000000000000000000000000000000000000" refs
     exit 1
 }
 echo '[self-test] a tag already on the remote passes the pattern check'
+
+# R115 A3: a commit reachable from another remote is still new to the
+# destination remote, so the pattern scan applies.
+git -C "$hooksrepo" checkout -q -b otherbranch
+printf 'sk-or-v1-OTHER-REMOTE-FIXTURE\n' >"$hooksrepo/other-leak.txt"
+git -C "$hooksrepo" add other-leak.txt
+git -C "$hooksrepo" commit -qm other-leak
+other_commit="$(git -C "$hooksrepo" rev-parse HEAD)"
+git -C "$hooksrepo" update-ref refs/remotes/upstream/main "$other_commit"
+rc=0
+out="$(push_hooks "$other_commit" "0000000000000000000000000000000000000000" 2>&1)" || rc=$?
+[[ "$rc" -eq 1 ]] || {
+    echo "[self-test] a commit on another remote was accepted (rc=$rc)" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+}
+grep -q 'other-leak.txt' <<<"$out" || {
+    echo '[self-test] the other-remote hit named no file' >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+}
+echo '[self-test] another remote does not hide a new commit'
 
 # R57 F1: the allowlist comes from the pushed commit. An uncommitted
 # line that would allow the leak has no effect; the same line committed
