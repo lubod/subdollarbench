@@ -652,6 +652,33 @@ impl UiServer {
                 .unwrap_or_default(),
         };
 
+        // Startup reconcile: label-filtered docker sweep (orphan containers
+        // + stale labeled nets) BEFORE auto-dispatch replays the queue, so a
+        // restarted engine never binds a port held by its own corpse.
+        // prune_stale_networks (name-filter, age-gated) stays as belt for
+        // pre-label legacy nets; prune_labeled_networks covers labeled ones.
+        // R109 W3: the GUI proxy runs no Docker sweep and no image build;
+        // the engine owns both.
+        if engine_background_work(proxy_mode) {
+            // Fresh process: nothing can be live here (any containers belong
+            // to the dead previous engine), so the empty live set lets the
+            // age gate reap ancient running orphans too. Restart-while-old-
+            // still-dying is serialized by systemd stop-before-start.
+            // R53 F3: a restarted engine must not reap a CLI campaign that
+            // is still running (its lock is live).
+            let live: std::collections::HashSet<String> = crate::campaign::live_lock_holders()
+                .into_iter()
+                .map(|h| h.campaign_id)
+                .collect();
+            let stale_containers =
+                crate::sandbox::docker::SandboxManager::reap_orphan_containers_except(&live);
+            if stale_containers > 0 {
+                println!("[RECONCILE] reaped {stale_containers} orphan container(s) at startup");
+            }
+            crate::sandbox::docker::SandboxManager::prune_labeled_networks_except(&live);
+            crate::sandbox::docker::SandboxManager::prune_stale_networks();
+        }
+
         // Replay auto-dispatch (engine only; proxy never kicks).
         // Pending work that survived the restart runs without a manual kick.
         // Fan out to every free slot: a single kick leaves SDB_WORKERS-1
@@ -709,8 +736,6 @@ impl UiServer {
             });
         }
 
-        let app = Self::build_app(state);
-
         /// Run ids that must never be reaped: dispatched worker runs plus queued
         /// parent ids (cancel flags are keyed by parent). Trial, parent, and
         /// `<id>_batchref` labels all stem-match these (see run_matches_live).
@@ -730,33 +755,8 @@ impl UiServer {
             ids
         }
 
-        // Startup reconcile: label-filtered docker sweep (orphan containers
-        // + stale labeled nets) BEFORE auto-dispatch replays the queue, so a
-        // restarted engine never binds a port held by its own corpse.
-        // prune_stale_networks (name-filter, age-gated) stays as belt for
-        // pre-label legacy nets; prune_labeled_networks covers labeled ones.
-        // R109 W3: the GUI proxy runs no Docker sweep and no image build;
-        // the engine owns both.
-        if engine_background_work(proxy_mode) {
-            // Fresh process: nothing can be live here (any containers belong
-            // to the dead previous engine), so the empty live set lets the
-            // age gate reap ancient running orphans too. Restart-while-old-
-            // still-dying is serialized by systemd stop-before-start.
-            // R53 F3: a restarted engine must not reap a CLI campaign that
-            // is still running (its lock is live).
-            let live: std::collections::HashSet<String> = crate::campaign::live_lock_holders()
-                .into_iter()
-                .map(|h| h.campaign_id)
-                .collect();
-            let stale_containers =
-                crate::sandbox::docker::SandboxManager::reap_orphan_containers_except(&live);
-            if stale_containers > 0 {
-                println!("[RECONCILE] reaped {stale_containers} orphan container(s) at startup");
-            }
-            crate::sandbox::docker::SandboxManager::prune_labeled_networks_except(&live);
-            crate::sandbox::docker::SandboxManager::prune_stale_networks();
-        }
-        // Background check and auto-update of sandbox OMP on server startup
+        let app = Self::build_app(state);
+        // Background check and auto-update of sandbox OMP on server startup.
         if engine_background_work(proxy_mode) {
             tokio::spawn(async {
                 if let Err(e) = crate::sandbox::omp_updater::auto_update_if_needed().await {
@@ -837,7 +837,10 @@ pub(crate) async fn serve_index() -> Html<String> {
     Html(page.clone())
 }
 
-pub(crate) async fn get_models(headers: HeaderMap) -> Json<Vec<SubDollarModel>> {
+pub(crate) async fn get_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Json<Vec<SubDollarModel>> {
     // API key precedence: Authorization/x-api-key header, else server env.
     // Query-param `?key=` is deliberately unsupported: URLs land in
     // access logs, history, and CDN caches.
@@ -867,12 +870,10 @@ pub(crate) async fn get_models(headers: HeaderMap) -> Json<Vec<SubDollarModel>> 
             .filter(|k| !k.trim().is_empty())
     });
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .unwrap_or_default();
-
-    let mut req = client.get("https://openrouter.ai/api/v1/models");
+    let mut req = state
+        .http
+        .get("https://openrouter.ai/api/v1/models")
+        .timeout(Duration::from_secs(5));
     if let Some(ref key) = api_key {
         if !key.trim().is_empty() {
             req = req.header("Authorization", format!("Bearer {}", key.trim()));
@@ -1065,23 +1066,27 @@ fn engine_background_work(proxy_mode: bool) -> bool {
     !proxy_mode
 }
 
+/// R116 U4: one poll reads at most this many bytes. The first poll has no
+/// cursor, and a runaway harness can grow a live log without bound; a 2 s
+/// poll must not pull the whole file into the proxy.
+const MAX_LOG_READ: u64 = 1024 * 1024;
+
 /// R109 W3: the incremental log read. `Some(after)` opens and seeks to
-/// the offset, so a poll never reads the whole file; returns the bytes
-/// and their absolute start.
+/// the offset, so a poll never reads the whole file; `None` reads the
+/// capped tail. Returns the bytes and their absolute start.
 fn read_log_from(path: &Path, after: Option<u64>) -> std::io::Result<(Vec<u8>, usize)> {
-    match after {
-        Some(after) => {
-            use std::io::{Read, Seek, SeekFrom};
-            let mut f = std::fs::File::open(path)?;
-            let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-            let start = after.min(len);
-            f.seek(SeekFrom::Start(start))?;
-            let mut b = Vec::new();
-            f.read_to_end(&mut b)?;
-            Ok((b, start as usize))
-        }
-        None => Ok((std::fs::read(path)?, 0)),
-    }
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = match after {
+        Some(after) => after.min(len),
+        None => len.saturating_sub(MAX_LOG_READ),
+    };
+    let take = (len - start).min(MAX_LOG_READ);
+    f.seek(SeekFrom::Start(start))?;
+    let mut b = Vec::new();
+    f.by_ref().take(take).read_to_end(&mut b)?;
+    Ok((b, start as usize))
 }
 
 /// R109 W1: parse an Origin/Referer as a URL, not by splitting on `://`.
@@ -1123,6 +1128,36 @@ fn host_authority(authority: &str, default_port: u16) -> Option<(String, u16)> {
     }
 }
 
+/// R116 U2: forwarded headers are only proxy metadata when the deployment
+/// says a trusted proxy sets them. Without the flag they are client claims.
+fn trusted_proxy() -> bool {
+    std::env::var("SDB_UI_TRUSTED_PROXY").is_ok_and(|v| v.trim() == "1")
+}
+
+/// R116 U2: the browser reached us over TLS. An `https://` Origin says so
+/// directly; `X-Forwarded-Proto` only counts from a trusted proxy.
+fn request_is_https(headers: &HeaderMap) -> bool {
+    if trusted_proxy() {
+        if let Some(proto) = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+        {
+            if proto
+                .split(',')
+                .next()
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+            {
+                return true;
+            }
+        }
+    }
+    headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .and_then(origin_authority)
+        .is_some_and(|(_, _, scheme)| scheme == "https")
+}
+
 fn csrf_origin_allowed(headers: &HeaderMap) -> bool {
     let origin = headers
         .get(header::ORIGIN)
@@ -1151,12 +1186,16 @@ fn csrf_origin_allowed(headers: &HeaderMap) -> bool {
     {
         return true;
     }
-    if let Some(xfh) = headers
-        .get("x-forwarded-host")
-        .and_then(|v| v.to_str().ok())
-    {
-        if xfh.split(',').any(matches) {
-            return true;
+    // R116 U2: a forwarded host is proxy metadata, not a client claim.
+    // Only a deployment that says it sits behind a trusted proxy may use it.
+    if trusted_proxy() {
+        if let Some(xfh) = headers
+            .get("x-forwarded-host")
+            .and_then(|v| v.to_str().ok())
+        {
+            if xfh.split(',').any(matches) {
+                return true;
+            }
         }
     }
     false
@@ -1193,14 +1232,15 @@ fn token_ok(headers: &HeaderMap, token: &str) -> bool {
 
 /// Constant-time compare so a local timing probe cannot walk the token.
 fn subtle_eq(a: &str, b: &str) -> bool {
-    // No early length return: fold over the longer side with zero-padding so
-    // password/user length is not observable via timing (LAN oracle otherwise).
-    let (ab, bb) = (a.as_bytes(), b.as_bytes());
-    let n = ab.len().max(bb.len());
-    let mut acc = (ab.len() ^ bb.len()) as u8;
-    for i in 0..n {
-        let x = *ab.get(i).unwrap_or(&0);
-        let y = *bb.get(i).unwrap_or(&0);
+    // Hash both sides first: every digest is 32 bytes, so neither the fold
+    // bound nor an early return depends on the input's length. The old
+    // zero-padded fold wrapped `(len_a ^ len_b) as u8` at 256 and ran one
+    // iteration per input byte (both observable).
+    use sha2::{Digest, Sha256};
+    let ah = Sha256::digest(a.as_bytes());
+    let bh = Sha256::digest(b.as_bytes());
+    let mut acc = 0u8;
+    for (x, y) in ah.iter().zip(bh.iter()) {
         acc |= x ^ y;
     }
     acc == 0
@@ -1269,10 +1309,24 @@ pub struct LoginRequest {
     pub pass: String,
 }
 
+/// R116 U2: the session cookie line. `Secure` only when the browser
+/// actually reached us over TLS; a plain-HTTP LAN login must stay usable.
+fn session_cookie_value(tok: &str, max_age_secs: u32, headers: &HeaderMap) -> String {
+    format!(
+        "sdb_session={tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age_secs}{}",
+        if request_is_https(headers) {
+            "; Secure"
+        } else {
+            ""
+        }
+    )
+}
+
 /// POST /api/login {user, pass}: 204 + HttpOnly session cookie on success,
 /// 401 otherwise. Rate-limiting: none (LAN tool); wrong passwords log.
 pub(crate) async fn login(
     State(_state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Response {
     let Some((eu, ep)) = login_creds() else {
@@ -1299,9 +1353,11 @@ pub(crate) async fn login(
             return (StatusCode::TOO_MANY_REQUESTS, "too many login attempts").into_response();
         }
     }
-    // Constant-time both fields (subtle_eq folds lengths, so neither the
-    // user nor the password length is an oracle).
-    let ok = subtle_eq(body.user.trim(), eu.trim()) && subtle_eq(&body.pass, &ep);
+    // Constant-time both fields: run both compares (bitwise `&`, not `&&`)
+    // so a wrong user cannot shortcut the password check.
+    let user_ok = subtle_eq(body.user.trim(), eu.trim());
+    let pass_ok = subtle_eq(&body.pass, &ep);
+    let ok = user_ok & pass_ok;
     if !ok {
         if let Ok(mut fails) = login_fails().lock() {
             fails.push_back(std::time::Instant::now());
@@ -1322,9 +1378,7 @@ pub(crate) async fn login(
         StatusCode::NO_CONTENT,
         [(
             header::SET_COOKIE,
-            format!(
-                "sdb_session={tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000; Secure"
-            ),
+            session_cookie_value(&tok, 2592000, &headers),
         )],
     )
         .into_response()
@@ -1345,10 +1399,7 @@ pub(crate) async fn logout(State(_state): State<AppState>, headers: HeaderMap) -
     }
     (
         StatusCode::NO_CONTENT,
-        [(
-            header::SET_COOKIE,
-            "sdb_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0; Secure",
-        )],
+        [(header::SET_COOKIE, session_cookie_value("", 0, &headers))],
     )
         .into_response()
 }
@@ -1372,6 +1423,17 @@ pub(crate) async fn me(headers: HeaderMap) -> Response {
 /// can pin it. With login on, every `/api/*` except the bootstrap endpoints
 /// needs a session (or a bearer); with only a token, mutating calls need it;
 /// with neither, the local default stays open.
+/// R116 U3: a stop for `run_1` must never touch `run_10`. A trial id
+/// (`<parent>_trialN`) belongs to its parent, but nothing else is a prefix
+/// match.
+fn same_run_key(a: &str, b: &str) -> bool {
+    a == b
+        || a.strip_prefix(b)
+            .is_some_and(|rest| rest.starts_with("_trial"))
+        || b.strip_prefix(a)
+            .is_some_and(|rest| rest.starts_with("_trial"))
+}
+
 /// R109 W4: mark every flag whose parent key matches a stopped run id.
 pub(crate) fn mark_matching_cancel_flags(
     flags: &std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>,
@@ -1379,10 +1441,7 @@ pub(crate) fn mark_matching_cancel_flags(
 ) {
     let flags = flags.lock().unwrap();
     for (key, flag) in flags.iter() {
-        if hits
-            .iter()
-            .any(|r| r == key || r.starts_with(key) || key.starts_with(r))
-        {
+        if hits.iter().any(|r| same_run_key(key, r)) {
             flag.store(true, Ordering::SeqCst);
         }
     }
@@ -2474,10 +2533,47 @@ pub(crate) fn log_kind(line: &str) -> &'static str {
 /// R109 W2: values the log endpoints must never hand back verbatim. The
 /// pattern table covers provider keys; the exact `.env`/process values
 /// cover the account key and the UI secrets that have no key shape.
+/// R116 U4: the `.env` values parsed once. The log scrubber runs per line
+/// and used to reopen and reparse the file for every line of every poll.
+fn env_file_sensitive_values() -> &'static [String] {
+    static VALUES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    VALUES.get_or_init(|| {
+        let mut out = Vec::new();
+        if let Ok(text) = std::fs::read_to_string(crate::config::get_repo_root().join(".env")) {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let line = line.strip_prefix("export ").unwrap_or(line);
+                let Some((k, v)) = line.split_once('=') else {
+                    continue;
+                };
+                if !matches!(
+                    k.trim(),
+                    "OPENROUTER_API_KEY"
+                        | "OPENROUTER_MGMT_KEY"
+                        | "SDB_UI_TOKEN"
+                        | "SDB_UI_USER"
+                        | "SDB_UI_PASS"
+                ) {
+                    continue;
+                }
+                let v = v.trim().trim_matches('"').trim_matches('\'');
+                if v.len() >= 8 {
+                    out.push(v.to_string());
+                }
+            }
+        }
+        out
+    })
+}
+
 fn sensitive_values() -> Vec<String> {
     let mut out = Vec::new();
     for key in [
         "OPENROUTER_API_KEY",
+        "OPENROUTER_MGMT_KEY",
         "SDB_UI_TOKEN",
         "SDB_UI_USER",
         "SDB_UI_PASS",
@@ -2488,28 +2584,7 @@ fn sensitive_values() -> Vec<String> {
             }
         }
     }
-    if let Ok(text) = std::fs::read_to_string(crate::config::get_repo_root().join(".env")) {
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let line = line.strip_prefix("export ").unwrap_or(line);
-            let Some((k, v)) = line.split_once('=') else {
-                continue;
-            };
-            if !matches!(
-                k.trim(),
-                "OPENROUTER_API_KEY" | "SDB_UI_TOKEN" | "SDB_UI_USER" | "SDB_UI_PASS"
-            ) {
-                continue;
-            }
-            let v = v.trim().trim_matches('"').trim_matches('\'');
-            if v.len() >= 8 {
-                out.push(v.to_string());
-            }
-        }
-    }
+    out.extend(env_file_sensitive_values().iter().cloned());
     out.sort();
     out.dedup();
     out
@@ -2832,9 +2907,13 @@ pub(crate) async fn stop_run(
             .cancel_flags
             .lock()
             .unwrap()
-            .retain(|k, _| !hits.iter().any(|(_, r)| r == k));
-        {
+            .retain(|k, _| !hits.iter().any(|(_, r)| same_run_key(k, r)));
+        // R116 U3: persist the Cancelled status, not just the memory row.
+        // A restart replays whatever bench.db says, so a per-run stop that
+        // skipped the mirror came back Pending and ran again.
+        let cancelled: Vec<String> = {
             let mut ql = state.queue.lock().unwrap();
+            let mut cancelled = Vec::new();
             for item in ql.iter_mut().filter(|i| i.status == QueueStatus::Running) {
                 if item.id == needle
                     || item.id.starts_with(&needle)
@@ -2842,8 +2921,21 @@ pub(crate) async fn stop_run(
                     || hits.iter().any(|(_, r)| item.id == *r)
                 {
                     item.status = QueueStatus::Cancelled;
+                    cancelled.push(item.id.clone());
                 }
             }
+            cancelled
+        };
+        if !cancelled.is_empty() {
+            let now = now_rfc3339();
+            db_mirror(&state, "mark cancelled", move |store| {
+                for id in &cancelled {
+                    db_try(
+                        &format!("mark {id} Cancelled"),
+                        store.update_queue_status(id, "Cancelled", None, Some(&now)),
+                    );
+                }
+            });
         }
         send_status(
             &state.log_sender,
@@ -2874,6 +2966,10 @@ pub(crate) async fn stop_run(
             flag.store(true, Ordering::SeqCst);
         }
     }
+    // R116 U3: the global signal is one-shot. Every live run's own flag is
+    // now set, so clear it before any dispatch can run; a worker must never
+    // have to reset it (a stale true once cancelled 15 queued cells).
+    state.cancel_requested.store(false, Ordering::SeqCst);
     for info in state.worker_runs.read().unwrap().values() {
         let sandbox = SandboxManager::with_id(&info.run_id);
         sandbox.cleanup_instance();
@@ -3084,11 +3180,13 @@ pub(crate) async fn stream_logs(
             "{}/api/console?tail=200",
             state.engine_url.trim_end_matches('/')
         );
-        let client = reqwest::Client::builder()
+        let text = match state
+            .http
+            .get(&url)
             .timeout(Duration::from_secs(15))
-            .build()
-            .unwrap_or_default();
-        let text = match client.get(&url).send().await {
+            .send()
+            .await
+        {
             Ok(resp) => resp
                 .text()
                 .await
@@ -3231,10 +3329,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_dispatch_clears_stale_cancel_flag() {
-        // Regression: a `stop` during run N left cancel_requested=true and
-        // the next queued run aborted all trials before trial 1 (15 cells
-        // with 0-trial Dones). Dispatch must clear the flag per run.
+    async fn test_dispatch_does_not_reset_stop_all_signal() {
+        // R116 U3: the per-run body must not clear the global stop signal.
+        // The full-stop handler marks every live run's own flag, then clears
+        // the global one once (see stop_run_idle_full_and_queue_only_paths),
+        // so the next dispatch starts clean without a worker reset.
         let state = create_test_state();
         state.cancel_requested.store(true, Ordering::SeqCst);
         let req = RunRequest {
@@ -3257,7 +3356,10 @@ mod tests {
             feedback_rounds: None,
         };
         spawn_run_body(&state, req, Some("q-test-cancel".to_string()), 0);
-        assert!(!state.cancel_requested.load(Ordering::SeqCst));
+        assert!(
+            state.cancel_requested.load(Ordering::SeqCst),
+            "dispatch reset the stop-all signal"
+        );
     }
 
     #[tokio::test]
@@ -3930,6 +4032,8 @@ mod tests {
 
     #[test]
     fn test_csrf_origin_policy() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_trusted = std::env::var("SDB_UI_TRUSTED_PROXY").ok();
         // curl/CLI (no Origin/Referer) stays allowed.
         assert!(csrf_origin_allowed(&HeaderMap::new()));
         let same = |origin: &str, host: &str| {
@@ -3977,12 +4081,19 @@ mod tests {
         ref_ok.insert(header::HOST, "127.0.0.1:3000".parse().unwrap());
         assert!(csrf_origin_allowed(&ref_ok));
         // A reverse proxy's forwarded host is accepted only on an exact
-        // match.
+        // match, and only when the deployment trusts the proxy (R116 U2).
         let mut xfh = HeaderMap::new();
         xfh.insert(header::ORIGIN, "https://bench.example.com".parse().unwrap());
         xfh.insert(header::HOST, "internal:8080".parse().unwrap());
         xfh.insert("x-forwarded-host", "bench.example.com".parse().unwrap());
+        std::env::remove_var("SDB_UI_TRUSTED_PROXY");
+        assert!(!csrf_origin_allowed(&xfh), "untrusted X-Forwarded-Host");
+        std::env::set_var("SDB_UI_TRUSTED_PROXY", "1");
         assert!(csrf_origin_allowed(&xfh));
+        match prev_trusted {
+            Some(v) => std::env::set_var("SDB_UI_TRUSTED_PROXY", v),
+            None => std::env::remove_var("SDB_UI_TRUSTED_PROXY"),
+        }
         // Host mismatch is cross-site.
         let mut mismatch = HeaderMap::new();
         mismatch.insert(header::ORIGIN, "http://10.0.0.5:3000".parse().unwrap());
@@ -4052,6 +4163,307 @@ mod tests {
         assert!(!subtle_eq("", "x"));
         assert!(!subtle_eq("x", ""));
         assert!(subtle_eq("", ""));
+    }
+
+    /// R116 U1: the old zero-padded fold wrapped a 256-byte length gap to
+    /// zero and ran one iteration per input byte. Both sides are hashed now,
+    /// and login runs the password compare even when the user is wrong.
+    #[test]
+    fn r116_u1_compare_is_constant_time() {
+        let base = "sdb-constant-time-value";
+        let padded = format!("{}{}", base, "\0".repeat(256));
+        assert!(!subtle_eq(base, &padded), "a 256-byte length gap wrapped");
+        assert!(!subtle_eq(&padded, base), "the wrap is symmetric");
+        assert!(subtle_eq(base, base));
+        assert!(subtle_eq("", ""));
+        assert!(!subtle_eq("", &padded));
+
+        let server =
+            std::fs::read_to_string(crate::config::get_repo_root().join("src/web/server.rs"))
+                .expect("server.rs");
+        // Build the needles from pieces so this test's own source (which is
+        // in server.rs) cannot satisfy the search by quoting them.
+        let needle = |parts: &[&str]| parts.concat();
+        assert!(
+            server.contains(&needle(&["Sha256", "::digest"])),
+            "subtle_eq must compare fixed-size digests"
+        );
+        assert!(
+            server.contains(&needle(&[
+                "let user_ok = subtle_eq(body.user.trim(), ",
+                "eu.trim());"
+            ])) && server.contains(&needle(&["let pass_ok = subtle_eq(&body.pass, ", "&ep);"]))
+                && server.contains(&needle(&["let ok = user_ok ", "& pass_ok;"])),
+            "login must run both compares (bitwise &, not &&)"
+        );
+    }
+
+    /// R116 U2: a plain-HTTP LAN login gets a cookie without `Secure`; an
+    /// HTTPS one (Origin or trusted X-Forwarded-Proto) gets it. A spoofed
+    /// X-Forwarded-Host is ignored unless the proxy is trusted.
+    #[tokio::test]
+    async fn r116_u2_cookie_and_forwarded_host() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("SDB_UI_TRUSTED_PROXY").ok();
+        std::env::remove_var("SDB_UI_TRUSTED_PROXY");
+
+        // Plain HTTP on a LAN address: the cookie must stay usable.
+        let plain = session_cookie_value("r116-tok", 2592000, &HeaderMap::new());
+        assert!(plain.starts_with("sdb_session=r116-tok"), "{plain}");
+        assert!(
+            !plain.contains("Secure"),
+            "a plain-HTTP LAN cookie was Secure-only: {plain}"
+        );
+
+        // An https Origin is TLS even without the proxy flag.
+        let mut tls_origin = HeaderMap::new();
+        tls_origin.insert(header::ORIGIN, "https://bench.example.com".parse().unwrap());
+        let cookie = session_cookie_value("r116-tok", 2592000, &tls_origin);
+        assert!(
+            cookie.contains("Secure"),
+            "an HTTPS cookie lacked Secure: {cookie}"
+        );
+
+        // X-Forwarded-Proto only counts from a trusted proxy.
+        let mut xfp = HeaderMap::new();
+        xfp.insert("x-forwarded-proto", "https".parse().unwrap());
+        let cookie = session_cookie_value("r116-tok", 2592000, &xfp);
+        assert!(
+            !cookie.contains("Secure"),
+            "an untrusted X-Forwarded-Proto was believed: {cookie}"
+        );
+        std::env::set_var("SDB_UI_TRUSTED_PROXY", "1");
+        let cookie = session_cookie_value("r116-tok", 2592000, &xfp);
+        assert!(
+            cookie.contains("Secure"),
+            "a trusted X-Forwarded-Proto was ignored: {cookie}"
+        );
+
+        // The login handler must build its cookie through that helper (so
+        // the request headers decide, not a hardcoded Secure).
+        let server =
+            std::fs::read_to_string(crate::config::get_repo_root().join("src/web/server.rs"))
+                .expect("server.rs");
+        let needle = |parts: &[&str]| parts.concat();
+        assert!(
+            server.contains(&needle(&[
+                "session_cookie_value(&tok, ",
+                "2592000, &headers)"
+            ])),
+            "login does not use the TLS-aware cookie helper"
+        );
+
+        // A matching X-Forwarded-Host is only proxy metadata when trusted.
+        let mut spoof = HeaderMap::new();
+        spoof.insert(header::ORIGIN, "http://bench.example.com".parse().unwrap());
+        spoof.insert(header::HOST, "127.0.0.1:3000".parse().unwrap());
+        spoof.insert("x-forwarded-host", "bench.example.com".parse().unwrap());
+        std::env::remove_var("SDB_UI_TRUSTED_PROXY");
+        assert!(
+            !csrf_origin_allowed(&spoof),
+            "an untrusted X-Forwarded-Host was trusted"
+        );
+        std::env::set_var("SDB_UI_TRUSTED_PROXY", "1");
+        assert!(
+            csrf_origin_allowed(&spoof),
+            "a trusted X-Forwarded-Host was ignored"
+        );
+
+        match prev {
+            Some(v) => std::env::set_var("SDB_UI_TRUSTED_PROXY", v),
+            None => std::env::remove_var("SDB_UI_TRUSTED_PROXY"),
+        }
+    }
+
+    /// R116 U3: stopping one of two runs marks only that run's flag (and
+    /// its trial ids), never `run_10` via a prefix; a per-run stop writes
+    /// Cancelled to bench.db, so a restart does not replay the cell.
+    #[tokio::test]
+    async fn r116_u3_cancel_is_per_run() {
+        use crate::report::store::Store;
+        use crate::web::queue::{replay_queue, test_queue_item, QueueStatus};
+
+        // Boundary matching: run_1 and its multi-trial ids are one run;
+        // run_10 is another despite the shared prefix.
+        let one = Arc::new(AtomicBool::new(false));
+        let trial = Arc::new(AtomicBool::new(false));
+        let ten = Arc::new(AtomicBool::new(false));
+        let mut map = std::collections::HashMap::new();
+        map.insert("run_1".to_string(), one.clone());
+        map.insert("run_1_trial2".to_string(), trial.clone());
+        map.insert("run_10".to_string(), ten.clone());
+        mark_matching_cancel_flags(&std::sync::Mutex::new(map), &["run_1".to_string()]);
+        assert!(one.load(Ordering::SeqCst), "the stopped run's flag");
+        assert!(
+            trial.load(Ordering::SeqCst),
+            "the stopped run's multi-trial flag"
+        );
+        assert!(!ten.load(Ordering::SeqCst), "run_1 stopped run_10");
+
+        // A stop aimed at a live trial id reaches its parent flag.
+        let parent = Arc::new(AtomicBool::new(false));
+        let mut map = std::collections::HashMap::new();
+        map.insert("run_1".to_string(), parent.clone());
+        mark_matching_cancel_flags(&std::sync::Mutex::new(map), &["run_1_trial3".to_string()]);
+        assert!(
+            parent.load(Ordering::SeqCst),
+            "a trial stop missed its parent"
+        );
+
+        // Production code must not reset or hand the global flag to a
+        // worker; all three extension batches take the run's own flag.
+        let queue =
+            std::fs::read_to_string(crate::config::get_repo_root().join("src/web/queue.rs"))
+                .expect("queue.rs");
+        let production = queue
+            .split("#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("queue.rs production half");
+        assert!(
+            !production.contains("state.cancel_requested.store"),
+            "a worker resets the stop-all signal"
+        );
+        assert!(
+            !production.contains("&state.cancel_requested"),
+            "an extension batch still watches the global flag"
+        );
+        assert_eq!(
+            production.matches("&run_cancel,").count(),
+            3,
+            "every extension batch must take the run's own flag"
+        );
+
+        // Per-run stop: memory and bench.db both go Cancelled; reopening
+        // the DB (a restart) does not replay the cell.
+        let dir = std::env::temp_dir().join(format!("r116-u3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("bench.db");
+        let mut state = create_test_state();
+        state.store = Arc::new(Store::open(&db).expect("temp queue db"));
+        state.is_running.store(true, Ordering::SeqCst);
+        let ten = Arc::new(AtomicBool::new(false));
+        state
+            .cancel_flags
+            .lock()
+            .unwrap()
+            .insert("run_10".to_string(), ten.clone());
+        let mut row = test_queue_item("sdb_run_1");
+        row.status = QueueStatus::Running;
+        state.store.enqueue_run(&row).unwrap();
+        state.queue.lock().unwrap().push_back(row);
+
+        let resp = stop_run(
+            State(state.clone()),
+            Query(StopQuery {
+                run: "sdb_run_1".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            state.queue.lock().unwrap()[0].status,
+            QueueStatus::Cancelled
+        );
+        assert!(!ten.load(Ordering::SeqCst), "run_1 stopped run_10");
+        drop(state);
+
+        let reopened = Store::open(&db).expect("reopen queue db");
+        let stored = reopened.load_queue(true);
+        let row = stored
+            .iter()
+            .find(|i| i.id == "sdb_run_1")
+            .expect("the stored row");
+        assert_eq!(
+            row.status,
+            QueueStatus::Cancelled,
+            "the per-run stop was not persisted"
+        );
+        let replayed = replay_queue(&reopened);
+        assert!(
+            !replayed.iter().any(|i| i.id.starts_with("sdb_run_1")),
+            "a cancelled run was replayed after a restart"
+        );
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R116 U4: the management key is masked like the account key, a 50 MiB
+    /// log's first poll reads only the capped tail, the models/stream
+    /// handlers share the state's client, and the startup sweep precedes
+    /// the replay pump.
+    #[test]
+    fn r116_u4_logs_and_clients() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("OPENROUTER_MGMT_KEY").ok();
+        let mgmt = "r116-mgmt-key-0123456789abcdef";
+        std::env::set_var("OPENROUTER_MGMT_KEY", mgmt);
+        let scrubbed = scrub_log_text(&format!("before {mgmt} after\n"));
+        match prev {
+            Some(v) => std::env::set_var("OPENROUTER_MGMT_KEY", v),
+            None => std::env::remove_var("OPENROUTER_MGMT_KEY"),
+        }
+        assert!(
+            !scrubbed.contains(mgmt),
+            "the management key survived the scrub: {scrubbed}"
+        );
+
+        // A first poll has no cursor: return the capped tail, not 50 MiB.
+        let dir = std::env::temp_dir().join(format!("r116-u4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("live.log");
+        let len = 50u64 * 1024 * 1024;
+        {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut f = std::fs::File::create(&path).unwrap();
+            f.set_len(len).unwrap();
+            f.seek(SeekFrom::End(-10)).unwrap();
+            f.write_all(b"TAIL-MARK\n").unwrap();
+        }
+        let (bytes, base) = read_log_from(&path, None).unwrap();
+        assert!(
+            bytes.len() as u64 <= MAX_LOG_READ,
+            "a first poll read {} bytes (cap {MAX_LOG_READ})",
+            bytes.len()
+        );
+        assert_eq!(base as u64, len - MAX_LOG_READ);
+        assert!(
+            bytes.ends_with(b"TAIL-MARK\n"),
+            "the first poll did not return the tail"
+        );
+        // An incremental poll is capped too (the next poll resumes).
+        let (bytes, base) = read_log_from(&path, Some(0)).unwrap();
+        assert!(bytes.len() as u64 <= MAX_LOG_READ);
+        assert_eq!(base, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // One shared HTTP client; startup sweep before the replay pump.
+        let server =
+            std::fs::read_to_string(crate::config::get_repo_root().join("src/web/server.rs"))
+                .expect("server.rs");
+        let production = server
+            .split("#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("server.rs production half");
+        let needle = |parts: &[&str]| parts.concat();
+        assert_eq!(
+            production
+                .matches(&needle(&["reqwest::Client::", "builder()"]))
+                .count(),
+            1,
+            "only AppState may build a client"
+        );
+        let sweep = production
+            .find("Startup reconcile: label-filtered docker sweep")
+            .expect("startup sweep");
+        let pump = production
+            .find("while pump_queue(&kick_state)")
+            .expect("replay pump");
+        assert!(
+            sweep < pump,
+            "the replay pump starts before the startup sweep"
+        );
     }
 
     /// R109 W2: a run key, the account key and an exact sensitive value
@@ -5189,11 +5601,27 @@ global.fetch = async (url) => {
 
     /// Client that always presents the shared probe token, so mutating
     /// routes pass the guard whether or not SDB_UI_TOKEN is configured.
+    /// It also carries a session: tests that temporarily swap the token
+    /// env (the log-scrub probe) must not 401 another test's client.
     fn authed_client() -> reqwest::Client {
+        use std::sync::OnceLock;
+        static SESSION: OnceLock<String> = OnceLock::new();
+        let session = SESSION.get_or_init(|| {
+            let tok = format!("sdb-test-session-{}", std::process::id());
+            session_set()
+                .lock()
+                .unwrap()
+                .insert(tok.clone(), std::time::Instant::now() + SESSION_TTL);
+            tok
+        });
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
             reqwest::header::AUTHORIZATION,
             reqwest::header::HeaderValue::from_str(&format!("Bearer {TEST_UI_TOKEN}")).unwrap(),
+        );
+        headers.insert(
+            reqwest::header::COOKIE,
+            reqwest::header::HeaderValue::from_str(&format!("sdb_session={session}")).unwrap(),
         );
         reqwest::Client::builder()
             .default_headers(headers)
@@ -6966,7 +7394,10 @@ global.fetch = async (url) => {
         .await;
         assert_eq!(resp.status(), 200);
         assert!(!state.is_running.load(Ordering::SeqCst));
-        assert!(state.cancel_requested.load(Ordering::SeqCst));
+        assert!(
+            !state.cancel_requested.load(Ordering::SeqCst),
+            "a completed full stop must release the one-shot signal"
+        );
         assert_eq!(
             state.queue.lock().unwrap()[0].status,
             QueueStatus::Cancelled
