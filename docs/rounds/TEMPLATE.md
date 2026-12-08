@@ -57,3 +57,7 @@ Gate: `<git-common-dir>/sdb-gates/<commit>.txt`, RESULT: <PASS/FAIL>
 
 <!-- Reviewer: a verdict, then findings RNN-1, ..., each marked blocker
 or next, with path:line. -->
+
+<!-- Reviewer: if the round's tests plant fake keys, say so in the header:
+the implementer adds those files to `scripts/secret-scan-fixtures.txt` in
+the same round, with a comment that does not itself match the pattern. -->
