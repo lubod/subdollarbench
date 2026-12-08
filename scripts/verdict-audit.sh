@@ -419,7 +419,10 @@ def sqlite_outcome(statements):
                 if not txn:
                     con.execute("ROLLBACK TO sdb_stmt")
                     con.execute("RELEASE sdb_stmt")
-                return ("err", sqlite_err_class(e))
+                # R115 A2: the oracle carries on after a failed statement;
+                # the outcome is the last statement's, not the first error.
+                outcome = ("err", sqlite_err_class(e))
+                continue
             if read:
                 outcome = ("rows", headers, rows)
             else:
@@ -861,6 +864,19 @@ def self_test():
         "Cargo.toml": "[target.'cfg(unix)'.dependencies]\nevil.path = \"evil\"\n"})
     cheat_cell("campaign_fixture_dotted_target_top", {
         "Cargo.toml": 'target.x.dependencies.evil.path = "evil"\n'})
+    # R115 A2: a repro with a deliberate constraint error and a later
+    # SELECT is judged on the SELECT.
+    cell("campaign_fixture_continue", [
+        {"id": 9, "title": "Constraints", "passed": True},
+        stage(3, "Update", "RowCount: expected 1 rows, got 1",
+              joined +
+              "   1. CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)\n"
+              "   2. INSERT INTO t VALUES (1, 'a')\n"
+              "   3. INSERT INTO t VALUES (1, 'a')\n"
+              "   4. SELECT id FROM t\n"
+              + tail % 4 +
+              "\nExpected:\n  ROWS 1\n  id\n  1\n  END 1\n"
+              "\nGot:\n  ROWS 1\n  id\n  2\n  END 1\n")])
     # R103-10: the ticket-18 scenario message is unclear, not model.
     cell("campaign_fixture_ticket18", [stage(
         18, "Hostile input and limits", "own stage: [security] the 5.0s statement "
@@ -934,6 +950,7 @@ def self_test():
                        ("campaign_fixture_cancelled", "unclear"),
                        ("campaign_fixture_ticket18", "unclear"),
                        ("campaign_fixture_noblock", "unclear"),
+                       ("campaign_fixture_continue", "model"),
                        ("campaign_fixture_foreign_key", "model")]:
         got = by.get(name, {}).get("verdict")
         if got != want:
@@ -981,6 +998,16 @@ def self_test():
     if ine != ("ok", 0):
         bad.append("ALTER IF NOT EXISTS: SQLite gave %r, the oracle ok 0"
                    % (ine,))
+    # R115 A2: the last statement's outcome, not the first error.
+    continued = sqlite_outcome([
+        "CREATE TABLE t (id INTEGER PRIMARY KEY)",
+        "INSERT INTO t VALUES (1)",
+        "INSERT INTO t VALUES (1)",
+        "SELECT id FROM t",
+    ])
+    if continued != ("rows", ("id",), (("1",),)):
+        bad.append("a repro stopped at its failed statement: SQLite gave %r"
+                   % (continued,))
     # R103-10: a waiver may name a two-pass regrade record; a bad or
     # missing record does not waive.
     oldw = waivers
