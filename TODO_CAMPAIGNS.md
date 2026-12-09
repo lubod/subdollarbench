@@ -641,3 +641,11 @@ not planned.
   `baidu/ernie-5.5-flash-preview` (`baidu`), `meta/muse-ember-1.1:free`
   (`meta`). Their model checks wait for the grid (model-check refuses beside
   a running `sdb-*` unit).
+- **2026-12-09 14:58 CET: mimo career 1 phase 1 hit the 8 h wall** at ticket 4
+  (8.0 of 10, $0.53, stop `over wall`; tickets 0-3 passed); the grid wrote
+  `runs/.grid-stop.grid-v56-l1-ledger`. The operator had asked to hold mimo
+  (13:30). Open: whether a slow-provider wall counts (DECISIONS #42 names
+  provider faults, not speed). Model checks PASS on image `ac197ae`: qwen4
+  35b-a3b, ling-3.2-flash, ernie-5.5-flash-preview. 15:06 CET: their career 1
+  on 3 lanes (`grid-v56-l2`, cap $12, hold `runs/.grid-hold-v56n`; operator
+  "yes, start 1st career of 3 models"). The GUI services run round 117.
