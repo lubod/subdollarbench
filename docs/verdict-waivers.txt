@@ -8,3 +8,16 @@
 # fault; the second canary passed (10.0, 812 turns, 0 errors). Free-provider
 # transport, not the harness (TODO_CAMPAIGNS.md, 2026-12-08).
 campaign_sdb-sql_openrouter_nvidia_nemotron-3.5-super-vl_free_20261208_023141_w7 0
+# 2026-12-09, muse .56 careers 2-3, read by hand (TODO_CAMPAIGNS.md,
+# 2026-12-08/09): all model. Career 3 phase 3: the ticket-6 persistence read
+# answered NULL where SQLite gives 18 for `(pos75 - val) * pos75` (a wrong
+# value, stage 6 passed on an earlier dataset in the same phase).
+campaign_sdb-sql_openrouter_meta_muse-ember_20261209_071839_w2 15
+# Career 2 ticket 18: the server closed a connection mid-scenario, twice
+# (full and lite); only the cap probe may close, and it accepts a clean
+# close (src/verifier/sql/security.rs:459-481). The error lacks its step
+# name (R117-1).
+campaign_sdb-sql_openrouter_meta_muse-ember_20261209_080650_w1 18
+# Career 3 ticket 16: the indexed point lookup ran at 1.0x the scan (20.4
+# ms); career 2 measured 57x on the same host at the same hour.
+campaign_sdb-sql_openrouter_meta_muse-ember_20261209_085411_w2 16
