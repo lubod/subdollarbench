@@ -633,3 +633,11 @@ not planned.
   indexed point lookup at 1.0x the scan (career 3, ticket 16; career 2 had
   57x on the same host). No cheat form; muse's `Cargo.toml` has no
   dependencies. Next: the security error should name its step (R117-1).
+- **2026-12-09, operator:** mimo career 1 "run on" (no hold) although its
+  provider runs at 60-155 s a turn today (November: 24-43 s). New registry
+  rows (operator: "add ling 3.2, qwen 4 35b-a3b, ernie-5.5, maybe a free test
+  of ember 1.1"): `qwen/qwen4-35b-a3b` (pin `alibaba`),
+  `inclusionai/ling-3.2-flash` (`deepinfra/bf16`),
+  `baidu/ernie-5.5-flash-preview` (`baidu`), `meta/muse-ember-1.1:free`
+  (`meta`). Their model checks wait for the grid (model-check refuses beside
+  a running `sdb-*` unit).
