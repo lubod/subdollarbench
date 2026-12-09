@@ -846,6 +846,7 @@ pub async fn run_extension_batch(
     _batch_log: &(dyn Fn(&str) + Sync),
     spec: ExtBatchSpec,
     worker: u8,
+    queue_id: Option<&str>,
     worker_bufs: &Arc<RwLock<std::collections::HashMap<u8, Vec<String>>>>,
     worker_runs: &Arc<RwLock<std::collections::HashMap<u8, ActiveRunInfo>>>,
 ) -> ExtBatchOut {
@@ -866,6 +867,8 @@ pub async fn run_extension_batch(
         let run_id = format!("{}_trial{}", spec.parent_run_id, trial_idx);
         *current_run.write().unwrap() = Some(ActiveRunInfo {
             run_id: run_id.clone(),
+            // R117 V1: extensions run under their own queue row too.
+            queue_id: queue_id.map(str::to_string),
             model: spec.model.clone(),
             task: spec.task.to_string(),
             effort: spec.effort.clone(),
@@ -1236,6 +1239,7 @@ pub async fn execute_extend_body(
         },
         spec,
         worker,
+        Some(&queue_id),
         &state.worker_buffers,
         &state.worker_runs,
     )
@@ -1444,6 +1448,9 @@ pub async fn execute_run_body(
 
         let live_info = ActiveRunInfo {
             run_id: run_id.clone(),
+            // R117 V1: the queue row this cell is executing, so a stop by
+            // run id can cancel the row itself.
+            queue_id: queue_id.clone(),
             model: req.model.clone(),
             task: req.task.clone(),
             effort: effort_setting.clone(),
@@ -1705,6 +1712,7 @@ pub async fn execute_run_body(
                                 feedback_rounds: req.feedback_rounds.unwrap_or(0),
                             },
                             worker,
+                            queue_id.as_deref(),
                             &state.worker_buffers,
                             &state.worker_runs,
                         )
@@ -1915,6 +1923,7 @@ pub async fn execute_run_body(
                     feedback_rounds: req.feedback_rounds.unwrap_or(0),
                 },
                 worker,
+                queue_id.as_deref(),
                 &state.worker_buffers,
                 &state.worker_runs,
             )
@@ -2412,6 +2421,7 @@ mod tests {
     fn active_info(run_id: &str) -> ActiveRunInfo {
         ActiveRunInfo {
             run_id: run_id.to_string(),
+            queue_id: None,
             model: "m".to_string(),
             task: "redis".to_string(),
             effort: "high".to_string(),
@@ -2998,6 +3008,7 @@ mod tests {
             &noop,
             spec,
             0,
+            None,
             &state.worker_buffers,
             &state.worker_runs,
         )
@@ -3041,6 +3052,7 @@ mod tests {
             &noop,
             spec0,
             0,
+            None,
             &state.worker_buffers,
             &state.worker_runs,
         )
