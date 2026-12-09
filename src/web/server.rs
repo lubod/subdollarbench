@@ -2666,11 +2666,13 @@ pub(crate) async fn get_campaign_log(
     let (start, end) = if q.after.is_some() {
         // Incremental: the bytes were read from the offset already; keep
         // whole lines only (a half-written line is re-read next poll).
-        let end = bytes
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .map(|i| i + 1)
-            .unwrap_or(0);
+        // R117 V4: a full capped chunk with no newline is one line longer
+        // than the cap; return it whole or the cursor never moves.
+        let end = match bytes.iter().rposition(|b| *b == b'\n') {
+            Some(i) => i + 1,
+            None if bytes.len() as u64 == MAX_LOG_READ => bytes.len(),
+            None => 0,
+        };
         (0, end)
     } else {
         // Backward-compatible tail: the last `tail` whole lines.
@@ -6067,6 +6069,66 @@ global.fetch = async (url) => {
             }
             None => eprintln!("no live.log on disk; skipping the real-log kind check"),
         }
+    }
+
+    /// R117 V4: a line longer than the read cap must not freeze the
+    /// incremental cursor; repeated `after=` polls reach the short lines
+    /// past it.
+    #[tokio::test]
+    async fn r117_v4_cursor_passes_long_line() {
+        isolate_test_runs_dir();
+        let runs = crate::report::archive::RunArchiver::resolve_runs_dir();
+        let cell = runs.join(format!("r117-v4-long-line-{}", std::process::id()));
+        std::fs::create_dir_all(&cell).unwrap();
+        let mut log = vec![b'x'; MAX_LOG_READ as usize * 2];
+        log.push(b'\n');
+        log.extend_from_slice(b"short-one\nshort-two\n");
+        std::fs::write(cell.join("live.log"), &log).unwrap();
+        let id = cell.file_name().unwrap().to_string_lossy().to_string();
+
+        let mut after = Some(0u64);
+        let mut last: Vec<String> = Vec::new();
+        for _ in 0..8 {
+            let resp = get_campaign_log(
+                axum::extract::Path(id.clone()),
+                Query(CampaignLogQuery {
+                    tail: None,
+                    after,
+                    kinds: None,
+                }),
+            )
+            .await;
+            assert_eq!(resp.status(), 200);
+            let bytes = axum::body::to_bytes(resp.into_body(), 8 * 1024 * 1024)
+                .await
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let off = v["offset"].as_u64().unwrap();
+            assert!(
+                off > after.unwrap(),
+                "the cursor did not move past the long line (offset {off})"
+            );
+            last = v["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["text"].as_str().unwrap_or("").to_string())
+                .collect();
+            after = Some(off);
+            if off as usize >= log.len() {
+                break;
+            }
+        }
+        assert_eq!(
+            after.unwrap() as usize,
+            log.len(),
+            "the log was not read to the end"
+        );
+        assert!(
+            last.iter().any(|l| l == "short-two"),
+            "the line past the long one was not returned: {last:?}"
+        );
+        let _ = std::fs::remove_dir_all(&cell);
     }
 
     /// R67 F3 (R66-4): a career's low-scoring phase is never cut by the
