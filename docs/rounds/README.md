@@ -115,4 +115,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [114](114.md) | Split the large modules | draft |
 | [115](115.md) | The audit tools, third pass | merged |
 | [116](116.md) | The web UI, second pass | merged |
-| [117](117.md) | The web UI and audit tools, third pass | open |
+| [117](117.md) | The web UI and audit tools, third pass | merged |
