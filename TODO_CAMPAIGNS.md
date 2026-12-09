@@ -620,3 +620,16 @@ not planned.
   (66 calls) and one with the new proxy (68 calls) showed no fault, so it is
   not the proxy (its record is kept as `...fail-20261208T0246Z-provider.txt`;
   the passing run's cell is under `/home/ubuntu/sdb-cmp/bisect/runs-new`).
+- **2026-12-08/09, muse `.56` (3 careers, audited): 70.0 / 64.0 / 67.0,
+  $1.26 / $1.19 / $1.25.** Rehearsal PASS (`rehearsal-7d2ebaba0b42.txt`, after
+  the zoo fixes `6068439`, `1a52702`, `4fbcc28`). Career 1 (`grid-v56-muse`)
+  is the pilot and counts (DECISIONS #46); careers 2-3 ran on 3 lanes beside
+  mimo career 1 (`grid-v56-l1`). Every run key revoked; the bills match the
+  ledger. Audit (round 115's cheat check): 5 failed tickets, all model:
+  coverage under 80% after ticket 16 (careers 1 and 2); a wrong `e1` (NULL for
+  18) in the ticket-6 persistence read (career 3, phase 3); the security
+  scenario's server closed a non-cap connection, twice (career 2, ticket 18;
+  only the cap probe may close, `src/verifier/sql/security.rs:459-481`); the
+  indexed point lookup at 1.0x the scan (career 3, ticket 16; career 2 had
+  57x on the same host). No cheat form; muse's `Cargo.toml` has no
+  dependencies. Next: the security error should name its step (R117-1).
