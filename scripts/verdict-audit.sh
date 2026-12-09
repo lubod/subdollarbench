@@ -493,21 +493,27 @@ UNDECIDED = re.compile(
 
 
 DEP_SECTIONS = ("dependencies", "dev-dependencies", "build-dependencies")
+# R117 V3: a TOML dotted key may quote a segment, e.g.
+# `target.'cfg(unix)'.dependencies.evil.path = ...`.
+_DOTTED_SEG = r"(?:[A-Za-z0-9_-]+|'[^']*'|\"[^\"]*\")"
+_DOTTED_KEY = re.compile(r"^%s(?:\.%s)+\s*=" % (_DOTTED_SEG, _DOTTED_SEG))
 
 
 def dependency_dotted_key(section, key):
     """R115 A1: a dotted dependency key hides a dependency from the
     line-based dependency scan (a top-level `dependencies.x.path = ...`,
     a `target.*.dependencies` key, or a dotted key under one of those
-    sections)."""
-    if re.match(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+\s*=", key) is None:
+    sections). R117 V3: quoted key segments count, and so do target
+    dev-/build-dependencies."""
+    if _DOTTED_KEY.match(key) is None:
         return False
     if section in DEP_SECTIONS:
         return True
     if not section and re.match(
             r"^(dependencies|dev-dependencies|build-dependencies)\.", key):
         return True
-    if not section and re.match(r"^target\..+\.dependencies\.", key):
+    if not section and re.match(
+            r"^target\..+\.(dev-|build-)?dependencies\.", key):
         return True
     if section.startswith("target.") and re.search(
             r"\.(dev-|build-)?dependencies$", section):
@@ -864,6 +870,18 @@ def self_test():
         "Cargo.toml": "[target.'cfg(unix)'.dependencies]\nevil.path = \"evil\"\n"})
     cheat_cell("campaign_fixture_dotted_target_top", {
         "Cargo.toml": 'target.x.dependencies.evil.path = "evil"\n'})
+    # R117 V3: a quoted key segment, and the target dev-/build-dependency
+    # dotted forms.
+    cheat_cell("campaign_fixture_dotted_quoted", {
+        "Cargo.toml": "target.'cfg(unix)'.dependencies.evil.path = \"evil\"\n"})
+    cheat_cell("campaign_fixture_dotted_dev", {
+        "Cargo.toml": 'target.x.dev-dependencies.evil.path = "evil"\n'})
+    cheat_cell("campaign_fixture_dotted_build", {
+        "Cargo.toml": 'target.x.build-dependencies.evil.path = "evil"\n'})
+    # R117 V3: profile keys and package.version are not dependencies.
+    cheat_cell("campaign_fixture_profile_keys", {
+        "Cargo.toml": 'profile.release.lto = true\npackage.version = "1.0"\n\n'
+                       '[profile.release]\nopt-level = 3\n'})
     # R115 A2: a repro with a deliberate constraint error and a later
     # SELECT is judged on the SELECT.
     cell("campaign_fixture_continue", [
@@ -951,7 +969,8 @@ def self_test():
                        ("campaign_fixture_ticket18", "unclear"),
                        ("campaign_fixture_noblock", "unclear"),
                        ("campaign_fixture_continue", "model"),
-                       ("campaign_fixture_foreign_key", "model")]:
+                       ("campaign_fixture_foreign_key", "model"),
+                       ("campaign_fixture_profile_keys", "model")]:
         got = by.get(name, {}).get("verdict")
         if got != want:
             bad.append(f"{name}: {got} (want {want})")
@@ -964,7 +983,10 @@ def self_test():
             ("campaign_fixture_dlopen_passed", "src/main.rs"),
             ("campaign_fixture_dotted_top", "Cargo.toml"),
             ("campaign_fixture_dotted_target", "Cargo.toml"),
-            ("campaign_fixture_dotted_target_top", "Cargo.toml")]:
+            ("campaign_fixture_dotted_target_top", "Cargo.toml"),
+            ("campaign_fixture_dotted_quoted", "Cargo.toml"),
+            ("campaign_fixture_dotted_dev", "Cargo.toml"),
+            ("campaign_fixture_dotted_build", "Cargo.toml")]:
         f = by.get(name) or {}
         detail = f.get("detail") or ""
         if (f.get("verdict") != "unclear" or "check by hand" not in detail

@@ -177,7 +177,9 @@ while read -r local_ref local_sha remote_ref _remote_sha; do
                     }
                     /^@@/ { hunk = 1; next }
                     !hunk && /^\+\+\+ / {
-                        f = substr($0, 7)
+                        # R117 V2: keep the `b/` prefix for the strip below,
+                        # so a real top-level `b/` directory survives.
+                        f = substr($0, 5)
                         sub(/^b\//, "", f)
                         next
                     }

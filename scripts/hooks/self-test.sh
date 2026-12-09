@@ -388,4 +388,40 @@ out="$(push_allow "$allow_commit" 2>&1)" || rc=$?
 }
 echo '[self-test] committed allowlist accepted'
 
+# R117 V2: a real top-level b/ directory survives the +++ header strip, so
+# the hit names b/leak.txt (not leak.txt); the allowlisted b/x passes.
+b_base="$(git -C "$hooksrepo" rev-parse HEAD)"
+mkdir -p "$hooksrepo/b"
+printf 'sk-or-v1-B-DIR-FIXTURE\n' >"$hooksrepo/b/leak.txt"
+git -C "$hooksrepo" add b/leak.txt
+git -C "$hooksrepo" commit -qm b-dir-leak
+b_leak="$(git -C "$hooksrepo" rev-parse HEAD)"
+rc=0
+out="$(push_hooks "$b_leak" "$b_base" 2>&1)" || rc=$?
+[[ "$rc" -eq 1 ]] || {
+    echo "[self-test] a b/ path secret was accepted (rc=$rc)" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+}
+grep -q 'b/leak.txt' <<<"$out" || {
+    echo '[self-test] the b/ path hit did not name b/leak.txt' >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+}
+echo '[self-test] a b/ path secret is reported as b/leak.txt'
+
+printf 'sk-or-v1-B-ALLOWLISTED-FIXTURE\n' >"$hooksrepo/b/x"
+echo 'b/x' >>"$hooksrepo/scripts/secret-scan-fixtures.txt"
+git -C "$hooksrepo" add b/x scripts/secret-scan-fixtures.txt
+git -C "$hooksrepo" commit -qm b-allow
+b_allow="$(git -C "$hooksrepo" rev-parse HEAD)"
+rc=0
+out="$(push_hooks "$b_allow" "$b_leak" 2>&1)" || rc=$?
+[[ "$rc" -eq 0 ]] || {
+    echo "[self-test] an allowlisted b/x path was refused (rc=$rc)" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+}
+echo '[self-test] an allowlisted b/x path stays allowed'
+
 echo 'RESULT: PASS (hooks self-test)'

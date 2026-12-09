@@ -52,6 +52,10 @@ pub use super::queue::{
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ActiveRunInfo {
     pub run_id: String,
+    /// R117 V1: the queue row this worker is running (`q<N>`), so a stop by
+    /// run id can cancel the row it belongs to. Older status docs lack it.
+    #[serde(default)]
+    pub queue_id: Option<String>,
     pub model: String,
     pub task: String,
     pub effort: String,
@@ -2662,11 +2666,13 @@ pub(crate) async fn get_campaign_log(
     let (start, end) = if q.after.is_some() {
         // Incremental: the bytes were read from the offset already; keep
         // whole lines only (a half-written line is re-read next poll).
-        let end = bytes
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .map(|i| i + 1)
-            .unwrap_or(0);
+        // R117 V4: a full capped chunk with no newline is one line longer
+        // than the cap; return it whole or the cursor never moves.
+        let end = match bytes.iter().rposition(|b| *b == b'\n') {
+            Some(i) => i + 1,
+            None if bytes.len() as u64 == MAX_LOG_READ => bytes.len(),
+            None => 0,
+        };
         (0, end)
     } else {
         // Backward-compatible tail: the last `tail` whole lines.
@@ -2850,20 +2856,24 @@ pub(crate) async fn stop_run(
                 .into_response();
         }
         let matches = |id: &str| id == needle || id.starts_with(&needle) || id.ends_with(&needle);
-        let hits: Vec<(u8, String)> = state
+        // R117 V1: the worker carries the queue row it runs (`q<N>`), so a
+        // stop by run id also finds and cancels that row.
+        let hits: Vec<(u8, String, Option<String>)> = state
             .worker_runs
             .read()
             .unwrap()
             .iter()
             .filter(|(_, info)| matches(&info.run_id))
-            .map(|(w, info)| (*w, info.run_id.clone()))
+            .map(|(w, info)| (*w, info.run_id.clone(), info.queue_id.clone()))
             .collect();
+        let owned = |id: &str| hits.iter().any(|(_, _, q)| q.as_deref() == Some(id));
         let qhits: Vec<String> = state
             .queue
             .lock()
             .unwrap()
             .iter()
-            .filter(|i| i.status == QueueStatus::Running && matches(&i.id))
+            .filter(|i| i.status == QueueStatus::Running)
+            .filter(|i| matches(&i.id) || owned(&i.id))
             .map(|i| i.id.clone())
             .collect();
         if hits.is_empty() && qhits.is_empty() {
@@ -2873,28 +2883,30 @@ pub(crate) async fn stop_run(
             )
                 .into_response();
         }
-        if hits.len() + qhits.len() > 1 {
+        // R117 V1: a worker and its own queue row are one cell, not two.
+        let cells = hits.len() + qhits.iter().filter(|id| !owned(id)).count();
+        if cells > 1 {
             let mut candidates: Vec<&str> = hits
                 .iter()
-                .map(|(_, id)| id.as_str())
+                .map(|(_, id, _)| id.as_str())
                 .chain(qhits.iter().map(|s| s.as_str()))
                 .collect();
             candidates.sort_unstable();
+            candidates.dedup();
             return (
                 axum::http::StatusCode::CONFLICT,
                 format!(
                     "'{needle}' matches {} running cells; pass a longer fragment: {:?}",
-                    candidates.len(),
-                    candidates
+                    cells, candidates
                 ),
             )
                 .into_response();
         }
         // R109 W4: mark this run's own flag (a trial id starts with its
         // parent key) before the abort, so the pipeline sees a cancel.
-        let hit_ids: Vec<String> = hits.iter().map(|(_, r)| r.clone()).collect();
+        let hit_ids: Vec<String> = hits.iter().map(|(_, r, _)| r.clone()).collect();
         mark_matching_cancel_flags(&state.cancel_flags, &hit_ids);
-        for (w, run_id) in &hits {
+        for (w, run_id, _) in &hits {
             if let Some(h) = state.worker_handles.lock().unwrap().remove(w) {
                 h.abort();
             }
@@ -2907,18 +2919,20 @@ pub(crate) async fn stop_run(
             .cancel_flags
             .lock()
             .unwrap()
-            .retain(|k, _| !hits.iter().any(|(_, r)| same_run_key(k, r)));
+            .retain(|k, _| !hits.iter().any(|(_, r, _)| same_run_key(k, r)));
         // R116 U3: persist the Cancelled status, not just the memory row.
         // A restart replays whatever bench.db says, so a per-run stop that
         // skipped the mirror came back Pending and ran again.
+        // R117 V1: match the worker's own queue row too, since its `q<N>`
+        // id never equals the run id (or a trial id).
         let cancelled: Vec<String> = {
             let mut ql = state.queue.lock().unwrap();
             let mut cancelled = Vec::new();
             for item in ql.iter_mut().filter(|i| i.status == QueueStatus::Running) {
-                if item.id == needle
-                    || item.id.starts_with(&needle)
-                    || item.id.ends_with(&needle)
-                    || hits.iter().any(|(_, r)| item.id == *r)
+                if matches(&item.id)
+                    || hits
+                        .iter()
+                        .any(|(_, r, q)| item.id == *r || q.as_deref() == Some(item.id.as_str()))
                 {
                     item.status = QueueStatus::Cancelled;
                     cancelled.push(item.id.clone());
@@ -4388,6 +4402,87 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// R117 V1: a stop by the live run id cancels the queue row it runs
+    /// (`q<N>`), in memory and in bench.db, so a restart does not replay
+    /// it. The worker and its own row are one cell, never a 409.
+    #[tokio::test]
+    async fn r117_v1_stop_cancels_queue_row() {
+        use crate::report::store::Store;
+        use crate::web::queue::{replay_queue, test_queue_item, QueueStatus};
+
+        let dir = std::env::temp_dir().join(format!("r117-v1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("bench.db");
+        let mut state = create_test_state();
+        state.store = Arc::new(Store::open(&db).expect("temp queue db"));
+        state.is_running.store(true, Ordering::SeqCst);
+
+        // A real queue id (`q<N>`, never the same as the run id) whose row
+        // is Running.
+        let mut row = test_queue_item("q71");
+        row.status = QueueStatus::Running;
+        state.store.enqueue_run(&row).unwrap();
+        state.queue.lock().unwrap().push_back(row);
+
+        let run_id = "sdb_ut_cell_20260102_abcdef";
+        let mut info = active_run_info(run_id);
+        info.queue_id = Some("q71".to_string());
+        state.worker_runs.write().unwrap().insert(2, info);
+        state.running_slots.lock().unwrap().insert(2);
+        let cancel = Arc::new(AtomicBool::new(false));
+        state
+            .cancel_flags
+            .lock()
+            .unwrap()
+            .insert(run_id.to_string(), cancel.clone());
+
+        let resp = stop_run(
+            State(state.clone()),
+            Query(StopQuery {
+                run: run_id.to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(
+            resp.status(),
+            200,
+            "one worker and its own queue row must not be a 409"
+        );
+        assert!(cancel.load(Ordering::SeqCst), "the run's own flag");
+        assert!(state.worker_runs.read().unwrap().is_empty());
+        assert!(!state.running_slots.lock().unwrap().contains(&2));
+        let row = state
+            .queue
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|i| i.id == "q71")
+            .cloned()
+            .expect("the queue row");
+        assert_eq!(row.status, QueueStatus::Cancelled);
+        drop(state);
+
+        // A restart reads bench.db: the row is Cancelled, not replayed.
+        let reopened = Store::open(&db).expect("reopen queue db");
+        let stored = reopened.load_queue(true);
+        let row = stored
+            .iter()
+            .find(|i| i.id == "q71")
+            .expect("the stored row");
+        assert_eq!(
+            row.status,
+            QueueStatus::Cancelled,
+            "the per-run stop was not persisted"
+        );
+        assert!(
+            !replay_queue(&reopened).iter().any(|i| i.id == "q71"),
+            "a cancelled row was replayed after a restart"
+        );
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// R116 U4: the management key is masked like the account key, a 50 MiB
     /// log's first poll reads only the capped tail, the models/stream
     /// handlers share the state's client, and the startup sweep precedes
@@ -5658,6 +5753,7 @@ global.fetch = async (url) => {
             extend_if_unstable: false,
             max_trials: 9,
             review_model: None,
+            queue_id: None,
         }
     }
 
@@ -5973,6 +6069,66 @@ global.fetch = async (url) => {
             }
             None => eprintln!("no live.log on disk; skipping the real-log kind check"),
         }
+    }
+
+    /// R117 V4: a line longer than the read cap must not freeze the
+    /// incremental cursor; repeated `after=` polls reach the short lines
+    /// past it.
+    #[tokio::test]
+    async fn r117_v4_cursor_passes_long_line() {
+        isolate_test_runs_dir();
+        let runs = crate::report::archive::RunArchiver::resolve_runs_dir();
+        let cell = runs.join(format!("r117-v4-long-line-{}", std::process::id()));
+        std::fs::create_dir_all(&cell).unwrap();
+        let mut log = vec![b'x'; MAX_LOG_READ as usize * 2];
+        log.push(b'\n');
+        log.extend_from_slice(b"short-one\nshort-two\n");
+        std::fs::write(cell.join("live.log"), &log).unwrap();
+        let id = cell.file_name().unwrap().to_string_lossy().to_string();
+
+        let mut after = Some(0u64);
+        let mut last: Vec<String> = Vec::new();
+        for _ in 0..8 {
+            let resp = get_campaign_log(
+                axum::extract::Path(id.clone()),
+                Query(CampaignLogQuery {
+                    tail: None,
+                    after,
+                    kinds: None,
+                }),
+            )
+            .await;
+            assert_eq!(resp.status(), 200);
+            let bytes = axum::body::to_bytes(resp.into_body(), 8 * 1024 * 1024)
+                .await
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let off = v["offset"].as_u64().unwrap();
+            assert!(
+                off > after.unwrap(),
+                "the cursor did not move past the long line (offset {off})"
+            );
+            last = v["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["text"].as_str().unwrap_or("").to_string())
+                .collect();
+            after = Some(off);
+            if off as usize >= log.len() {
+                break;
+            }
+        }
+        assert_eq!(
+            after.unwrap() as usize,
+            log.len(),
+            "the log was not read to the end"
+        );
+        assert!(
+            last.iter().any(|l| l == "short-two"),
+            "the line past the long one was not returned: {last:?}"
+        );
+        let _ = std::fs::remove_dir_all(&cell);
     }
 
     /// R67 F3 (R66-4): a career's low-scoring phase is never cut by the
