@@ -355,6 +355,15 @@ else
 fi
 CELL_PORT=$((5480 + WORKER * 100))
 
+# R119 E2: an effort the model does not offer is refused before any key,
+# build or spend (scripts/effort-check.sh). A rehearsal calls no model; a
+# smoke cell only warns when OpenRouter's list cannot be read.
+if [[ "$REHEARSAL" != "1" ]]; then
+    EFFORT_SOFT=()
+    [[ "$SMOKE" == "1" ]] && EFFORT_SOFT=(--soft)
+    "$ROOT/scripts/effort-check.sh" "$MODEL" "$EFFORT" "${EFFORT_SOFT[@]}" || exit 1
+fi
+
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 BIN="$TARGET_DIR/release/subdollarbench"
 
