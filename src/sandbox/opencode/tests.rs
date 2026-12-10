@@ -403,12 +403,14 @@ fn test_resolve_effort_effective_labels_what_ran() {
 
 #[test]
 fn test_variant_for_effort_maps_wave_vocabulary() {
-    // Only low/high/max (+ the high aliases) get machine variants;
-    // anything else stays prose-only rather than risking unknown-variant
-    // failures on untested levels.
+    // low/high/max (+ the high aliases) and, since R119 E1, medium and
+    // xhigh get machine variants; anything else stays prose-only rather
+    // than risking unknown-variant failures on untested levels.
     for (eff, want) in [
         ("low", Some("low")),
+        ("medium", Some("medium")),
         ("high", Some("high")),
+        ("xhigh", Some("xhigh")),
         ("max", Some("max")),
         ("HIGH", Some("high")),
         ("  max  ", Some("max")),
@@ -422,7 +424,7 @@ fn test_variant_for_effort_maps_wave_vocabulary() {
             "effort {eff:?}"
         );
     }
-    for eff in ["minimal", "medium", "xhigh", "off", "ultra"] {
+    for eff in ["minimal", "off", "ultra"] {
         assert_eq!(
             OpenCodeRunner::variant_for_effort(eff),
             None,
@@ -440,15 +442,48 @@ fn test_variant_config_defines_machine_effort() {
     // Slashes in model ids defeat naive JSON pointers; index directly.
     let arr = cfg["providers"]["openrouter"]["models"]["inclusionai/ling-3.1-flash"]["variants"]
         .as_array()
-        .expect("three effort variants");
-    assert_eq!(arr.len(), 3);
-    for (id, effort) in [("low", "low"), ("high", "high"), ("max", "max")] {
+        .expect("five effort variants");
+    assert_eq!(arr.len(), 5);
+    for (id, effort) in [
+        ("low", "low"),
+        ("medium", "medium"),
+        ("high", "high"),
+        ("xhigh", "xhigh"),
+        ("max", "max"),
+    ] {
         let v = arr.iter().find(|v| v["id"] == id).expect("variant {id}");
         assert_eq!(
             v["settings"]["reasoning"]["effort"], effort,
             "variant {id} must set native reasoning effort"
         );
     }
+}
+
+/// R119 E1: medium and xhigh are variants; the three older variants keep
+/// their place (first three) and their settings byte for byte, so a
+/// low/high/max cell sends what it sent before.
+#[test]
+fn r119_e1_medium_xhigh_variants() {
+    let cfg: serde_json::Value =
+        serde_json::from_str(&OpenCodeRunner::variant_config_json("qwen/qwen4-35b-a3b")).unwrap();
+    let arr = cfg["providers"]["openrouter"]["models"]["qwen/qwen4-35b-a3b"]["variants"]
+        .as_array()
+        .expect("variants");
+    let ids: Vec<&str> = arr.iter().map(|v| v["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["low", "high", "max", "medium", "xhigh"]);
+    for (i, id) in ["low", "high", "max"].iter().enumerate() {
+        assert_eq!(
+            arr[i].to_string(),
+            format!(r#"{{"id":"{id}","settings":{{"reasoning":{{"effort":"{id}"}}}}}}"#),
+            "variant {id} changed"
+        );
+    }
+    for id in ["medium", "xhigh"] {
+        assert_eq!(OpenCodeRunner::variant_for_effort(id).as_deref(), Some(id));
+        let v = arr.iter().find(|v| v["id"] == id).unwrap();
+        assert_eq!(v["settings"]["reasoning"]["effort"], id);
+    }
+    assert_eq!(OpenCodeRunner::variant_for_effort("minimal"), None);
 }
 
 #[test]
