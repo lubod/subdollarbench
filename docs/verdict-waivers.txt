@@ -36,3 +36,8 @@ campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261209_171219_w3 20
 # sc4153c7c2d158c21_pos38`); the shrinker dropped the CREATE. Ernie answered
 # an empty line, not OK/ROWS/ERR, in both forms (R118-3).
 campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_081132_w3 0
+# 2026-12-10, qwen4-35b-a3b .56 career 1 phase 4, ticket 18: model. The
+# security scenario failed twice in different ways (no answer to AUTH within
+# 30 s, then a connection closed mid-scenario; live.log:1491, :1705); only
+# the cap probe may close (src/verifier/sql/security.rs:459-481).
+campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261210_093115_w1 18

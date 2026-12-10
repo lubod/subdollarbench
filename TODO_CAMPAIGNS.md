@@ -678,3 +678,7 @@ not planned.
   days and block the gap). The gap (no grid, no pilot) after ernie's careers:
   the `--ready` gate, the merge, `target/release`, the $0 rehearsal, then the
   effort runs on the operator's word.
+- **2026-12-10 13:57 CET: qwen4-35b-a3b `.56` career 1: 64.0** (10, 12, 22, 20;
+  $2.66 ranked, plus $0.14 in the hidden provider-fault phase). Audited: 2
+  failed tickets, both model (ticket 16 a compile error; ticket 18 the
+  security scenario, twice; waived with reasons). Every run key revoked.
