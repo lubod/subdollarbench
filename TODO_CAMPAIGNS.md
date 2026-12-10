@@ -665,3 +665,8 @@ not planned.
   worker 1 seeded from muse-ember career 1 (70.0). Smoke cells, never ranked,
   the free quota kept; `--effort low` (hardcoded, `scripts/free-pilot.sh:150`)
   where the muse careers ran `high`.
+- **2026-12-10 09:30 CET:** ernie career 3 phase 1 scored 0 (ticket 0: an
+  empty line instead of `ERR no_table`, also after its repair). Operator
+  "confirm" (DECISIONS #42): the row marked `ok`, the phase unhidden, the
+  hold released (backups in `.git/sdb-gates/holds/`). Career 3 resumes at
+  phase 2 when career 2 ends (same ledger, the grid restarted).

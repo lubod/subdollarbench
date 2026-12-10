@@ -30,3 +30,9 @@ campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261209_161136_w3 15
 # broke its locking.
 campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261209_171219_w3 19
 campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261209_171219_w3 20
+# 2026-12-10, ernie .56 career 3 phase 1 (operator confirmed the 0): model.
+# The audit's "harness" (table used but not created) is the shrunk repro: the
+# original stream created the table (the cell's sql-data/sdb.log:38, `C
+# sc4153c7c2d158c21_pos38`); the shrinker dropped the CREATE. Ernie answered
+# an empty line, not OK/ROWS/ERR, in both forms (R118-3).
+campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_081132_w3 0
