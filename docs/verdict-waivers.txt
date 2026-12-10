@@ -49,3 +49,10 @@ campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261210_093115_w1 18
 campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_080156_w2 5
 campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_094228_w2 15
 campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_105821_w2 18
+# 2026-12-10, ernie .56 career 3 phases 2-4: model (a consequence of the
+# confirmed phase-1 0). Ticket 0 never passed, so each catch-up restored the
+# empty pre-ticket-0 workspace (`./start.sh is missing`) on a $0.07/$0.03
+# catch-up budget (docs/rounds/111.md, the 2026-12-10 note).
+campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_125839_w3 0
+campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_130115_w3 0
+campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_130336_w3 0
