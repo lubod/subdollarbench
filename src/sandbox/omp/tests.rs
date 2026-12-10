@@ -1789,6 +1789,26 @@ case "$1" in
     ;;
   run)
     : > "$started"
+    # R118 T1: write the session where the runner mounted ~/.omp, as a real
+    # container does, not where the test guessed it: the `-v <host>:/home/
+    # ubuntu/.omp` source plus the `--session-dir` suffix. A difference from
+    # SDB_COVTEST_SESSIONDIR is recorded for the 0-step diagnostic.
+    shift
+    mount_src=""; sess_in=""; prev=""
+    for a in "$@"; do
+      case "$prev" in
+        -v) case "$a" in *:/home/ubuntu/.omp) mount_src="${a%:/home/ubuntu/.omp}";; esac ;;
+      esac
+      case "$a" in --session-dir=*) sess_in="${a#--session-dir=}";; esac
+      prev="$a"
+    done
+    if [ -n "$mount_src" ] && [ -n "$sess_in" ]; then
+      runner_sessions="${mount_src}${sess_in#/home/ubuntu/.omp}"
+      if [ -n "$state" ]; then
+        printf 'mount=%s session-dir=%s runner=%s test=%s\n' "$mount_src" "$sess_in" "$runner_sessions" "$sessions" > "${state}.paths"
+      fi
+      sessions="$runner_sessions"
+    fi
     case "$scenario" in
       late_session)
         # The file appears empty first; the writer lands the assistant line
@@ -1941,6 +1961,40 @@ fn run_omp_scenario_opts(
     (res, logs, workdir, session_dir)
 }
 
+/// R118 T1: the paths the fake `docker` wrote to (its `.paths` record),
+/// the runner's own omp dir now, what each session dir holds, and the
+/// runner's log lines.
+fn session_diagnostic(root: &Path, name: &str, test_dir: &Path, logs: &[String]) -> String {
+    let list = |d: &Path| -> String {
+        match std::fs::read_dir(d) {
+            Ok(rd) => rd
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            Err(e) => format!("<{e}>"),
+        }
+    };
+    let paths = std::fs::read_to_string(root.join(format!("state-{name}.paths")))
+        .unwrap_or_else(|e| format!("<no .paths: {e}>"));
+    let runner = paths
+        .split_whitespace()
+        .find_map(|kv| kv.strip_prefix("runner="))
+        .map(PathBuf::from);
+    format!(
+        "fake docker: {}\nget_host_omp_dir now: {}\ntest session dir {}: [{}]\nrunner session dir: {}\nrunner log:\n{}",
+        paths.trim(),
+        OmpRunner::get_host_omp_dir().display(),
+        test_dir.display(),
+        list(test_dir),
+        runner
+            .as_deref()
+            .map(|d| format!("{}: [{}]", d.display(), list(d)))
+            .unwrap_or_else(|| "<unknown>".to_string()),
+        logs.join("\n")
+    )
+}
+
 // Everything below relies on the fake `docker` being first on PATH.
 fn omp_driver() {
     let bin = std::env::var(BIN_ENV).expect("SDB_COVTEST_OMP_BIN");
@@ -1960,11 +2014,18 @@ fn omp_driver() {
     // 1. Clean exit 0 with a session file: stats come from the session,
     //    and the fenced code block is fallback-extracted.
     {
-        let (res, _logs, workdir, session_dir) =
+        let (res, logs, workdir, session_dir) =
             run_omp_scenario("success", &root, covtest_limits(10, 1.0, 10), None);
         let st = res.expect("clean exit 0 must be Ok");
         assert_eq!(st.stop_reason.as_deref(), Some("ready"));
-        assert_eq!(st.steps_taken, 1, "assistant session line counts as a step");
+        // R118 T1: a 0 here was CI-only (R104-5); say where each side
+        // looked, so the next failure names its cause.
+        assert_eq!(
+            st.steps_taken,
+            1,
+            "assistant session line counts as a step\n{}",
+            session_diagnostic(&root, "success", &session_dir, &logs)
+        );
         assert_eq!(st.prompt_tokens, 11);
         assert_eq!(st.completion_tokens, 3);
         assert_eq!(st.cached_tokens, 2);
