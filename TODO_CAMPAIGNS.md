@@ -682,3 +682,13 @@ not planned.
   $2.66 ranked, plus $0.14 in the hidden provider-fault phase). Audited: 2
   failed tickets, both model (ticket 16 a compile error; ticket 18 the
   security scenario, twice; waived with reasons). Every run key revoked.
+- **2026-12-10 14:06 CET: ernie `.56` careers:** 33.8 / 42.8 / 0.0 (career 2
+  audited: 7 failed tickets, model; career 3: after the confirmed phase-1 0,
+  phases 2-4 scored 0 at $0.07/$0.04/$0.03). The phase-2-4 zeros follow from
+  the design: ticket 0 never passed, so each catch-up restored the empty
+  pre-ticket-0 workspace (`./start.sh is missing`) with a catch-up budget of
+  $0.07, then $0.03, below what one rebuild costs; a ticket-0 failure is
+  unrecoverable. For `.57` (round 111): a catch-up of ticket 0 from an empty
+  workspace needs a budget that can rebuild, or the operator should know a
+  confirmed ticket-0 zero ends the career. The gap starts: round 119's
+  `--ready` gate (`sdb-gate119`).
