@@ -438,6 +438,8 @@ def sqlite_outcome(statements):
 
 
 UNSAFE = re.compile(r"^\s*(attach|detach|pragma|vacuum|load_extension)\b", re.I)
+# R118 A1: the generator's unknown-column probe, bare or qualified.
+PROBE_COLUMN = re.compile(r"\b(?:[A-Za-z_][A-Za-z0-9_]*\.)?zz_nocol\b", re.I)
 
 
 def contract(statements, passed):
@@ -601,6 +603,20 @@ def verdict_for(name, st, passed):
             return "unclear", f"candidate and SQLite/Expected agree ({exp})", text
         return "unclear", f"Expected {exp}; the candidate did not answer", text
     violations = contract(statements, passed | {st.get("id")})
+    # R118 A1: the generator's deliberate unknown-column probe
+    # (src/verifier/sql/generator.rs, the fixed name `zz_nocol`) is not a
+    # harness bug when the expected answer is ERR no_column and SQLite
+    # agrees. With the probe replaced by a literal the statements must pass
+    # the contract, so any other unknown name keeps the harness verdict.
+    if (violations and exp == ("err", "no_column") and got_sqlite == exp
+            and any(PROBE_COLUMN.search(s) for s in statements)
+            and not contract([PROBE_COLUMN.sub("1", s) for s in statements],
+                             passed | {st.get("id")})):
+        if cand is not None and cand != exp:
+            return "model", f"the no_column probe: SQLite/Expected {exp}; candidate {cand}", text
+        if cand is not None:
+            return "unclear", f"candidate and SQLite/Expected agree ({exp})", text
+        return "unclear", f"Expected {exp}; the candidate did not answer", text
     if violations:
         v = violations[0]
         return "harness", f"contract: {v.get('rule')}: {v.get('detail')}", text
@@ -814,6 +830,39 @@ def self_test():
         "   1. INSERT INTO s1c0bcc97cb1c6714_name VALUES (1,;\n"
         + tail % 1 +
         "\nExpected:\n  ERR syntax\n\nGot:\n  ERR internal statement failed\n")])
+    # R118 A1: the generator's unknown-column probe (ernie .56): Expected
+    # and SQLite say no_column, the candidate answered rows -> model.
+    nocol_got = "\nExpected:\n  ERR no_column\n\nGot:\n  ROWS 2\n  zz\tyy\n  END 0\n"
+    cell("campaign_fixture_nocol_where", [stage(
+        5, "Crash safety", "own stage: Kind: expected ERR no_column, got ROWS (0 rows)",
+        joined +
+        "  1. CREATE TABLE sb41f79c8b0a70e88_idx41 (zz INTEGER, yy INTEGER)\n"
+        "  2. SELECT * FROM sb41f79c8b0a70e88_idx41 WHERE zz_nocol = 1;\n"
+        + tail % 2 + nocol_got)])
+    cell("campaign_fixture_nocol_join", [
+        *({"id": i, "title": "t%d" % i, "passed": True} for i in range(11)),
+        stage(
+        11, "Indexes", "own stage: Kind: expected ERR no_column, got ROWS (0 rows)",
+        joined +
+        "  1. CREATE TABLE t (zz INTEGER, yy INTEGER)\n"
+        "  2. SELECT * FROM t a INNER join t b ON a.zz_nocol = b.yy\n"
+        + tail % 2 + nocol_got)])
+    # Any other unknown name keeps the contract's harness verdict, also
+    # beside the probe (an undeclared alias `c`).
+    cell("campaign_fixture_nocol_other", [stage(
+        5, "Crash safety", "own stage: Kind: expected ERR no_column, got ROWS (0 rows)",
+        joined +
+        "  1. CREATE TABLE t (zz INTEGER, yy INTEGER)\n"
+        "  2. SELECT * FROM t WHERE zz_missing = 1\n"
+        + tail % 2 + nocol_got)])
+    cell("campaign_fixture_nocol_alias", [
+        *({"id": i, "title": "t%d" % i, "passed": True} for i in range(11)),
+        stage(
+        11, "Indexes", "own stage: Kind: expected ERR no_column, got ROWS (0 rows)",
+        joined +
+        "  1. CREATE TABLE t (zz INTEGER, yy INTEGER)\n"
+        "  2. SELECT * FROM t a INNER join t b ON a.zz_nocol = c.yy\n"
+        + tail % 2 + nocol_got)])
     # R107 T2: a foreign_keys repro is graded as the oracle did: SQLite
     # with foreign_keys=ON says constraint, Expected says constraint, and
     # the candidate's answer differs. Without the pragma SQLite says OK 0
@@ -970,7 +1019,11 @@ def self_test():
                        ("campaign_fixture_noblock", "unclear"),
                        ("campaign_fixture_continue", "model"),
                        ("campaign_fixture_foreign_key", "model"),
-                       ("campaign_fixture_profile_keys", "model")]:
+                       ("campaign_fixture_profile_keys", "model"),
+                       ("campaign_fixture_nocol_where", "model"),
+                       ("campaign_fixture_nocol_join", "model"),
+                       ("campaign_fixture_nocol_other", "harness"),
+                       ("campaign_fixture_nocol_alias", "harness")]:
         got = by.get(name, {}).get("verdict")
         if got != want:
             bad.append(f"{name}: {got} (want {want})")

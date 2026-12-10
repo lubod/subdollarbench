@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # R48 F4: the grid driver, in-repo.
 #
-# `--lanes N` runs N careers at once, lane i on worker i+1. A lane runs
+# `--lanes N` runs N careers at once, lane i on worker i+1 (R118 G1:
+# `--worker-base B` starts at worker B instead, so a second grid can run
+# beside a first; workers stay below 8, the tests' range). A lane runs
 # each of its careers' phases 1-4 in order (phases chain). All lanes share
 # one ledger and one spend cap; a STOP on any lane stops new phases on
 # every lane and lets the running phases finish. The hold file pauses
@@ -79,7 +81,7 @@ audit_marker_path() { printf '%s/.grid-audit-marker.%s' "$RUNS" "$(ledger_slug)"
 
 usage() {
     cat >&2 <<'EOF'
-usage: grid.sh --careers <file> --lanes <n> [--harness omp|opencode]
+usage: grid.sh --careers <file> --lanes <n> [--worker-base <n>] [--harness omp|opencode]
                [--cap <usd>] [--budget <usd>] [--wall <min>]
                [--ledger <file>] [--hold <file>] [--stop <file>]
                [--cell <path>] [--dry-run] [--max-phase <n>]
@@ -94,6 +96,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --careers) CAREERS_FILE="$2"; shift 2 ;;
         --lanes) LANES="$2"; shift 2 ;;
+        --worker-base) WORKER_BASE="$2"; shift 2 ;;
         --cap) CAP="$2"; CAP_SET=1; shift 2 ;;
         --budget) PHASE_BUDGET="$2"; BUDGET_SET=1; shift 2 ;;
         --wall) PHASE_WALL="$2"; shift 2 ;;
@@ -120,6 +123,13 @@ case "$HARNESS" in
     *) log "--harness must be omp or opencode (got '$HARNESS')"; exit 2 ;;
 esac
 [[ "$LANES" =~ ^[1-9][0-9]*$ ]] || { log "--lanes must be a positive integer"; exit 2; }
+# R118 G1: lanes use workers WORKER_BASE..WORKER_BASE+LANES-1; 0-7 are the
+# live cells' slots and the tests use 8 and above (r37_f1).
+[[ "$WORKER_BASE" =~ ^[1-9][0-9]*$ ]] || { log "--worker-base must be a positive integer"; exit 2; }
+if (( WORKER_BASE + LANES - 1 > 7 )); then
+    log "--worker-base $WORKER_BASE with $LANES lanes reaches worker $((WORKER_BASE + LANES - 1)); workers must stay below 8"
+    exit 2
+fi
 [[ "$CAP" =~ ^[0-9]+([.][0-9]+)?$ ]] || { log "--cap must be a non-negative number"; exit 2; }
 [[ "$MAX_PHASE" =~ ^[1-4]$ ]] || { log "--max-phase must be 1-4"; exit 2; }
 if [[ "$REAL" == "1" && "$SELF_TEST" != "1" ]]; then
@@ -1908,6 +1918,40 @@ r93_g0_peak_matches_grid_model_names() {
     r90_case_done r93_g0_peak_matches_grid_model_names
 }
 
+# R118 G1: a grid on --worker-base 3 with 2 lanes uses workers 3 and 4, its
+# canary is lane 0 on worker 3, and a base that reaches worker 8 or a base
+# below 1 is refused before any phase.
+r118_g1_worker_base() {
+    r90_case_setup r118_g1_worker_base
+    printf 'c1\nc2\n' > "$CAREERS_FILE"
+    export SDB_GRID_CANARY=1
+    LANES=2
+    WORKER_BASE=3
+    CAP=0
+    MAX_PHASE=1
+    load_careers "$CAREERS_FILE"
+    rc=0
+    ( run_grid >"$R90_DIR/out" 2>&1 ) || rc=$?
+    [[ "$rc" -eq 0 ]] || { echo "worker base: the grid failed (rc=$rc)"; cat "$R90_DIR/out"; return 1; }
+    workers="$(awk -F'\t' 'NR > 1 { print $4 }' "$LEDGER" | paste -sd, -)"
+    [[ "$workers" == "3,4" ]] || {
+        echo "worker base: rows on workers '$workers', want 3,4 (canary on 3 first)"; return 1; }
+    for base in 7 0 x; do
+        out="$(bash "$ROOT/scripts/grid.sh" --careers "$CAREERS_FILE" --lanes 2 \
+            --worker-base "$base" --dry-run 2>&1)" && {
+            echo "worker base: --worker-base $base with 2 lanes was accepted"; return 1; }
+        grep -qE -- '--worker-base (must be|[0-9]+ with [0-9]+ lanes reaches)' <<<"$out" || {
+            echo "worker base: --worker-base $base refused without naming it: $out"; return 1; }
+    done
+    out="$(bash "$ROOT/scripts/grid.sh" --careers "$CAREERS_FILE" --lanes 2 \
+        --worker-base 2 --dry-run --ledger "$R90_DIR/dry.tsv" --hold "$R90_DIR/dry-hold" 2>&1)" || {
+        echo "worker base: the dry run failed: $out"; return 1; }
+    grep -q '^lane 0 worker 2:' <<<"$out" && grep -q '^lane 1 worker 3:' <<<"$out" || {
+        echo "worker base: the dry run did not print workers 2 and 3: $out"; return 1; }
+    unset SDB_GRID_CANARY
+    r90_case_done r118_g1_worker_base
+}
+
 # R90 M3: a canary phase that faults on its first attempt is held and
 # rerun; the clean rerun reopens the lanes the stopped canary closed.
 r90_m3_recovered_canary_opens_lanes() {
@@ -3299,7 +3343,7 @@ EOF
     export SDB_GRID_BALANCE_CMD
     if [[ -n "${SELF_TEST_CASE:-}" ]]; then
         case "$SELF_TEST_CASE" in
-            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*|r103_*) "$SELF_TEST_CASE" ;;
+            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*|r103_*|r118_*) "$SELF_TEST_CASE" ;;
             *) echo "unknown self-test case: $SELF_TEST_CASE" >&2; return 2 ;;
         esac
         return 0

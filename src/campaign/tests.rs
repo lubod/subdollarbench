@@ -5393,6 +5393,13 @@ fn r90_grid_case(name: &str) {
     assert!(status.success(), "grid case {name} failed:\n{out}\n{err}");
 }
 
+/// R118 G1: `grid.sh --worker-base` moves every lane, the canary and the
+/// dry run, and refuses a base that leaves workers 1-7.
+#[test]
+fn r118_g1_worker_base() {
+    r90_grid_case("r118_g1_worker_base");
+}
+
 #[test]
 fn r90_m1_killed_phase_spend_counts() {
     r90_grid_case("r90_m1_killed_phase_spend_counts");
