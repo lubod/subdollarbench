@@ -692,3 +692,8 @@ not planned.
   workspace needs a budget that can rebuild, or the operator should know a
   confirmed ticket-0 zero ends the career. The gap starts: round 119's
   `--ready` gate (`sdb-gate119`).
+- **2026-12-10 18:23 CET:** round 119 merged (`3c88c69`, master `d447b4b`);
+  `target/release` rebuilt; the $0 rehearsal PASS on the new full key
+  (`rehearsal-a9bb0d110624.txt`, 7 careers on 4 lanes); round 118's T1 stress
+  30/30 (R118-1 closed). Paid cells on round 119's code may run; the effort
+  runs wait for the operator's word.
