@@ -41,3 +41,11 @@ campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_081132_w3 0
 # 30 s, then a connection closed mid-scenario; live.log:1491, :1705); only
 # the cap probe may close (src/verifier/sql/security.rs:459-481).
 campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261210_093115_w1 18
+# 2026-12-10, ernie .56 career 2, read by hand: all model (data wrong after
+# a restart). Phase 1 ticket 5: after the upgrade restart a table was gone
+# (ERR no_table; expected 1 row). Phase 3 ticket 15: a row the stream did
+# not leave came back (-1, 9223372036854775807). Phase 4 ticket 18: one row's
+# value changed across the restart (18 rows, NULL/0 moved).
+campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_080156_w2 5
+campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_094228_w2 15
+campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_105821_w2 18
