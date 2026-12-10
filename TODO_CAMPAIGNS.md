@@ -670,3 +670,11 @@ not planned.
   "confirm" (DECISIONS #42): the row marked `ok`, the phase unhidden, the
   hold released (backups in `.git/sdb-gates/holds/`). Career 3 resumes at
   phase 2 when career 2 ends (same ledger, the grid restarted).
+- **2026-12-10 10:45 CET:** operator "add xhigh and also medium first":
+  round 119 (E1 variants, E2 `scripts/effort-check.sh`, E3 the pilot's
+  `--effort`) implemented on `round119` (`44b1c5f`, fast gate PASS); full key
+  `a9bb0d110624`, grader key unchanged. The ember 1.1 pilot arm
+  (`sdb-freeember`) is stopped before it started (it would run at `low` for
+  days and block the gap). The gap (no grid, no pilot) after ernie's careers:
+  the `--ready` gate, the merge, `target/release`, the $0 rehearsal, then the
+  effort runs on the operator's word.
