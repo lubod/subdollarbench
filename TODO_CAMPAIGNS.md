@@ -649,3 +649,11 @@ not planned.
   35b-a3b, ling-3.2-flash, ernie-5.5-flash-preview. 15:06 CET: their career 1
   on 3 lanes (`grid-v56-l2`, cap $12, hold `runs/.grid-hold-v56n`; operator
   "yes, start 1st career of 3 models"). The GUI services run round 117.
+- **2026-12-10, `.56` new models career 1:** ernie-5.5 33.8 ($3.95; at the
+  $0.99 cap every phase; audited, all model, `cd0d7da`). qwen4-35b-a3b 10.0 +
+  12.0, phase 3 a provider fault (Alibaba rejected OpenRouter's upstream key,
+  15 empty answers), rerun from 07:00 CET. ling-3.2-flash 0 in phase 1,
+  model-caused, parked (DECISIONS #47). Mimo's phase-1 wall stop does not
+  count; its career 1 reruns on a faster day (#47). Operator: ernie careers
+  2-3 next; they start when qwen's career ends (one grid at a time: the grid
+  numbers workers from 1, `scripts/grid.sh:55`).

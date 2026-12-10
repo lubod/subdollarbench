@@ -1093,3 +1093,18 @@ muse's exact replay); rounds 109, 112-114 wait until after the line-up;
 round 110 before publishing.
 Supersedes: DECISIONS #45's ".57 after the line-up, which then reruns", and
 #43's separate muse pilot.
+
+## 47. A slow provider's wall stop is not a score; parking slow models (2026-12-10)
+
+Operator, 2026-12-10 ("4 do not count", "2 park"):
+1. **A phase that hits the 8-hour wall because the provider is slow does not
+   count.** It is treated like a provider fault (#42, round 68 F5): hidden,
+   and the career is re-run from phase 1 on a day the provider runs at its
+   usual pace. First case: mimo `.56` career 1 phase 1, 8.0 at the wall
+   (`campaign_sdb-sql_openrouter_xiaomi_mimo-v2.6-flash_20261209_054829_w3`;
+   60-155 s a turn, November 24-43 s). The reviewer reports a model's pace in
+   its first hour, and the operator may hold it.
+2. **A model-caused 0 stands, and the model may be parked.** ling-3.2-flash
+   `.56` career 1 phase 1 scored 0 (no `Cargo.lock`; the ticket budget spent
+   in 9 turns at 95 s a turn). The operator confirmed the 0 and parked the
+   model: its careers do not continue in this line-up.
