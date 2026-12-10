@@ -657,3 +657,11 @@ not planned.
   count; its career 1 reruns on a faster day (#47). Operator: ernie careers
   2-3 next; they start when qwen's career ends (one grid at a time: the grid
   numbers workers from 1, `scripts/grid.sh:55`).
+- **2026-12-10 09:05 CET:** round 118 merged; ernie careers 2-3 run beside qwen
+  on workers 2-3 (`grid-v56-l3`, `--worker-base 2`, cap $9). Operator
+  "pilot": muse-ember-1.1:free as a free pilot (`runs/free-arm-ember11.sh`,
+  unit `sdb-freeember`): when qwen's grid ends, its model check (skipping the
+  beside-grid refusal: no bill to mix), then `scripts/free-pilot.sh` on
+  worker 1 seeded from muse-ember career 1 (70.0). Smoke cells, never ranked,
+  the free quota kept; `--effort low` (hardcoded, `scripts/free-pilot.sh:150`)
+  where the muse careers ran `high`.
