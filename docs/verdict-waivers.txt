@@ -21,3 +21,17 @@ campaign_sdb-sql_openrouter_meta_muse-ember_20261209_080650_w1 18
 # Career 3 ticket 16: the indexed point lookup ran at 1.0x the scan (20.4
 # ms); career 2 measured 57x on the same host at the same hour.
 campaign_sdb-sql_openrouter_meta_muse-ember_20261209_085411_w2 16
+# 2026-12-10, ernie-5.5-flash-preview .56 career 1, read by hand: all model.
+# Two "harness" verdicts are the audit's false positive (R117-2): `zz_nocol`
+# is the generator's deliberate unknown-column probe
+# (src/verifier/sql/generator.rs:2415, 2485); SQLite answers no_column, ernie
+# answered rows.
+campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261209_143455_w3 5
+campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261209_171219_w3 11
+# Phase 3 ticket 15: no ./test.sh at the repo root (the ticket asks for it).
+campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261209_161136_w3 15
+# Phase 4 tickets 19-20: ticket 12's concurrent increments answered busy for
+# 10 s (362-468 tries); ticket 12 passed in phase 3, ernie's later edits
+# broke its locking.
+campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261209_171219_w3 19
+campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261209_171219_w3 20
