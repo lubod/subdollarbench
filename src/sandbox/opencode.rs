@@ -564,13 +564,15 @@ impl OpenCodeRunner {
     }
 
     /// Map benchmark effort to an OpenCode model `#variant` (machine-level
-    /// reasoning control, mirroring OMP's `--thinking` flag). Only the wave
-    /// vocabulary (low/high/max, plus the empty/default/auto alias for
-    /// high) gets variants; other levels stay prose-only (today's behavior)
-    /// rather than risking unknown-variant failures on untested levels.
+    /// reasoning control, mirroring OMP's `--thinking` flag). low/high/max
+    /// (plus the empty/default/auto alias for high) and, since R119 E1,
+    /// medium and xhigh get variants; other levels stay prose-only rather
+    /// than risking unknown-variant failures on untested levels. A model
+    /// that does not offer the level is refused before the cell spends
+    /// (`scripts/sql-cell.sh`, R119 E2).
     fn variant_for_effort(effort: &str) -> Option<String> {
         match effort.trim().to_lowercase().as_str() {
-            "low" | "high" | "max" => Some(effort.trim().to_lowercase()),
+            "low" | "medium" | "high" | "xhigh" | "max" => Some(effort.trim().to_lowercase()),
             "" | "default" | "auto" => Some("high".to_string()),
             _ => None,
         }
@@ -610,7 +612,11 @@ impl OpenCodeRunner {
                             "variants": [
                                 {"id": "low", "settings": {"reasoning": {"effort": "low"}}},
                                 {"id": "high", "settings": {"reasoning": {"effort": "high"}}},
-                                {"id": "max", "settings": {"reasoning": {"effort": "max"}}}
+                                {"id": "max", "settings": {"reasoning": {"effort": "max"}}},
+                                // R119 E1: appended, so the three above keep
+                                // their place and settings.
+                                {"id": "medium", "settings": {"reasoning": {"effort": "medium"}}},
+                                {"id": "xhigh", "settings": {"reasoning": {"effort": "xhigh"}}}
                             ]
                         }
                     }

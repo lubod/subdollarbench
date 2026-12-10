@@ -3,6 +3,7 @@
 #
 # Usage: scripts/free-pilot.sh --seed-career <final phase cell> \
 #          --model <free model> [--phases 1-4] [--worker N] \
+#          [--effort low|medium|high|xhigh|max] \
 #          [--runs-dir DIR] [--dry-run] [--self-test]
 #
 # Phases 2-4 are seeded from the named finished career's previous phase
@@ -29,6 +30,8 @@ seed_career = ""
 model = ""
 phases = [1, 2, 3, 4]
 worker = 8
+# R119 E3: the cells' effort (default low, as before round 119).
+effort = "low"
 runs_dir = os.path.join(ROOT, "runs")
 dry_run = False
 do_self_test = False
@@ -44,6 +47,8 @@ while i < len(args):
         phases = list(range(int(lo), int(hi or lo) + 1)); i += 2
     elif a == "--worker":
         worker = int(args[i + 1]); i += 2
+    elif a == "--effort":
+        effort = args[i + 1]; i += 2
     elif a == "--runs-dir":
         runs_dir = args[i + 1]; i += 2
     elif a == "--dry-run":
@@ -147,7 +152,7 @@ def cell_cmd(phase, seed):
         BIN, "campaign", "run",
         "--name", "sdb-sql",
         "--model", model,
-        "--effort", "low",
+        "--effort", effort,
         "--harness", "opencode",
         "--budget-usd", "0.98",
         "--wall-min", "480",
@@ -339,12 +344,18 @@ if do_self_test:
 
 if not model:
     print("usage: free-pilot.sh --seed-career CELL --model FREE [--phases 1-4] "
-          "[--dry-run] [--self-test]", file=sys.stderr)
+          "[--worker N] [--effort LEVEL] [--dry-run] [--self-test]", file=sys.stderr)
     raise SystemExit(2)
 if not dry_run:
     ok, why = canary_ok()
     if not ok:
         log(f"refusing: {why}")
+        raise SystemExit(1)
+    # R119 E2/E3: the model must offer the effort (a soft check: the pilot
+    # is never ranked, so an unreadable list only warns).
+    if subprocess.run([os.path.join(ROOT, "scripts", "effort-check.sh"),
+                       model, effort, "--soft"]).returncode != 0:
+        log(f"refusing: {model} does not offer effort {effort}")
         raise SystemExit(1)
 seeds = seed_workspaces()
 for phase in phases:
