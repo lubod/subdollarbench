@@ -730,3 +730,13 @@ not planned.
   2/2. Record kept as `adcb8b1652de.ready.orphan-ports-fail.txt`; the chain
   restarted with a fresh gate. Rule for the reviewer: never stop a unit in a
   gate; after a stop, remove the dead test PID's containers first.
+- **2026-12-11 15:10-16:05 CET:** round 121 merged (`6cbc7aa`); rehearsal PASS;
+  the paid canary on qwen failed (its $0.04 ticket-0 budget ran out; record
+  kept), the one on muse-ember PASS (10.0, 215 turns, ~$0.20). qwen `xhigh`
+  phase 4 rerun and qwen career 2 started; the pilot waits for the quota.
+  qwen career 2 phase 1: 0 (ticket 0, its own E0308 build error with the
+  $0.09 budget spent, no repair round). Operator "confirm" (DECISIONS #42):
+  the 0 stands, phases 2-4 run (zeros expected: an empty catch-up cannot
+  rebuild). Operator "c now ab 111": the board already ranks the median
+  career (`src/report/grid.rs:1930`); A (a reserved repair share) and B (a
+  rebuild budget for an empty catch-up) are in round 111 for `.57`.
