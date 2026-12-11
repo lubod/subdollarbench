@@ -714,3 +714,10 @@ not planned.
   prompt argument; plumbing, no bump), implemented by the reviewer; the ember
   pilot pauses after its phase 2 for the gates. After round 121: qwen `xhigh`
   phase 4 rerun, qwen career 2. Points so far for qwen `xhigh`: 10, 9, 14.6.
+- **2026-12-11 09:20 CET, operator "paid canary":** round 121's canary runs on
+  qwen4-35b-a3b (a smoke phase capped at $0.50) instead of a free model: only
+  153 free requests were left, which would have held every lane until ~04:45
+  on 12-12. `runs/chain-121.sh` (unit `sdb-chain121`): the `--ready` gate once
+  the pilot pauses, the merge, the rehearsal, the paid canary, then qwen
+  `xhigh` phase 4 (worker 2), qwen career 2 (worker 1), the pilot's phases
+  3-4 (worker 3).
