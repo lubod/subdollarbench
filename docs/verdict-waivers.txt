@@ -60,3 +60,9 @@ campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_130336_w3 0
 campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261210_232713_w2 9
 campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_020133_w2 11
 campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_020133_w2 15
+# 2026-12-11: qwen xhigh career 1 phase 4 is a harness fault (ticket 18's
+# repair prompt over the one-argument limit, "Argument list too long"), not
+# a verdict: the phase is hidden and reruns after round 121, which caps the
+# prompt argument.
+campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_060005_w2 16
+campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_060005_w2 18
