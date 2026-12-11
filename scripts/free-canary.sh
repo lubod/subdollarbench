@@ -4,11 +4,46 @@
 # content key, so a code change needs a new canary.
 #
 # Usage: scripts/free-canary.sh [model]
+#        scripts/free-canary.sh --self-test
 #   SDB_CANARY_MODEL, SDB_CANARY_WORKER (default 7) and SDB_CANARY_DIR
 #   (self-tests only) override the defaults.
+#
+# R120 F2: the default is nemotron-3.5-super-vl:free (the `.56` and
+# a9bb0d110624 canaries; the old default, inkling-small:free, left
+# OpenRouter), and a model OpenRouter does not list is refused before the
+# cell, with no record written (scripts/effort-check.sh, strict).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MODEL="${1:-${SDB_CANARY_MODEL:-openrouter/thinkingmachines/inkling-small:free}}"
+DEFAULT_MODEL="openrouter/nvidia/nemotron-3.5-super-vl:free"
+
+self_test() {
+    local dir rc out
+    dir="$(mktemp -d)"
+    # shellcheck disable=SC2064
+    trap "rm -rf '$dir'" RETURN
+    [[ "$DEFAULT_MODEL" == "openrouter/nvidia/nemotron-3.5-super-vl:free" ]] || {
+        echo "[self-test] the default canary model is $DEFAULT_MODEL" >&2; return 1; }
+    echo '{"data":[{"id":"nvidia/nemotron-3.5-super-vl:free"}]}' > "$dir/models.json"
+    rc=0
+    out="$(SDB_EFFORT_MODELS_JSON="$dir/models.json" SDB_CANARY_DIR="$dir/gates" \
+        "$ROOT/scripts/free-canary.sh" openrouter/gone/model:free 2>&1)" || rc=$?
+    [[ "$rc" -eq 1 ]] || { echo "[self-test] an unlisted model was not refused (rc=$rc): $out" >&2; return 1; }
+    grep -q "not in OpenRouter's model list" <<<"$out" || {
+        echo "[self-test] the refusal did not say why: $out" >&2; return 1; }
+    if compgen -G "$dir/gates/canary-*.txt" >/dev/null; then
+        echo "[self-test] a refused canary wrote a record" >&2; return 1
+    fi
+    grep -q "free-model phase" <<<"$out" && {
+        echo "[self-test] the refused canary started a cell: $out" >&2; return 1; }
+    echo "[self-test] the default is nemotron; an unlisted model is refused before the cell, no record"
+    echo "RESULT: PASS (free-canary self-test)"
+}
+if [[ "${1:-}" == "--self-test" ]]; then
+    self_test
+    exit $?
+fi
+
+MODEL="${1:-${SDB_CANARY_MODEL:-$DEFAULT_MODEL}}"
 WORKER="${SDB_CANARY_WORKER:-7}"
 # R102 D4: the canary checks what the paid grid uses, so its default is
 # the grid's harness (opencode), not omp.
@@ -44,6 +79,12 @@ write_record() {
 
 RESULT="$(mktemp)"
 trap 'rm -f "$RESULT"' EXIT
+# R120 F2: an unlisted model is refused here, before the cell and the
+# record (the cell's own check only warns for a smoke cell).
+"$ROOT/scripts/effort-check.sh" "$MODEL" high >&2 || {
+    log "refusing: $MODEL is not a model OpenRouter lists; no canary run, no record"
+    exit 1
+}
 log "free-model phase: $MODEL on worker $WORKER (key $FULL)"
 set +e
 SDB_CELL_SMOKE=1 SDB_CELL_PHASE=1 SDB_CELL_WORKER="$WORKER" \
