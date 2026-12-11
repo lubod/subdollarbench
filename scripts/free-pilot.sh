@@ -63,6 +63,30 @@ START_MIN = int(os.environ.get("FREE_START_MIN", "900"))
 STOP_AT = int(os.environ.get("FREE_STOP_AT", "25"))
 POLL = float(os.environ.get("SDB_FREE_QUOTA_POLL", "60"))
 BIN = os.environ.get("SDB_FREE_BIN", os.path.join(ROOT, "target", "release", "subdollarbench"))
+# R120 F3: the keys come from the repo's .env, as scripts/sql-cell.sh does
+# (.env wins over the environment; values are never printed). On
+# 2026-12-10 a stale OPENROUTER_API_KEY in the service's environment got
+# 401 "User not found" in all four phases, and without the management key
+# the container would have held the account key, not a capped run key.
+ENV_FILE = os.environ.get("SDB_FREE_ENV_FILE", os.path.join(ROOT, ".env"))
+ENV_KEYS = ("OPENROUTER_API_KEY", "OPENROUTER_MGMT_KEY")
+CELL_ENV = {}
+
+
+def load_env_keys(path):
+    out = {}
+    try:
+        lines = open(path).read().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        name, sep, value = line.partition("=")
+        name = name.strip()
+        if sep and name in ENV_KEYS and name not in out:
+            value = value.strip().strip('"').strip("'")
+            if value:
+                out[name] = value
+    return out
 CELL = os.environ.get("SDB_FREE_CELL_CMD", "")
 # R103-6: every cell's runs stay on disk, under the (real-disk) runs
 # directory, so step 5 can audit them.
@@ -230,6 +254,7 @@ def run_phase(phase, seed, attempt=0):
         return True, ""
     os.makedirs(run_dir, exist_ok=True)
     env = os.environ.copy()
+    env.update(CELL_ENV)
     env["SDB_RUNS_DIR"] = run_dir
     env["SDB_CAMPAIGN_TEST_WORKER_MAX"] = "99"
     log(f"phase {phase} start (seed {seed or 'none'}, runs {run_dir})")
@@ -334,6 +359,48 @@ def self_test():
         if not os.path.isdir(p):
             print(f"[self-test] the run directory {p} was deleted", file=sys.stderr)
             return 1
+    # R120 F3: the cells get the .env keys, not the environment's; a .env
+    # without the management key is refused. The fixture values are not
+    # key-shaped, and the names are built so no line reads NAME=value.
+    env_file = os.path.join(root, "env")
+    api, mgmt = ENV_KEYS
+    open(env_file, "w").write(
+        "\n".join([api + "=" + "fixture-from-env-file",
+                   mgmt + "=" + "fixture-mgmt-from-env-file", ""]))
+    seen = os.path.join(root, "seen.txt")
+    probe = os.path.join(root, "probe.sh")
+    open(probe, "w").write(
+        "#!/bin/sh\n"
+        f"printf '%s %s\\n' \"${{{api}}}\" \"${{{mgmt}}}\" > \"{seen}\"\n"
+        "d=\"$SDB_RUNS_DIR/campaign_fake_$1\"\n"
+        "mkdir -p \"$d/workspace\"\n"
+        "printf '{\\\"smoke\\\":true,\\\"health\\\":{\\\"turns\\\":10}}' > \"$d/campaign.json\"\n"
+    )
+    os.chmod(probe, 0o755)
+    os.environ[api] = "stale-from-the-service"
+    os.environ["SDB_FREE_QUOTA_CMD"] = "echo 1000"
+    CELL = probe
+    CELL_ENV.clear()
+    CELL_ENV.update(load_env_keys(env_file))
+    ok, why = run_phase(2, None)
+    got = open(seen).read().split() if os.path.isfile(seen) else []
+    if got != ["fixture-from-env-file", "fixture-mgmt-from-env-file"]:
+        print(f"[self-test] the cell did not get the .env keys: {got}", file=sys.stderr)
+        return 1
+    open(env_file, "w").write(api + "=" + "fixture-from-env-file\n")
+    if mgmt in load_env_keys(env_file):
+        print("[self-test] a .env without the management key read one", file=sys.stderr)
+        return 1
+    rc = subprocess.run(
+        [os.path.join(ROOT, "scripts", "free-pilot.sh"), "--model", "free/test",
+         "--phases", "1", "--runs-dir", root],
+        env={**os.environ, "SDB_FREE_ENV_FILE": env_file},
+        capture_output=True, text=True)
+    if rc.returncode == 0 or "OPENROUTER_MGMT_KEY not in" not in rc.stderr + rc.stdout:
+        print(f"[self-test] a live pilot without the management key was not refused: "
+              f"rc={rc.returncode} {rc.stderr[-300:]}", file=sys.stderr)
+        return 1
+    print("[self-test] the cells get the .env keys; no management key refuses a live pilot")
     shutil.rmtree(root, ignore_errors=True)
     print("[self-test] the quota waits below 900, stops at 25 and resumes from the killed cell")
     return 0
@@ -347,6 +414,12 @@ if not model:
           "[--worker N] [--effort LEVEL] [--dry-run] [--self-test]", file=sys.stderr)
     raise SystemExit(2)
 if not dry_run:
+    CELL_ENV.update(load_env_keys(ENV_FILE))
+    missing = [k for k in ENV_KEYS if k not in CELL_ENV]
+    if missing:
+        log(f"refusing: {', '.join(missing)} not in {ENV_FILE} (DECISIONS #44: "
+            "every ticket gets a capped run key)")
+        raise SystemExit(1)
     ok, why = canary_ok()
     if not ok:
         log(f"refusing: {why}")
