@@ -721,3 +721,12 @@ not planned.
   the pilot pauses, the merge, the rehearsal, the paid canary, then qwen
   `xhigh` phase 4 (worker 2), qwen career 2 (worker 1), the pilot's phases
   3-4 (worker 3).
+- **2026-12-11 10:47 CET:** round 121's `--ready` gate failed one test
+  (`test_pipeline_eval_only_sql_stages_0_3_live`, "infra_error", 3/3 alone).
+  Cause: the reviewer stopped `sdb-gate121r` and twice `sdb-chain121` while a
+  gate ran; the killed test processes (PIDs 3576944, 3824164) left their
+  containers up, one holding the test's fixed port 16680. Their 11 containers
+  and 5 networks removed (no other project's touched); the test then passed
+  2/2. Record kept as `adcb8b1652de.ready.orphan-ports-fail.txt`; the chain
+  restarted with a fresh gate. Rule for the reviewer: never stop a unit in a
+  gate; after a stop, remove the dead test PID's containers first.
