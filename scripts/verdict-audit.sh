@@ -438,6 +438,9 @@ def sqlite_outcome(statements):
 
 
 UNSAFE = re.compile(r"^\s*(attach|detach|pragma|vacuum|load_extension)\b", re.I)
+# R120 F4: the contract's "table ... is used but not created", which a
+# shrunk repro produces when the shrinker drops the CREATE.
+TABLE_NOT_CREATED = re.compile(r"table '[^']+' is used but not created")
 # R118 A1: the generator's unknown-column probe, bare or qualified.
 PROBE_COLUMN = re.compile(r"\b(?:[A-Za-z_][A-Za-z0-9_]*\.)?zz_nocol\b", re.I)
 
@@ -617,6 +620,14 @@ def verdict_for(name, st, passed):
         if cand is not None:
             return "unclear", f"candidate and SQLite/Expected agree ({exp})", text
         return "unclear", f"Expected {exp}; the candidate did not answer", text
+    # R120 F4: the shrinker may drop a CREATE, so the shrunk repro uses a
+    # table it never creates. When the candidate gave no usable answer (not
+    # OK, ROWS or ERR) that is a protocol failure, its own whatever the
+    # statement; the verdict is the model's.
+    if (violations and "no usable response" in detail
+            and all(TABLE_NOT_CREATED.search(v.get("detail") or "") for v in violations)):
+        return "model", ("no usable response (a protocol failure) on a shrunk repro "
+                         "whose CREATE was dropped"), text
     if violations:
         v = violations[0]
         return "harness", f"contract: {v.get('rule')}: {v.get('detail')}", text
@@ -863,6 +874,22 @@ def self_test():
         "  1. CREATE TABLE t (zz INTEGER, yy INTEGER)\n"
         "  2. SELECT * FROM t a INNER join t b ON a.zz_nocol = c.yy\n"
         + tail % 2 + nocol_got)])
+    # R120 F4: the ernie case: the shrunk repro selects from a table it
+    # never creates (the shrinker dropped the CREATE) and the candidate gave
+    # no usable answer -> model. The same repro with a parseable Got stays
+    # harness (the contract still guards the harness's own statements).
+    shrunk = (joined +
+        "  1. CREATE TABLE s_num (s_amt INTEGER, s_num69 INTEGER)\n"
+        "  2. SELECT * FROM s_num\n"
+        "  3. SELECT s_pos From s_pos38\n"
+        + tail % 3)
+    cell("campaign_fixture_shrunk_unusable", [stage(
+        0, "Genesis", "own stage: Protocol: unrecognized response line \"\" (expected OK, ROWS or ERR)",
+        "Protocol: unrecognized response line \"\" (expected OK, ROWS or ERR)\n" + shrunk +
+        "\nExpected:\n  ERR no_table\n\nGot:\n  (no usable response: unrecognized response line \"\" (expected OK, ROWS or ERR))\n")])
+    cell("campaign_fixture_shrunk_parsed", [stage(
+        0, "Genesis", "own stage: Kind: expected ERR no_table, got ROWS (0 rows)",
+        shrunk + "\nExpected:\n  ERR no_table\n\nGot:\n  ROWS 1\n  s_pos\n  END 0\n")])
     # R107 T2: a foreign_keys repro is graded as the oracle did: SQLite
     # with foreign_keys=ON says constraint, Expected says constraint, and
     # the candidate's answer differs. Without the pragma SQLite says OK 0
@@ -1023,7 +1050,9 @@ def self_test():
                        ("campaign_fixture_nocol_where", "model"),
                        ("campaign_fixture_nocol_join", "model"),
                        ("campaign_fixture_nocol_other", "harness"),
-                       ("campaign_fixture_nocol_alias", "harness")]:
+                       ("campaign_fixture_nocol_alias", "harness"),
+                       ("campaign_fixture_shrunk_unusable", "model"),
+                       ("campaign_fixture_shrunk_parsed", "harness")]:
         got = by.get(name, {}).get("verdict")
         if got != want:
             bad.append(f"{name}: {got} (want {want})")
