@@ -745,3 +745,6 @@ not planned.
   rerun ran a repair round without the spawn failure (round 121 live). Against
   qwen `high` career 1: 64.0 for $2.66. Audited: 4 failed tickets, model
   (waivers). The finished cell cleared the running-cell false alarm (R121-2).
+- **2026-12-11 19:45 CET: qwen `high` career 2: 0.0** ($0.23): the confirmed
+  ticket-0 failure, then three empty catch-ups (waived). qwen `high`: 64.0 /
+  0.0 so far; a career 3 decides its median.

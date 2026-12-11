@@ -76,3 +76,10 @@ campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_125927_w7 0
 # gives 6 rows (`(-52965) * num80 / num80`), the same bug as its phase-3
 # ticket 11.
 campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_141114_w2 19
+# 2026-12-11, qwen .56 career 2 phases 2-4: model (the consequence of the
+# confirmed phase-1 0). Each catch-up of ticket 0 restarted from the empty
+# pre-ticket-0 workspace (no Cargo.toml) on $0.06/$0.05/$0.03; the last left
+# an unparseable Cargo.toml (R121-1). Round 111 B addresses the design.
+campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_175909_w1 0
+campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_181851_w1 0
+campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_183349_w1 0
