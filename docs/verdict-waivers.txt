@@ -66,3 +66,8 @@ campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_020133_w2 15
 # prompt argument.
 campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_060005_w2 16
 campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_060005_w2 18
+# 2026-12-11: the paid qwen canary on 0aef29cf2a5d (a smoke cell, record kept
+# as canary-0aef29cf2a5d.fail-20261211T1320Z-qwen-budget.txt): model. Its own
+# Cargo.toml did not parse ("failed to parse manifest") when its $0.04 ticket
+# budget ran out; the audit's compile pattern misses a manifest error.
+campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_125927_w7 0
