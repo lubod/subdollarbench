@@ -118,3 +118,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [117](117.md) | The web UI and audit tools, third pass | merged |
 | [118](118.md) | The audit and grid tools; the omp CI flake | merged |
 | [119](119.md) | Medium and xhigh efforts | merged |
+| [120](120.md) | The free tools and the audit's shrunk repros | open |
