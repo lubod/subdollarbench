@@ -119,4 +119,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [118](118.md) | The audit and grid tools; the omp CI flake | merged |
 | [119](119.md) | Medium and xhigh efforts | merged |
 | [120](120.md) | The free tools and the audit's shrunk repros | merged |
-| [121](121.md) | A prompt longer than a command line | open |
+| [121](121.md) | A prompt longer than a command line | merged |
