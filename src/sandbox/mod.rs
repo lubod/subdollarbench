@@ -4,9 +4,36 @@
 /// was read as an unknown flag, so the agent never ran a turn and the
 /// verifier graded the previous ticket's code. Every builder ends its argv
 /// with `--` and then the prompt.
+///
+/// R121 P1: Linux caps one argument at 128 KiB (`MAX_ARG_STRLEN`); a repair
+/// prompt carrying a candidate's huge log lines failed to spawn ("Argument
+/// list too long"), twice, so the round was a harness fault. A prompt over
+/// `PROMPT_ARG_MAX` bytes is cut at a UTF-8 boundary and ends with a note;
+/// a shorter one passes byte for byte.
 pub(crate) fn push_prompt_args(args: &mut Vec<String>, prompt: &str) {
     args.push("--".to_string());
-    args.push(prompt.to_string());
+    args.push(fit_prompt_arg(prompt));
+}
+
+/// R121 P1: the largest prompt argument passed as is (bytes), under the
+/// kernel's 131,072-byte limit for one argument.
+pub(crate) const PROMPT_ARG_MAX: usize = 120_000;
+
+/// R121 P1: the note that ends a cut prompt.
+pub(crate) const PROMPT_CUT_NOTE: &str = "\n\n[The rest of this message was cut: it is longer than a command line can carry. In a repair round the full report is in /workspace/FEEDBACK_REPORT.md.]\n";
+
+pub(crate) fn fit_prompt_arg(prompt: &str) -> String {
+    if prompt.len() <= PROMPT_ARG_MAX {
+        return prompt.to_string();
+    }
+    let mut end = PROMPT_ARG_MAX - PROMPT_CUT_NOTE.len();
+    while !prompt.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + PROMPT_CUT_NOTE.len());
+    out.push_str(&prompt[..end]);
+    out.push_str(PROMPT_CUT_NOTE);
+    out
 }
 
 pub mod docker;

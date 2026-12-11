@@ -42,3 +42,53 @@ fn test_harness_builders_route_the_prompt_through_the_separator() {
         );
     }
 }
+
+/// R121 P1: a prompt over the cap is cut at a UTF-8 boundary with a note
+/// and fits one argument (a real spawn succeeds where the uncapped prompt
+/// fails with E2BIG); a prompt under the cap passes byte for byte.
+#[test]
+fn r121_p1_prompt_fits_one_argument() {
+    let under = "a".repeat(PROMPT_ARG_MAX - 1);
+    let mut args = Vec::new();
+    push_prompt_args(&mut args, &under);
+    assert_eq!(args.len(), 2);
+    assert_eq!(args[0], "--");
+    assert_eq!(
+        args[1], under,
+        "a prompt under the cap is passed byte for byte"
+    );
+
+    // 16 MiB with a two-byte character straddling the cut.
+    let cut_at = PROMPT_ARG_MAX - PROMPT_CUT_NOTE.len();
+    let mut big = "x".repeat(cut_at - 1);
+    big.push('é');
+    big.push_str(&"y".repeat(16 * 1024 * 1024));
+    let mut args = Vec::new();
+    push_prompt_args(&mut args, &big);
+    assert_eq!(args[0], "--", "the separator still precedes the prompt");
+    let fitted = &args[1];
+    assert!(fitted.len() <= PROMPT_ARG_MAX, "len {}", fitted.len());
+    assert!(fitted.len() < 128 * 1024);
+    assert!(fitted.ends_with(PROMPT_CUT_NOTE));
+    assert!(big.starts_with(&fitted[..fitted.len() - PROMPT_CUT_NOTE.len()]));
+    assert!(
+        !fitted.contains('é'),
+        "the cut stays on a character boundary"
+    );
+
+    #[cfg(unix)]
+    {
+        let ok = std::process::Command::new("/bin/echo")
+            .arg(fitted)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect("spawn with the capped prompt");
+        assert!(ok.success());
+        let err = std::process::Command::new("/bin/echo")
+            .arg(&big)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect_err("the uncapped 16 MiB prompt must not spawn");
+        assert_eq!(err.raw_os_error(), Some(7), "E2BIG: {err}");
+    }
+}
