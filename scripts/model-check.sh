@@ -283,7 +283,8 @@ PY
  {"id":"openai/gpt-6-luna-pro","canonical_slug":"openai/gpt-6-luna-pro-20260922"},
  {"id":"tencent/hy4","canonical_slug":"tencent/hy4-20261104"},
  {"id":"z-ai/glm-5.3","canonical_slug":"z-ai/glm-5.3-20260101"},
- {"id":"deepseek/deepseek-v4.1-flash-1017","canonical_slug":"deepseek/deepseek-v4.1-flash-20261017"}
+ {"id":"deepseek/deepseek-v4.1-flash-1017","canonical_slug":"deepseek/deepseek-v4.1-flash-20261017"},
+ {"id":"meta/muse-ember-1.1:free","canonical_slug":"meta/muse-ember-1.1-20261201"}
 ]}
 JSON
         export SDB_MODEL_CHECK_MODELS_JSON="$dir/models.json"
@@ -498,9 +499,10 @@ PY
         make_oc_db() {
             local path="$1" provider="$2" cost="$3"
             local tokens_input="${4:-100}" tokens_output="${5:-10}"
-            python3 - "$path" "$provider" "$cost" "$tokens_input" "$tokens_output" <<'PY'
+            local oc_model="${6:-openai/gpt-6-luna-pro}"
+            python3 - "$path" "$provider" "$cost" "$tokens_input" "$tokens_output" "$oc_model" <<'PY'
 import json, sqlite3, sys
-path, provider, cost, tokens_input, tokens_output = sys.argv[1:6]
+path, provider, cost, tokens_input, tokens_output, oc_model = sys.argv[1:7]
 con = sqlite3.connect(path)
 con.execute(
     "create table session_v2(id text primary key, model text, cost real, "
@@ -508,7 +510,7 @@ con.execute(
     "tokens_cache_read integer, tokens_cache_write integer, idle_outcome text, "
     "time_created integer)")
 con.execute("create table session_message(session_id text, type text, data text)")
-model = json.dumps({"id": "openai/gpt-6-luna-pro", "providerID": provider})
+model = json.dumps({"id": oc_model, "providerID": provider})
 con.execute("insert into session_v2 values (?,?,?,?,?,?,?,?,?,?)",
             ("ses_selftest_positive", model, float(cost), int(tokens_input),
              int(tokens_output), 0, 0, 0, "succeeded", 1))
@@ -686,6 +688,31 @@ JSON
             "openrouter/openai/gpt-6-luna-pro"
         echo "[self-test] an opencode zero usage delta never settles and fails"
 
+        # R120 F1: a free registry row (prices 0) passes with its $0 bill,
+        # and fails a non-zero one; the paid row's $0 still fails (above).
+        case_name=opencode-free
+        oc_proxy_free="$dir/oc-proxy-free.jsonl"
+        printf '%s\n' \
+            '{"path":"/api/v1/chat/completions","id":"gen-selftest-free","model":"meta/muse-ember-1.1:free","usage":{"prompt_tokens":100,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}},"cost":0,"status":200}' \
+            > "$oc_proxy_free"
+        make_oc_db "$dir/oc-free.db" openrouter 0 100 10 "meta/muse-ember-1.1:free"
+        rc=0
+        out="$(SDB_MODEL_CHECK_SKIP_BESIDE=1 \
+            SDB_MODEL_CHECK_OPENCODE_DB="$dir/oc-free.db" \
+            SDB_MODEL_CHECK_OPENCODE_PROXY_LOG="$oc_proxy_free" \
+            SDB_MODEL_CHECK_USAGE_BEFORE=0 \
+            SDB_MODEL_CHECK_USAGE_AFTER="$(settled_series 0)" \
+            SDB_MODEL_CHECK_MODELS_JSON="$dir/models.json" \
+            "$ROOT/scripts/model-check.sh" --harness opencode \
+            "openrouter/meta/muse-ember-1.1:free" 2>&1)" || rc=$?
+        [[ "$rc" -eq 0 ]] || {
+            echo "[self-test] a free row's \$0 bill was refused: $out" >&2; exit 1; }
+        oc_proxy_free_paid="$dir/oc-proxy-free-paid.jsonl"
+        sed 's/"cost":0,/"cost":0.000015,/' "$oc_proxy_free" > "$oc_proxy_free_paid"
+        OC_BILL=0.000015 expect_fail_oc "$dir/oc-free.db" "on a free registry row" \
+            "openrouter/meta/muse-ember-1.1:free" "" "$oc_proxy_free_paid"
+        echo "[self-test] a free row passes its \$0 bill and fails a paid one"
+
         case_name=opencode-floor
         OC_BILL=0.000001 expect_fail_oc "$dir/oc-pass.db" "floor" \
             "openrouter/openai/gpt-6-luna-pro" "" "$oc_proxy_floor"
@@ -719,7 +746,9 @@ PY
         echo "[self-test] a positive run with a \$0 usage delta fails"
 
         case_name=opencode-settle
-        out="$(SDB_MODEL_CHECK_OPENCODE_DB="$dir/oc-pass.db" \
+        # R120: like every canned case, not refused by real sdb-* units on
+        # the host (the self-test failed beside a running grid).
+        out="$(SDB_MODEL_CHECK_SKIP_BESIDE=1 SDB_MODEL_CHECK_OPENCODE_DB="$dir/oc-pass.db" \
             SDB_MODEL_CHECK_OPENCODE_PROXY_LOG="$oc_proxy_one" \
             SDB_MODEL_CHECK_USAGE_BEFORE=0 \
             SDB_MODEL_CHECK_USAGE_AFTER="0,0,0.000005,0,0,0.000015,0.000015,0.000015,0.000015,0.000015,0.000015" \
@@ -789,6 +818,7 @@ EOF
         rc=0
         out="$(PATH="$dir/fakebin:$PATH" SDB_CELL_RUNS_DIR="$dir/empty-runs" \
             SDB_MODEL_CHECK_RUNS_DIR="$dir/empty-runs" SDB_DETACH_UNIT=sdb-own.service \
+            SDB_MODEL_CHECK_SKIP_BESIDE=0 \
             refuse_beside_running 2>&1)" || rc=$?
         [[ "$rc" -ne 0 ]] || {
             echo "[self-test] a check beside another fake unit was accepted" >&2
@@ -801,6 +831,7 @@ EOF
             exit 1; }
         PATH="$dir/fakebin-own:$PATH" SDB_CELL_RUNS_DIR="$dir/empty-runs" \
             SDB_MODEL_CHECK_RUNS_DIR="$dir/empty-runs" SDB_DETACH_UNIT=sdb-own.service \
+            SDB_MODEL_CHECK_SKIP_BESIDE=0 \
             refuse_beside_running || {
             echo "[self-test] a check inside its own fake unit was refused" >&2
             exit 1; }
@@ -955,6 +986,9 @@ rate_prompt="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["promp
 rate_cache_read="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["cache_read"])' "$snapshot")"
 rate_cache_write="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["cache_write"])' "$snapshot")"
 rate_completion="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["completion"])' "$snapshot")"
+# R120 F1: a registry row priced 0 in and out (a `:free` model) has a $0
+# bill by design; the bill checks below expect it instead of failing it.
+free_row="$(python3 -c 'import json,sys; s=json.loads(sys.argv[1]); print(1 if s["found"] and float(s["prompt"]) == 0 and float(s["completion"]) == 0 else 0)' "$snapshot")"
 
 if [[ -n "$pin" ]]; then
     wire="$wire@$pin"
@@ -1254,9 +1288,12 @@ opencode_check() {
         [[ "$n" -ge 6 ]] || return 1
         first="${usage_deltas[$((n - 6))]}"
         # A $0 delta is the lag (or a genuine $0 bill, which R79-16
-        # fails); it must not settle the poll.
-        python3 -c 'import sys; raise SystemExit(0 if float(sys.argv[1]) > 0 else 1)' \
-            "$first" || return 1
+        # fails); it must not settle the poll. R120 F1: on a free row $0
+        # is the bill, and six equal $0 reads settle it.
+        if [[ "$free_row" != "1" ]]; then
+            python3 -c 'import sys; raise SystemExit(0 if float(sys.argv[1]) > 0 else 1)' \
+                "$first" || return 1
+        fi
         for ((i = n - 5; i < n; i++)); do
             [[ "${usage_deltas[$i]}" == "$first" ]] || return 1
         done
@@ -1360,7 +1397,7 @@ opencode_check() {
         rm -f "$work/proxy.pid"
     fi
     local verdict
-    verdict="$(python3 - "$db" "$id" "$rate_prompt" "$rate_cache_read" \
+    verdict="$(SDB_MC_FREE_ROW="$free_row" python3 - "$db" "$id" "$rate_prompt" "$rate_cache_read" \
         "$rate_cache_write" "$rate_completion" "$bill" "$session_id" \
         "$proxy_log" <<'PY'
 import json, os, sqlite3, sys
@@ -1503,9 +1540,13 @@ total_tokens = (
 )
 if total_tokens == 0:
     reasons.append("the positive session has 0 tokens")
-if bill <= 0:
+if bill <= 0 and os.environ.get("SDB_MC_FREE_ROW") != "1":
     reasons.append(
         "bill $%.8f is $0 (the OpenRouter usage lags or the run was not billed)"
+        % bill)
+if bill > 0 and os.environ.get("SDB_MC_FREE_ROW") == "1":
+    reasons.append(
+        "bill $%.8f on a free registry row (the free variant was not served)"
         % bill)
 # R79-5: opencode's session_v2.tokens_input is the fresh input; the
 # cached tokens are reported apart (the step's input 125, cache read 5312).
