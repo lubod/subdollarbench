@@ -697,3 +697,12 @@ not planned.
   (`rehearsal-a9bb0d110624.txt`, 7 careers on 4 lanes); round 118's T1 stress
   30/30 (R118-1 closed). Paid cells on round 119's code may run; the effort
   runs wait for the operator's word.
+- **2026-12-10/11, effort runs (operator "go"):** the free canary on
+  `a9bb0d110624` PASS (nemotron, 10.0, 610 turns, 2 errors; the default canary
+  model is gone, R119-2). muse-ember `max` career 1: **64.0** (10, 12, 22, 20;
+  $1.93; `#max` sent in every phase; audited: 2 failed tickets, model) against
+  70.0 / 64.0 / 67.0 at `high` for $1.19-1.26. qwen `xhigh` career 1 running
+  (10, 9 after two phases). The ember 1.1 pilot's first run faulted in every
+  phase (401 from the service's stale key: `free-pilot.sh` does not read
+  `.env`, R119-3), $0; voided and restarted 06:19 CET with the keys exported
+  and capped run keys.
