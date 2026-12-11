@@ -740,3 +740,8 @@ not planned.
   rebuild). Operator "c now ab 111": the board already ranks the median
   career (`src/report/grid.rs:1930`); A (a reserved repair share) and B (a
   rebuild budget for an empty catch-up) are in round 111 for `.57`.
+- **2026-12-11 18:55 CET: qwen `xhigh` career 1: 55.4** (10, 9, 14.6, 21.8;
+  $3.33 ranked, plus $0.37 in the hidden harness-fault phase 4). Its phase-4
+  rerun ran a repair round without the spawn failure (round 121 live). Against
+  qwen `high` career 1: 64.0 for $2.66. Audited: 4 failed tickets, model
+  (waivers). The finished cell cleared the running-cell false alarm (R121-2).

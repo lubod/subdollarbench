@@ -71,3 +71,8 @@ campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_060005_w2 18
 # Cargo.toml did not parse ("failed to parse manifest") when its $0.04 ticket
 # budget ran out; the audit's compile pattern misses a manifest error.
 campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_125927_w7 0
+# 2026-12-11, qwen xhigh career 1 phase 4 (rerun) ticket 19: model. The
+# ticket-6 persistence read answered ERR syntax "integer overflow" where SQLite
+# gives 6 rows (`(-52965) * num80 / num80`), the same bug as its phase-3
+# ticket 11.
+campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_141114_w2 19
