@@ -706,3 +706,11 @@ not planned.
   phase (401 from the service's stale key: `free-pilot.sh` does not read
   `.env`, R119-3), $0; voided and restarted 06:19 CET with the keys exported
   and capped run keys.
+- **2026-12-11 08:41 CET: qwen `xhigh` career 1 phase 4 ended in a harness
+  fault** (ticket 18's repair prompt failed to spawn: "Argument list too
+  long"; the prompt is one argument, capped at 128 KiB by Linux). The grid
+  stopped (STOP, phase hidden); qwen career 2 on worker 1 was refused at its
+  start (open verdicts, then settled). Operator "yes": round 121 (cap the
+  prompt argument; plumbing, no bump), implemented by the reviewer; the ember
+  pilot pauses after its phase 2 for the gates. After round 121: qwen `xhigh`
+  phase 4 rerun, qwen career 2. Points so far for qwen `xhigh`: 10, 9, 14.6.

@@ -51,3 +51,12 @@ campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_105821_w2 18
 campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_125839_w3 0
 campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_130115_w3 0
 campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_130336_w3 0
+# 2026-12-11, qwen4-35b-a3b .56 xhigh career 1, read by hand: all model.
+# Phase 2 ticket 9: after the upgrade restart a table was gone (ERR no_table;
+# expected 0 rows). Phase 3 ticket 11: after a restart the server answered a
+# valid read with ERR syntax "integer overflow" (expected 0 rows). Phase 3
+# ticket 15: ./test.sh stayed green with the stage-7 diff reverted (the
+# ticket's own sensitivity check).
+campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261210_232713_w2 9
+campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_020133_w2 11
+campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_020133_w2 15
