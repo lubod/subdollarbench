@@ -83,3 +83,9 @@ campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_141114_w2 19
 campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_175909_w1 0
 campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_181851_w1 0
 campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_183349_w1 0
+# 2026-12-12, the ember 1.1 free pilot phase 4 (a smoke cell linked into runs/
+# for the GUI): model. Ticket 16 broke ticket 12's concurrency (increment 15
+# still busy after 10 s); ticket 18 broke ticket 15 (its own ./test.sh exited
+# non-zero).
+campaign_sdb-sql_openrouter_meta_muse-ember-1.1_free_20261212_063459_w3 16
+campaign_sdb-sql_openrouter_meta_muse-ember-1.1_free_20261212_063459_w3 18

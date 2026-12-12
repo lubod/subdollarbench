@@ -748,3 +748,7 @@ not planned.
 - **2026-12-11 19:45 CET: qwen `high` career 2: 0.0** ($0.23): the confirmed
   ticket-0 failure, then three empty catch-ups (waived). qwen `high`: 64.0 /
   0.0 so far; a career 3 decides its median.
+- **2026-12-12 09:28 CET: the ember 1.1 free pilot at `max`: 64.0** (10, 12, 22,
+  20; $0; smoke cells, never ranked; phases 2-4 seeded from muse-ember career
+  1's cells). Phase 4's two failed tickets are its own (waived). For
+  comparison, muse-ember at `max` career 1: 64.0 ($1.93).
