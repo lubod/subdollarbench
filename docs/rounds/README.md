@@ -120,3 +120,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [119](119.md) | Medium and xhigh efforts | merged |
 | [120](120.md) | The free tools and the audit's shrunk repros | merged |
 | [121](121.md) | A prompt longer than a command line | merged |
+| [122](122.md) | The board, the audit and a pin | open |
