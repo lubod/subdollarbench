@@ -768,3 +768,9 @@ not planned.
   ("opencode exit 1; no session db"), left out for now. The line-up grid
   (8 careers, 3 lanes, cap $30) was first refused on qwen career 3's two open
   verdicts, then started 23:05 CET (unit `sdb-lineupg`).
+- **2026-12-12 23:10 CET: the board** showed no careers: the ember pilot's last
+  cell had exported `portal/` from its own runs dir (R121-3), and a rebuild
+  refused qwen `xhigh`'s two-fingerprint career (R121-4, now hidden). Rebuilt
+  from `runs/`: 11 careers across 4 entries, muse-ember `high` first (median
+  67.0), qwen `high` 56.0, ernie 33.8; muse-ember `max` (2 careers) not yet
+  ranked.
