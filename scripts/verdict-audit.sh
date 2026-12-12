@@ -75,12 +75,34 @@ def load(path):
         return None
 
 
+# R122 A1 (R121-2): a cell whose status says running and was updated this
+# recently is still running, not killed: it is not audited (its partial
+# rollup knows only its own phase's passes).
+RUNNING_FRESH_S = 15 * 60
+
+
+def still_running(st):
+    if (st or {}).get("state") != "running":
+        return False
+    try:
+        import datetime
+        ts = re.sub(r"\.\d+", "", st.get("updated_at") or "").replace("Z", "+00:00")
+        when = datetime.datetime.fromisoformat(ts)
+        age = (datetime.datetime.now(datetime.timezone.utc) - when).total_seconds()
+    except Exception:
+        return False
+    return age < RUNNING_FRESH_S
+
+
 def load_cell(path):
-    """A finished cell's campaign.json, or a killed cell's status rollup."""
+    """A finished cell's campaign.json, or a killed cell's status rollup
+    (a cell still running is skipped, R122 A1)."""
     r = load(os.path.join(path, "campaign.json"))
     if r:
         return r
     st = load(os.path.join(path, "status.json"))
+    if still_running(st):
+        return None
     if st and st.get("rollup"):
         return st["rollup"]
     return None
@@ -579,7 +601,9 @@ def verdict_for(name, st, passed):
     if not statements:
         # R103-10: with no SQL reproduction, only the candidate's own
         # compile error or a coverage number below the gate is model.
-        if re.search(r"error\[E\d+\]|error: could not compile|--locked", text):
+        # R122 A1 (R121-1): a Cargo.toml that does not parse is the
+        # candidate's build too.
+        if re.search(r"error\[E\d+\]|error: could not compile|--locked|failed to parse manifest", text):
             return "model", f"candidate's compile: {text[:160]}", text
         if re.search(r"coverage\s+\d+(?:\.\d+)?%\s+is\s+below\s+the\s+\d+%\s+gate", text):
             return "model", f"candidate's coverage: {text[:160]}", text
@@ -1001,6 +1025,21 @@ def self_test():
         16, "Memory", "own stage: [memory] connection closed before a response")]}}
     os.makedirs(os.path.join(runs, "campaign_fixture_status"))
     json.dump(st, open(os.path.join(runs, "campaign_fixture_status", "status.json"), "w"))
+    # R122 A1: a running cell (fresh status, state running) is skipped; the
+    # killed cell above (no state) is still audited. A manifest that does
+    # not parse is the candidate's build.
+    import datetime as _dt
+    now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    st_run = {"state": "running", "updated_at": now,
+              "rollup": {"rules_version": rules, "stages": [stage(
+                  16, "Memory", "own stage: [memory] connection closed before a response")]}}
+    os.makedirs(os.path.join(runs, "campaign_fixture_running"))
+    json.dump(st_run, open(os.path.join(runs, "campaign_fixture_running", "status.json"), "w"))
+    st_stale = dict(st_run, updated_at="2026-01-01T00:00:00+00:00")
+    os.makedirs(os.path.join(runs, "campaign_fixture_killed_stale"))
+    json.dump(st_stale, open(os.path.join(runs, "campaign_fixture_killed_stale", "status.json"), "w"))
+    cell("campaign_fixture_manifest", [stage(
+        0, "Genesis", "own stage: [BUILD] the release build failed: error: failed to parse manifest at `/workspace/Cargo.toml`")])
     # ATTACH is never executed; the contract check refuses it (harness).
     evil = os.path.join(root, "evil.db")
     cell("campaign_fixture_attach", [stage(
@@ -1037,6 +1076,8 @@ def self_test():
                        ("campaign_fixture_rowcount", "model"),
                        ("campaign_fixture_smoke", "unclear"),
                        ("campaign_fixture_status", "unclear"),
+                       ("campaign_fixture_killed_stale", "unclear"),
+                       ("campaign_fixture_manifest", "model"),
                        ("campaign_fixture_attach", "harness"),
                        ("campaign_fixture_pragma", "harness"),
                        ("campaign_fixture_norepro", "unclear"),
@@ -1077,6 +1118,8 @@ def self_test():
     if any(f["campaign"] == "campaign_fixture_skipped" and f["stage"] == 1
            for f in findings):
         bad.append("campaign_fixture_skipped: a skipped ticket was audited")
+    if any(f["campaign"] == "campaign_fixture_running" for f in findings):
+        bad.append("campaign_fixture_running: a running cell was audited")
     if os.path.exists(evil):
         bad.append("ATTACH was executed")
     # R107 T2: the audit's SQLite is the oracle's: foreign_keys, the STRICT
