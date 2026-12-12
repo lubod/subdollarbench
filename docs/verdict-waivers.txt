@@ -95,3 +95,9 @@ campaign_sdb-sql_openrouter_meta_muse-ember-1.1_free_20261212_063459_w3 18
 # career 2; src/verifier/sql/security.rs:459-481).
 campaign_sdb-sql_openrouter_meta_muse-ember_20261212_082529_w2 16
 campaign_sdb-sql_openrouter_meta_muse-ember_20261212_082529_w2 18
+# 2026-12-12, qwen high career 3: model. Phase 3 ticket 15: ./test.sh stayed
+# green with the stage-8 feature reverted (the ticket's sensitivity check).
+# Phase 4 ticket 18: the security scenario saw a connection closed outside the
+# cap probe (src/verifier/sql/security.rs:459-481).
+campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261212_133000_w1 15
+campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261212_180453_w1 18

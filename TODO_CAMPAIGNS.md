@@ -762,3 +762,9 @@ not planned.
 - **2026-12-12 11:15 CET: muse-ember `max` career 2: 64.0** ($2.16; audited, 2
   failed tickets, model). muse-ember `max`: 64.0 / 64.0 against `high` 70.0 /
   64.0 / 67.0 for about 65 % more.
+- **2026-12-12 22:30 CET: qwen `high` career 3: 56.0** (10, 9, 17, 20;
+  audited, waivers). qwen `high`: 64.0 / 0.0 / 56.0, median 56.0. Line-up
+  model checks: 8 of 10 PASS; qwen3.8-flash and nemotron-3.5-super-vl FAIL
+  ("opencode exit 1; no session db"), left out for now. The line-up grid
+  (8 careers, 3 lanes, cap $30) was first refused on qwen career 3's two open
+  verdicts, then started 23:05 CET (unit `sdb-lineupg`).
