@@ -752,3 +752,10 @@ not planned.
   20; $0; smoke cells, never ranked; phases 2-4 seeded from muse-ember career
   1's cells). Phase 4's two failed tickets are its own (waived). For
   comparison, muse-ember at `max` career 1: 64.0 ($1.93).
+- **2026-12-12, operator "line-up 1 career each":** account credit $79.62
+  (590 bought, 510.38 used). `runs/chain-lineup.sh` (unit `sdb-lineup`):
+  when no paid cell runs, fresh model checks for glm-5.3-flash, qwen3.8-flash,
+  gpt-6-luna, hy4-flash, minimax-m3.1-flash, claude-haiku-5.5,
+  deepseek-v4.1-flash-1017, inkling-2-mini, inkling-2-small,
+  nemotron-3.5-super-vl (a failing one is left out and named), then one grid,
+  one career each, 3 lanes, cap $30 (~$2 a career expected).
