@@ -89,3 +89,9 @@ campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_183349_w1 0
 # non-zero).
 campaign_sdb-sql_openrouter_meta_muse-ember-1.1_free_20261212_063459_w3 16
 campaign_sdb-sql_openrouter_meta_muse-ember-1.1_free_20261212_063459_w3 18
+# 2026-12-12, muse-ember max career 2 phase 4: model. Ticket 16 broke ticket
+# 12's concurrency (increment 0 still busy after 10 s); ticket 18's security
+# scenario saw a connection closed outside the cap probe (as in its high
+# career 2; src/verifier/sql/security.rs:459-481).
+campaign_sdb-sql_openrouter_meta_muse-ember_20261212_082529_w2 16
+campaign_sdb-sql_openrouter_meta_muse-ember_20261212_082529_w2 18

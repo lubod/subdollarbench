@@ -759,3 +759,6 @@ not planned.
   deepseek-v4.1-flash-1017, inkling-2-mini, inkling-2-small,
   nemotron-3.5-super-vl (a failing one is left out and named), then one grid,
   one career each, 3 lanes, cap $30 (~$2 a career expected).
+- **2026-12-12 11:15 CET: muse-ember `max` career 2: 64.0** ($2.16; audited, 2
+  failed tickets, model). muse-ember `max`: 64.0 / 64.0 against `high` 70.0 /
+  64.0 / 67.0 for about 65 % more.
