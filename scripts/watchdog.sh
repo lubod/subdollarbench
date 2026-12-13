@@ -373,7 +373,9 @@ PY
         SDB_WATCHDOG_NOW="$now" SDB_WATCHDOG_AUDIT_JSON="$dir/audit.json" SDB_WATCHDOG_CREDITS=5 \
         SDB_WATCHDOG_CI=failure SDB_WATCHDOG_DISK=95 SDB_WATCHDOG_GRIDS="3 1 60" \
         SDB_TRIAGE_URL="http://127.0.0.1:$port/v1/chat/completions"
-    local before; before=$(find "$ROOT" -newer "$runs" -type f -not -path '*/target/*' -not -path '*/.git/*' 2>/dev/null | wc -l)
+    # The repo's own files (tracked and untracked, git-ignored runs/ aside)
+    # must be the same before and after: a live grid writes runs/ meanwhile.
+    local before; before=$(git -C "$ROOT" status --porcelain 2>/dev/null | sha256sum)
     rc=0; out="$(run_py pass 2>&1)" || rc=$?
     [[ "$rc" -eq 1 ]] || { echo "[self-test] the pass did not exit 1 (rc=$rc): $out" >&2; return 1; }
     for want in ".grid-hold-x: hold: career 4" ".grid-stop.grid-x-ledger: STOP" "phase 2 stopped 'harness fault'" \
@@ -392,8 +394,8 @@ PY
     grep -q "triage: unavailable" "$dir/out/status.md" || { echo "[self-test] no 'triage: unavailable'" >&2; return 1; }
     echo "[self-test] an unreachable endpoint leaves 'triage: unavailable'"
     # Nothing outside the output dir was written.
-    local after; after=$(find "$ROOT" -newer "$runs" -type f -not -path '*/target/*' -not -path '*/.git/*' 2>/dev/null | wc -l)
-    [[ "$after" -eq "$before" ]] || { echo "[self-test] files changed outside the output dir" >&2; return 1; }
+    local after; after=$(git -C "$ROOT" status --porcelain 2>/dev/null | sha256sum)
+    [[ "$after" == "$before" ]] || { echo "[self-test] files changed outside the output dir" >&2; return 1; }
     # W3: the triage check on fixture cases; the stub that answers MODEL to
     # all scores 1 of 2 here and exits 1.
     cat > "$dir/cases.json" <<EOF
