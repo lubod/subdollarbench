@@ -793,3 +793,10 @@ not planned.
   haiku's lane ended at its guard. Five open verdicts (luna 18, 20; hy4 19;
   glm 15, 18) read by hand, all model, waived; the round-123 watchdog found
   them and its local drafts agreed. Round 123 ready (`d2eac93`).
+- **2026-12-13 15:45 CET:** round 123 merged (`fe962b7`); the watchdog timer
+  runs from the main checkout every 15 min (status in `runs/watchdog/`); two
+  follow-ups (`64dff0a`: a standing hold is INFO, rotated STOPs skipped;
+  `15d9e46`: the self-test beside a live grid). `runs/chain-lineup-rest.sh`
+  (unit `sdb-lineuprest`): when the line-up grid ends, restart it (haiku,
+  inkling-small and any rest), then qwen3.8-flash and nemotron on 2 lanes;
+  each start checks a clean tree, no hold, no open verdict.
