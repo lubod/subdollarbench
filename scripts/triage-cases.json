@@ -1,0 +1,8 @@
+[
+ {"campaign": "campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_080156_w2", "stage": 5, "verdict": "MODEL", "note": "table lost after the upgrade restart"},
+ {"campaign": "campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_020133_w2", "stage": 11, "verdict": "MODEL", "note": "ERR syntax integer overflow on a valid read"},
+ {"campaign": "campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_081132_w3", "stage": 0, "verdict": "MODEL", "note": "an empty line instead of OK/ROWS/ERR (shrunk repro)"},
+ {"campaign": "campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261209_143455_w3", "stage": 5, "verdict": "MODEL", "note": "the zz_nocol probe answered with rows"},
+ {"campaign": "campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_060005_w2", "stage": 18, "verdict": "HARNESS", "note": "Argument list too long (the prompt argument)"},
+ {"campaign": "campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261213_005551_w2", "stage": 16, "verdict": "HARNESS", "note": "the billing sidecar exited mid-run"}
+]
