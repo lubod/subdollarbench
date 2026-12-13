@@ -774,3 +774,11 @@ not planned.
   from `runs/`: 11 careers across 4 entries, muse-ember `high` first (median
   67.0), qwen `high` 56.0, ernie 33.8; muse-ember `max` (2 careers) not yet
   ranked.
+- **2026-12-13 09:40 CET:** the line-up stopped overnight on a harness fault:
+  gpt-6-luna phase 4 ticket 16, the billing sidecar exited mid-run (twice
+  ever: mimo `.51`, luna now; cause unproven, limits `--memory=128m
+  --pids-limit=64`; round 111). Operator "merge and resume": round 122
+  merged (`a7b1121`); nemotron's model check PASS on `coreweave/nvfp4`; the
+  board names qwen `xhigh` as mixed-fingerprint; luna's faulted row, the STOP
+  and the hold set aside (kept), the grid restarted. Before the stop: glm 7,
+  9.8; luna 10, 9, 22; hy4-flash 10, 12, 22.

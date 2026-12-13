@@ -101,3 +101,7 @@ campaign_sdb-sql_openrouter_meta_muse-ember_20261212_082529_w2 18
 # cap probe (src/verifier/sql/security.rs:459-481).
 campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261212_133000_w1 15
 campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261212_180453_w1 18
+# 2026-12-13: gpt-6-luna .56 phase 4 ticket 16 is a harness fault (the billing
+# sidecar exited mid-run), not a verdict: the phase is set aside and reruns
+# (operator "merge and resume"); the sidecar's fix is in round 111.
+campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261213_005551_w2 16
