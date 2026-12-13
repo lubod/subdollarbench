@@ -782,3 +782,8 @@ not planned.
   board names qwen `xhigh` as mixed-fingerprint; luna's faulted row, the STOP
   and the hold set aside (kept), the grid restarted. Before the stop: glm 7,
   9.8; luna 10, 9, 22; hy4-flash 10, 12, 22.
+- **2026-12-13 13:20 CET:** luna career 1: 62.8. The grid held on haiku phase 2
+  (billed 2.70x list; its 5x long-context tier, DECISIONS #22/#32). Operator
+  "2": the row marked ok, the hold released; round 123 gets W5 (the guard's
+  limit 3.5x for a row with a price override). Haiku's lane ended at the
+  guard; haiku phases 3-4 and inkling-small run when the grid restarts.
