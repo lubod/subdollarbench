@@ -121,3 +121,7 @@ campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261213_084024_w2 20
 campaign_sdb-sql_openrouter_tencent_hy4-flash_20261213_084024_w3 19
 # glm phase 3 ticket 15: no ./test.sh, then one that exits non-zero.
 campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261213_082022_w1 15
+# 2026-12-13, deepseek .56 phase 3 ticket 11: model. After a clean restart a
+# table was gone (ERR no_table; expected 8 rows); the watchdog's local draft
+# said MODEL.
+campaign_sdb-sql_openrouter_deepseek_deepseek-v4.1-flash-1017_20261213_150437_w3 11

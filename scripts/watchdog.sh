@@ -110,7 +110,13 @@ for f in sorted(glob.glob(os.path.join(RUNS, ".grid-hold*")) + glob.glob(os.path
     if re.search(r"\.\d{8}T\d{6}Z$", f):
         continue
     first = (open(f).readline().strip() or "(empty)")[:160]
-    add("grids", "ALERT" if os.path.getmtime(f) > last else "INFO", "%s: %s" % (os.path.basename(f), first))
+    # A hold the grid wrote ("hold: ...", a guard or a fault) waits for a
+    # decision: it stays an ALERT until resolved. An operator's own standing
+    # hold or an old STOP is INFO unless it is new.
+    grid_hold = os.path.basename(f).startswith(".grid-hold") and first.startswith("hold:") \
+        and "operator" not in first
+    level = "ALERT" if (grid_hold or os.path.getmtime(f) > last) else "INFO"
+    add("grids", level, "%s: %s" % (os.path.basename(f), first))
 for led in sorted(glob.glob(os.path.join(RUNS, ".grid-*-ledger.tsv"))):
     for row in open(led).read().splitlines()[1:]:
         p = row.split("\t")
