@@ -102,10 +102,15 @@ if mode == "triage-check":
     sys.exit(0 if good else 1)
 
 # ---- Grids: holds, STOPs, non-ok rows newer than the last pass.
-for f in sorted(glob.glob(os.path.join(RUNS, ".grid-hold*")) + glob.glob(os.path.join(RUNS, ".grid-stop.*"))):
-    first = (open(f).readline().strip() or "(empty)")[:160]
-    add("grids", "ALERT", "%s: %s" % (os.path.basename(f), first))
 last = float(state.get("last_pass") or (NOW - 6 * 3600))
+# A hold or STOP is an ALERT when it appeared since the last pass; one that
+# was already there (an operator's standing hold) stays an INFO line, and a
+# rotated copy (`.<UTC stamp>` suffix) is an archive, not a state.
+for f in sorted(glob.glob(os.path.join(RUNS, ".grid-hold*")) + glob.glob(os.path.join(RUNS, ".grid-stop.*"))):
+    if re.search(r"\.\d{8}T\d{6}Z$", f):
+        continue
+    first = (open(f).readline().strip() or "(empty)")[:160]
+    add("grids", "ALERT" if os.path.getmtime(f) > last else "INFO", "%s: %s" % (os.path.basename(f), first))
 for led in sorted(glob.glob(os.path.join(RUNS, ".grid-*-ledger.tsv"))):
     for row in open(led).read().splitlines()[1:]:
         p = row.split("\t")
