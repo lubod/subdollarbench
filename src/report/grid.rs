@@ -3215,7 +3215,24 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
 }
 
 pub fn export(runs_dir: &str, out: &str) -> Result<PortalSummary> {
-    let cells = careers(runs_dir);
+    // R122 B1 (R121-4): a finished current career whose phases recorded two
+    // rules fingerprints (it straddled a graded-key change) is left out of
+    // the board with a named note; it no longer stops the whole export.
+    let (cells, mixed): (Vec<CareerCell>, Vec<CareerCell>) = careers(runs_dir)
+        .into_iter()
+        .partition(|c| !(c.finished && c.key.current_rules && c.fingerprints.len() > 1));
+    let mixed_note = if mixed.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<String> = mixed
+            .iter()
+            .map(|c| format!("{} ({:.1} points)", esc(&c.campaign_id), c.points))
+            .collect();
+        format!(
+            "<div class=\"mut note\">Not ranked: mixed rules fingerprints (the career straddled a graded change): {}.</div>",
+            names.join(", ")
+        )
+    };
     let ranked: Vec<&CareerCell> = cells
         .iter()
         .filter(|c| c.finished && c.key.current_rules)
@@ -3232,6 +3249,7 @@ pub fn export(runs_dir: &str, out: &str) -> Result<PortalSummary> {
                 "ranked career {} has no recorded rules fingerprint; refusing to export",
                 c.campaign_id
             ),
+            // R122 B1: two or more were partitioned out above.
             n => anyhow::bail!(
                 "ranked career {} has {n} recorded rules fingerprints ({}); refusing to export",
                 c.campaign_id,
@@ -3244,7 +3262,13 @@ pub fn export(runs_dir: &str, out: &str) -> Result<PortalSummary> {
         .with_context(|| format!("create portal dir {}", out_dir.display()))?;
     let groups = model_groups(&cells);
     let earlier = earlier_groups(&cells, &groups);
-    fs::write(out_dir.join("index.html"), render_board(&cells))?;
+    let board = render_board(&cells);
+    let board = if mixed_note.is_empty() {
+        board
+    } else {
+        board.replacen("</main>", &format!("{mixed_note}</main>"), 1)
+    };
+    fs::write(out_dir.join("index.html"), board)?;
     fs::write(out_dir.join("results.html"), render_results(&cells))?;
     // R76 F2: the archived .45 report lives beside the .46 pages while
     // the earlier section lists a model; it disappears with the section.
@@ -4538,6 +4562,31 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// R122 B1: a career with two recorded fingerprints is left out of the
+    /// board with a named note; the other careers rank and the export runs.
+    #[test]
+    fn r122_b1_mixed_career_is_left_out() {
+        let (base, runs, out) = fixture("r122mixed");
+        career_with_stamp(&runs, "mixed", "m", [1.0; 4], [0.01; 4], "fp-one");
+        career_with_stamp(&runs, "ok", "m2", [2.0; 4], [0.01; 4], "fp-one");
+        let manifest = runs.join("campaign_mixed_p2/s7_full/manifest.json");
+        let mut v: Value = serde_json::from_str(&read(&manifest)).unwrap();
+        v["rules_version"] = serde_json::json!("fp-two");
+        fs::write(&manifest, v.to_string()).unwrap();
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let board = read(&out.join("index.html"));
+        assert!(
+            board.contains("Not ranked: mixed rules fingerprints"),
+            "the board names the left-out career: {board}"
+        );
+        assert!(board.contains("campaign_mixed_p4"), "{board}");
+        assert!(
+            board.contains("campaign_ok_p4"),
+            "the other career ranks: {board}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
     /// R47 F5 (R44-13): a ranked career must carry exactly one recorded
     /// fingerprint. None, or more than one, refuses the export by name.
     #[test]
@@ -4567,11 +4616,9 @@ mod tests {
         let mut v: Value = serde_json::from_str(&read(&manifest)).unwrap();
         v["rules_version"] = serde_json::json!("fp-two");
         fs::write(&manifest, v.to_string()).unwrap();
-        let err = export(runs2.to_str().unwrap(), out2.to_str().unwrap())
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("campaign_mixed_p4"), "{err}");
-        assert!(err.contains("2 recorded rules fingerprints"), "{err}");
+        // R122 B1: a career with two stamps no longer refuses the export;
+        // r122_b1_mixed_career_is_left_out checks the board.
+        export(runs2.to_str().unwrap(), out2.to_str().unwrap()).unwrap();
         let _ = fs::remove_dir_all(&base);
         let _ = fs::remove_dir_all(&base2);
     }

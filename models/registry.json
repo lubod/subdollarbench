@@ -275,13 +275,14 @@
     },
     {
       "id": "nvidia/nemotron-3.5-super-vl",
-      "provider": "primeintellect/nvfp4",
+      "provider": "coreweave/nvfp4",
       "prompt_per_million": 0.15,
-      "completion_per_million": 0.45,
+      "completion_per_million": 0.47,
       "cache_read_per_million": 0.02,
       "cache_write_per_million": 0.15,
       "added": "2026-11-26",
-      "source": "OpenRouter /api/v1/models/nvidia/nemotron-3.5-super-vl/endpoints"
+      "source": "OpenRouter /api/v1/models/nvidia/nemotron-3.5-super-vl/endpoints",
+      "changed": "2026-12-12 (round 122 M1: primeintellect/nvfp4 no longer serves it)"
     },
     {
       "id": "nvidia/nemotron-3.5-super-vl:free",

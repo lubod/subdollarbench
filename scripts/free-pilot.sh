@@ -256,6 +256,10 @@ def run_phase(phase, seed, attempt=0):
     env = os.environ.copy()
     env.update(CELL_ENV)
     env["SDB_RUNS_DIR"] = run_dir
+    # R122 P1: every `campaign run` exports the board at its end from
+    # SDB_RUNS_DIR into SDB_PORTAL_DIR (the repo's portal/ by default); a
+    # pilot cell's board goes to its own run root, never the public one.
+    env["SDB_PORTAL_DIR"] = os.path.join(RUN_ROOT, "portal")
     env["SDB_CAMPAIGN_TEST_WORKER_MAX"] = "99"
     log(f"phase {phase} start (seed {seed or 'none'}, runs {run_dir})")
     # R103-6: the cell's whole process group is stopped, not its first
@@ -372,6 +376,7 @@ def self_test():
     open(probe, "w").write(
         "#!/bin/sh\n"
         f"printf '%s %s\\n' \"${{{api}}}\" \"${{{mgmt}}}\" > \"{seen}\"\n"
+        f"printf '%s\\n' \"$SDB_PORTAL_DIR\" > \"{seen}.portal\"\n"
         "d=\"$SDB_RUNS_DIR/campaign_fake_$1\"\n"
         "mkdir -p \"$d/workspace\"\n"
         "printf '{\\\"smoke\\\":true,\\\"health\\\":{\\\"turns\\\":10}}' > \"$d/campaign.json\"\n"
@@ -384,6 +389,11 @@ def self_test():
     CELL_ENV.update(load_env_keys(env_file))
     ok, why = run_phase(2, None)
     got = open(seen).read().split() if os.path.isfile(seen) else []
+    portal = open(seen + ".portal").read().strip() if os.path.isfile(seen + ".portal") else ""
+    if not portal.startswith(RUN_ROOT + os.sep) or portal == os.path.join(ROOT, "portal"):
+        print(f"[self-test] the cell's SDB_PORTAL_DIR is not under the run root: {portal!r}",
+              file=sys.stderr)
+        return 1
     if got != ["fixture-from-env-file", "fixture-mgmt-from-env-file"]:
         print(f"[self-test] the cell did not get the .env keys: {got}", file=sys.stderr)
         return 1
