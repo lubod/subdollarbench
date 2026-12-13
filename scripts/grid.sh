@@ -1005,7 +1005,7 @@ PY
                 # pin did not hold; hold the grid at its next boundary. The
                 # hold file is shared with the operator's `gap`, so an
                 # existing hold is never overwritten.
-                if awk -v r="$ratio" 'BEGIN { exit !(r > 1.25) }'; then
+                if awk -v r="$ratio" -v m="$(billed_limit "$model")" 'BEGIN { exit !(r > m) }'; then
                     hold_add "billed ratio $ratio (worker $worker phase $phase)"
                     log "live health warning: worker $worker phase $phase billed ratio $ratio"
                 fi
@@ -1040,12 +1040,31 @@ run_cell() {
 # line naming the reason, or nothing. A missing rollup/health is not a flag
 # (a killed cell is R90 M1's spend case, and the grid's own stop already
 # covers it).
-phase_guard_reason() {
-    local dir="$1" points="$2" cost="$3" billed="$4" rehearsal="$5"
-    [[ -f "$dir/campaign.json" ]] || return 0
-    python3 - "$dir" "$points" "$cost" "$billed" "$rehearsal" <<'PY'
+# R123 W5: the billed/list limit for a model. A registry row with a price
+# `override` (haiku 5.5: 5x the prompt rate above 100k prompt tokens,
+# DECISIONS #22/#32) bills above list by design, so its limit is 3.5x; a
+# row without one, or no row, keeps 1.25x (R67 F1: a pin that did not hold).
+billed_limit() {
+    python3 -I - "${SDB_GRID_REGISTRY:-$ROOT/models/registry.json}" "$1" <<'PY' 2>/dev/null || echo 1.25
 import json, sys
-dir, points, cost, billed, rehearsal = sys.argv[1:6]
+path, model = sys.argv[1:3]
+bare = model[len("openrouter/"):] if model.startswith("openrouter/") else model
+try:
+    rows = json.load(open(path)).get("models") or []
+except Exception:
+    rows = []
+row = next((r for r in rows if r.get("id") == bare), None)
+print("3.5" if row and row.get("override") else "1.25")
+PY
+}
+
+phase_guard_reason() {
+    local dir="$1" points="$2" cost="$3" billed="$4" rehearsal="$5" limit="${6:-1.25}"
+    [[ -f "$dir/campaign.json" ]] || return 0
+    python3 - "$dir" "$points" "$cost" "$billed" "$rehearsal" "$limit" <<'PY'
+import json, sys
+dir, points, cost, billed, rehearsal, limit = sys.argv[1:7]
+limit = float(limit)
 points = float(points or 0)
 cost = float(cost or 0)
 billed = float(billed or 0)
@@ -1118,7 +1137,7 @@ if turns >= 20 and errors >= 5 and 100.0 * errors / turns > 2:
     print("health: %d tool errors in %d turns" % (errors, turns))
 elif turns >= 20 and empty >= 5 and 100.0 * empty / turns > 5:
     print("health: %d empty responses in %d turns" % (empty, turns))
-elif ratio > 1.25:
+elif ratio > limit:
     print("health: billed ratio %.2f" % ratio)
 elif p50 > 180:
     print("health: median turn %.0fs" % p50)
@@ -1373,7 +1392,7 @@ run_lane() {
             # marked (not duplicated) so a restart skips the career.
             local guard=""
             if [[ "$stop" == "ok" && -n "$id" && "$id" != "—" && -n "$dir" ]]; then
-                guard="$(phase_guard_reason "$dir" "${points:-0}" "${cost:-0}" "${billed:-0}" "$REHEARSAL")"
+                guard="$(phase_guard_reason "$dir" "${points:-0}" "${cost:-0}" "${billed:-0}" "$REHEARSAL" "$(billed_limit "$model")")"
             fi
             if [[ -n "$guard" ]]; then
                 if [[ "$REHEARSAL" == "1" ]]; then
@@ -1395,9 +1414,10 @@ run_lane() {
                 wait_hold "$idx"
                 return "$failed"
             fi
-            # R67 F2: a bill above 1.25x list means the pin did not hold.
+            # R67 F2: a bill above 1.25x list means the pin did not hold
+            # (R123 W5: 3.5x for a row with a price override).
             if [[ "$stop" == "ok" && -n "$billed" && "$cost" != "0" ]] \
-                && awk -v b="$billed" -v l="$cost" 'BEGIN { exit !(b > 1.25 * l) }'; then
+                && awk -v b="$billed" -v l="$cost" -v m="$(billed_limit "$model")" 'BEGIN { exit !(b > m * l) }'; then
                 hold_add "billed $billed vs list $cost"
                 log "hold: billed \$$billed vs list \$$cost"
                 wait_hold "$idx"
@@ -1916,6 +1936,51 @@ r93_g0_peak_matches_grid_model_names() {
         echo "peak: a phase ran after the STOP during the wait ($rows rows)"; return 1; }
     unset SDB_MODEL_CHECK_NOW SDB_GRID_PEAK_POLL
     r90_case_done r93_g0_peak_matches_grid_model_names
+}
+
+# R123 W5: a model whose registry row has a price override holds only above
+# 3.5x its list price; a row without one still holds above 1.25x.
+r123_w5_override_ratio() {
+    r90_case_setup r123_w5_override_ratio
+    cat > "$R90_DIR/registry.json" <<'JSON'
+{"models": [
+ {"id": "c1", "provider": "p", "prompt_per_million": 0.1, "completion_per_million": 0.5,
+  "cache_read_per_million": 0.01, "cache_write_per_million": 0.1,
+  "override": "5x the prompt rate above 100k prompt tokens"},
+ {"id": "c2", "provider": "p", "prompt_per_million": 0.1, "completion_per_million": 0.5,
+  "cache_read_per_million": 0.01, "cache_write_per_million": 0.1}
+]}
+JSON
+    export SDB_GRID_REGISTRY="$R90_DIR/registry.json"
+    [[ "$(billed_limit c1)" == "3.5" && "$(billed_limit openrouter/c1)" == "3.5" \
+        && "$(billed_limit c2)" == "1.25" && "$(billed_limit nope)" == "1.25" ]] || {
+        echo "override ratio: billed_limit c1=$(billed_limit c1) c2=$(billed_limit c2)"; return 1; }
+    for spec in "c1 0.27 nohold" "c1 0.40 hold" "c2 0.13 hold"; do
+        set -- $spec
+        rm -f "$HOLD" "$STOP"
+        LEDGER="$R90_DIR/ledger-$1-$2.tsv"
+        printf 'career\tmodel\tphase\tworker\tcampaign_id\tpoints\tcost_usd\tstop\tts\tharness\tbilled_usd\n' > "$LEDGER"
+        printf '%s\n' "$1" > "$CAREERS_FILE"
+        export SDB_R90_COST=0.1 SDB_R90_BILLED="$2"
+        LANES=1; CAP=0; MAX_PHASE=1
+        load_careers "$CAREERS_FILE"
+        ( run_grid >"$R90_DIR/out-$1-$2" 2>&1 ) &
+        pid=$!
+        for _ in $(seq 1 60); do
+            [[ -f "$HOLD" ]] && break
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.1
+        done
+        if [[ "$3" == "hold" ]]; then
+            [[ -f "$HOLD" ]] || { r90_stop_grid "$pid"; echo "override ratio: $1 at $2 did not hold"; tail -5 "$R90_DIR/out-$1-$2"; cat "$LEDGER"; return 1; }
+            rm -f "$HOLD"
+        else
+            [[ ! -f "$HOLD" ]] || { r90_stop_grid "$pid"; echo "override ratio: $1 at $2 held: $(cat "$HOLD")"; return 1; }
+        fi
+        wait "$pid" 2>/dev/null || true
+    done
+    unset SDB_GRID_REGISTRY SDB_R90_COST SDB_R90_BILLED
+    r90_case_done r123_w5_override_ratio
 }
 
 # R118 G1: a grid on --worker-base 3 with 2 lanes uses workers 3 and 4, its
@@ -3343,7 +3408,7 @@ EOF
     export SDB_GRID_BALANCE_CMD
     if [[ -n "${SELF_TEST_CASE:-}" ]]; then
         case "$SELF_TEST_CASE" in
-            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*|r103_*|r118_*) "$SELF_TEST_CASE" ;;
+            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*|r103_*|r118_*|r123_*) "$SELF_TEST_CASE" ;;
             *) echo "unknown self-test case: $SELF_TEST_CASE" >&2; return 2 ;;
         esac
         return 0
