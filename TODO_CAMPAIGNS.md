@@ -787,3 +787,9 @@ not planned.
   "2": the row marked ok, the hold released; round 123 gets W5 (the guard's
   limit 3.5x for a row with a price override). Haiku's lane ended at the
   guard; haiku phases 3-4 and inkling-small run when the grid restarts.
+- **2026-12-13 15:30 CET, line-up careers:** hy4-flash **69.0** (10, 12, 22, 25),
+  gpt-6-luna **62.8**, glm-5.3-flash **45.2** (7, 9.8, 8.4, 20). deepseek
+  phase 1 10.0, phase 2 running; minimax waits for its off-peak window;
+  haiku's lane ended at its guard. Five open verdicts (luna 18, 20; hy4 19;
+  glm 15, 18) read by hand, all model, waived; the round-123 watchdog found
+  them and its local drafts agreed. Round 123 ready (`d2eac93`).

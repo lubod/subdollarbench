@@ -105,3 +105,19 @@ campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261212_180453_w1 18
 # sidecar exited mid-run), not a verdict: the phase is set aside and reruns
 # (operator "merge and resume"); the sidecar's fix is in round 111.
 campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261213_005551_w2 16
+# 2026-12-13, the .56 line-up, read by hand (the R123 watchdog flagged them;
+# its local triage drafts said MODEL for all five): all model.
+# luna phase 4 ticket 18, glm phase 4 ticket 18: the security scenario saw a
+# connection closed outside the cap probe (src/verifier/sql/security.rs:
+# 459-481).
+campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261213_084024_w2 18
+campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261213_111809_w1 18
+# luna phase 4 ticket 20: its server never answered after a restart, twice in
+# the phase (the ticket-8 persistence restart, live.log:1552, and the
+# restart after perf, :2157), the container up with no output.
+campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261213_084024_w2 20
+# hy4-flash phase 4 ticket 19: the memory scenario's connection closed under
+# the cap, and a sentinel read drifted after a restart.
+campaign_sdb-sql_openrouter_tencent_hy4-flash_20261213_084024_w3 19
+# glm phase 3 ticket 15: no ./test.sh, then one that exits non-zero.
+campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261213_082022_w1 15
