@@ -800,3 +800,8 @@ not planned.
   (unit `sdb-lineuprest`): when the line-up grid ends, restart it (haiku,
   inkling-small and any rest), then qwen3.8-flash and nemotron on 2 lanes;
   each start checks a clean tree, no hold, no open verdict.
+- **2026-12-13 19:35 CET:** minimax phase 1 scored 0 (its ticket-0 build,
+  E0599, the budget spent); operator "1": confirmed, the hold released; its
+  phases 2-4 (zeros expected) and the lane's next career run when the grid
+  restarts (`sdb-lineuprest`). The CI omp flake's cause found (R118-2: an
+  unwritable /home/ubuntu on the runner).
