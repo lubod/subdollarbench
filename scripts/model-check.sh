@@ -77,7 +77,8 @@ refuse_beside_running() {
         own="$(sed -n 's#.*/\(sdb-[^/]*\.service\).*#\1#p' /proc/self/cgroup 2>/dev/null | head -1)"
     fi
     units="$(systemctl --user list-units 'sdb-*' --state=running --no-legend --no-pager 2>/dev/null \
-        | awk '{print $1}' | grep -v -x -F "${own:-__no_own_unit__}" | paste -sd' ' -)"
+        | awk '{print $1}' | grep -v -x -F "${own:-__no_own_unit__}" \
+        | grep -vE '^sdb-watchdog\.(service|timer)$' | paste -sd' ' -)"
     if [[ -n "$units" ]]; then
         echo "[model-check] FATAL: refusing beside running sdb-* units: $units" >&2
         return 1
@@ -813,6 +814,7 @@ EOF
         cat > "$dir/fakebin-own/systemctl" <<'EOF'
 #!/bin/sh
 echo "sdb-own.service loaded active running own check"
+echo "sdb-watchdog.service loaded active running the R123 watchdog"
 EOF
         chmod +x "$dir/fakebin/systemctl" "$dir/fakebin-own/systemctl"
         rc=0

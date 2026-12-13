@@ -1,0 +1,430 @@
+#!/usr/bin/env bash
+# R123: one read-only watchdog pass over the grids, cells, verdicts, board,
+# money and host; writes runs/watchdog/status.json and status.md and exits 1
+# when anything needs a human.
+#
+#   scripts/watchdog.sh                 one pass
+#   scripts/watchdog.sh --triage-check  score the triage endpoint on the known cases
+#   scripts/watchdog.sh --self-test     fixtures and a stub endpoint, no network
+#
+# W2: each open harness/unclear verdict gets a triage DRAFT from an
+# OpenAI-style endpoint (SDB_TRIAGE_URL, default the local llama-server on
+# 127.0.0.1:8000; SDB_TRIAGE=0 turns it off). A draft is advisory: this
+# script never writes docs/verdict-waivers.txt, a hold, a STOP or a ledger.
+# It writes only under its output directory.
+#
+# Inputs for tests (all optional): SDB_WATCHDOG_RUNS, SDB_WATCHDOG_OUT,
+# SDB_WATCHDOG_PORTAL, SDB_WATCHDOG_NOW (epoch), SDB_WATCHDOG_AUDIT_JSON (a
+# verdict-audit --json file), SDB_WATCHDOG_CREDITS (dollars left),
+# SDB_WATCHDOG_FREE_LEFT, SDB_WATCHDOG_CI (success|failure|in_progress),
+# SDB_WATCHDOG_GRIDS (lines "lanes worker_base age_min"), SDB_WATCHDOG_DISK
+# (percent), SDB_TRIAGE_CASES.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export SDB_WATCHDOG_ROOT="$ROOT"
+
+run_py() {
+    python3 -I - "$@" <<'PY'
+import datetime, glob, json, os, re, shutil, statistics, subprocess, sys, time, urllib.request
+
+ROOT = os.environ["SDB_WATCHDOG_ROOT"]
+RUNS = os.environ.get("SDB_WATCHDOG_RUNS", os.path.join(ROOT, "runs"))
+OUT = os.environ.get("SDB_WATCHDOG_OUT", os.path.join(RUNS, "watchdog"))
+PORTAL = os.environ.get("SDB_WATCHDOG_PORTAL", os.path.join(ROOT, "portal"))
+NOW = float(os.environ.get("SDB_WATCHDOG_NOW") or time.time())
+TRIAGE_URL = os.environ.get("SDB_TRIAGE_URL", "http://127.0.0.1:8000/v1/chat/completions")
+TRIAGE_ON = os.environ.get("SDB_TRIAGE", "1") != "0"
+CASES = os.environ.get("SDB_TRIAGE_CASES", os.path.join(ROOT, "scripts", "triage-cases.json"))
+mode = sys.argv[1] if len(sys.argv) > 1 else "pass"
+os.makedirs(OUT, exist_ok=True)
+STATE = os.path.join(OUT, "state.json")
+try:
+    state = json.load(open(STATE))
+except Exception:
+    state = {}
+lines = []  # (check, level, message)
+def add(check, level, msg):
+    lines.append({"check": check, "level": level, "msg": msg})
+
+SYS = ("You audit a benchmark. A candidate SQL server written by an AI model is graded by a "
+ "harness against SQLite (the reference). For one failed ticket, decide who is at fault: "
+ "MODEL (the candidate server's own bug: wrong answer, crash, lost data, bad protocol, its "
+ "own build or tests), HARNESS (the grader or infrastructure failed: proxy, spawn, timeout of "
+ "the harness itself, a wrong expectation), or UNCLEAR. Statements named zz_nocol are the "
+ "grader's deliberate unknown-column probe; a shrunk reproduction may omit a CREATE. "
+ 'Answer only JSON: {"verdict":"MODEL|HARNESS|UNCLEAR","reason":"one sentence"}')
+
+def evidence(cid, sid):
+    try:
+        j = json.load(open(os.path.join(RUNS, cid, "campaign.json")))
+    except Exception:
+        return None
+    for s in j.get("stages") or []:
+        if s.get("id") == sid and not s.get("passed"):
+            f = s.get("failure") or {}
+            return ("status: %s\nkind: %s\nline: %s\ndetail: %s\nharness_fault: %s" % (
+                s.get("status"), f.get("kind"), f.get("line"), (f.get("detail") or "")[:1100],
+                j.get("harness_fault")))[:1500]
+    return None
+
+def triage(cid, sid):
+    ev = evidence(cid, sid)
+    if ev is None:
+        return {"verdict": "?", "reason": "no evidence in campaign.json"}
+    body = {"messages": [{"role": "system", "content": SYS},
+                         {"role": "user", "content": "Ticket %d of a failed phase:\n%s" % (sid, ev)}],
+            "max_tokens": 160, "temperature": 0,
+            "chat_template_kwargs": {"enable_thinking": False}}
+    req = urllib.request.Request(TRIAGE_URL, data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    d = json.load(urllib.request.urlopen(req, timeout=180))
+    out = (d["choices"][0]["message"].get("content") or "").strip()
+    try:
+        return json.loads(out[out.index("{"):out.rindex("}") + 1])
+    except Exception:
+        return {"verdict": "?", "reason": out[:150]}
+
+if mode == "triage-check":
+    cases = json.load(open(CASES))
+    ok = 0
+    for c in cases:
+        try:
+            got = triage(c["campaign"], c["stage"]).get("verdict")
+        except Exception as e:
+            got = "unavailable (%s)" % e.__class__.__name__
+        hit = got == c["verdict"]
+        ok += hit
+        print("%-5s want %-7s got %-7s %s" % ("OK" if hit else "WRONG", c["verdict"], got, c.get("note", "")))
+    good = ok >= len(cases) - 1
+    json.dump({"score": ok, "of": len(cases), "reliable": good, "time": NOW},
+              open(os.path.join(OUT, "triage-check.json"), "w"))
+    print("score %d/%d%s" % (ok, len(cases), "" if good else " (drafts marked unreliable)"))
+    sys.exit(0 if good else 1)
+
+# ---- Grids: holds, STOPs, non-ok rows newer than the last pass.
+for f in sorted(glob.glob(os.path.join(RUNS, ".grid-hold*")) + glob.glob(os.path.join(RUNS, ".grid-stop.*"))):
+    first = (open(f).readline().strip() or "(empty)")[:160]
+    add("grids", "ALERT", "%s: %s" % (os.path.basename(f), first))
+last = float(state.get("last_pass") or (NOW - 6 * 3600))
+for led in sorted(glob.glob(os.path.join(RUNS, ".grid-*-ledger.tsv"))):
+    for row in open(led).read().splitlines()[1:]:
+        p = row.split("\t")
+        if len(p) < 9 or p[7] == "ok":
+            continue
+        try:
+            ts = datetime.datetime.fromisoformat(p[8].replace("Z", "+00:00")).timestamp()
+        except Exception:
+            continue
+        if ts > last:
+            add("grids", "ALERT", "%s: %s phase %s stopped '%s'" % (os.path.basename(led), p[1], p[2], p[7]))
+
+# ---- Cells: running ones, their life and pace.
+def status(d):
+    try:
+        return json.load(open(os.path.join(d, "status.json")))
+    except Exception:
+        return {}
+def health(d):
+    try:
+        return json.load(open(os.path.join(d, "health.json")))
+    except Exception:
+        return {}
+cells = [d for d in glob.glob(os.path.join(RUNS, "campaign_*")) if os.path.isdir(d)]
+running = []
+for d in cells:
+    if os.path.exists(os.path.join(d, "campaign.json")):
+        continue
+    if status(d).get("state") != "running" or NOW - os.path.getmtime(d) > 24 * 3600:
+        continue
+    log = os.path.join(d, "live.log")
+    idle = NOW - os.path.getmtime(log) if os.path.exists(log) else 1e9
+    if idle > 20 * 60:
+        add("cells", "ALERT", "%s: no log activity for %d min" % (os.path.basename(d), idle // 60))
+    else:
+        running.append(d)
+def model_of(d):
+    m = re.match(r"campaign_sdb-sql_(.+)_\d{8}_\d{6}_w\d+$", os.path.basename(d))
+    return m.group(1) if m else os.path.basename(d)
+finished_p50 = {}
+for d in cells:
+    if os.path.exists(os.path.join(d, "campaign.json")):
+        p50 = health(d).get("turn_secs_p50")
+        if p50:
+            finished_p50.setdefault(model_of(d), []).append(float(p50))
+for d in running:
+    h = health(d)
+    base = finished_p50.get(model_of(d))
+    if base and (h.get("turns") or 0) >= 20 and h.get("turn_secs_p50"):
+        med = statistics.median(base)
+        if float(h["turn_secs_p50"]) > 2.5 * med:
+            add("cells", "ALERT", "%s: %.0f s a turn, %.1fx its finished median %.0f s" % (
+                os.path.basename(d), h["turn_secs_p50"], h["turn_secs_p50"] / med, med))
+add("cells", "INFO", "%d running" % len(running))
+
+# ---- Lanes: a grid running one cell for 45+ minutes with more lanes.
+grids = os.environ.get("SDB_WATCHDOG_GRIDS")
+if grids is None:
+    gl = []
+    try:
+        ps = subprocess.run(["ps", "-eo", "etimes=,args="], capture_output=True, text=True).stdout
+        for l in ps.splitlines():
+            m = re.match(r"\s*(\d+)\s+bash scripts/grid\.sh (.*)", l)
+            if not m or "--self-test" in m.group(2) or "--rehearsal" in m.group(2):
+                continue
+            args = m.group(2)
+            lanes = int((re.search(r"--lanes (\d+)", args) or [0, 1])[1])
+            wb = int((re.search(r"--worker-base (\d+)", args) or [0, 1])[1])
+            gl.append((lanes, wb, int(m.group(1)) // 60))
+    except Exception:
+        pass
+    # The grid's lanes are subshells with the same command line: one grid
+    # per (lanes, worker base), its oldest process.
+    oldest = {}
+    for lanes, wb, age in gl:
+        oldest[(lanes, wb)] = max(age, oldest.get((lanes, wb), 0))
+    grids = "\n".join("%d %d %d" % (k[0], k[1], v) for k, v in sorted(oldest.items()))
+for g in [l for l in grids.splitlines() if l.strip()]:
+    lanes, wb, age = (int(x) for x in g.split())
+    live = sum(1 for d in running if any(d.endswith("_w%d" % w) for w in range(wb, wb + lanes)))
+    if lanes > 1 and live <= 1 and age > 45:
+        add("lanes", "ALERT", "a %d-lane grid (workers %d-%d, up %d min) runs %d cell(s): a canary that never opened the lanes, a lane ended by a guard, or an off-peak wait (see its journal)" % (lanes, wb, wb + lanes - 1, age, live))
+    elif live < lanes:
+        add("lanes", "INFO", "a %d-lane grid (workers %d-%d) runs %d cell(s)" % (lanes, wb, wb + lanes - 1, live))
+
+# ---- Verdicts, each with a triage draft.
+aj = os.environ.get("SDB_WATCHDOG_AUDIT_JSON")
+try:
+    if aj:
+        audit = json.load(open(aj))
+    else:
+        # Only the current rules: older seasons' open verdicts are history.
+        rules = re.search(r'RULES_VERSION: &str = "([^"]+)"',
+                          open(os.path.join(ROOT, "src", "report", "rules.rs")).read()).group(1)
+        out = subprocess.run([os.path.join(ROOT, "scripts", "verdict-audit.sh"), "--json",
+                              "--runs-dir", RUNS, "--rules", rules],
+                             capture_output=True, text=True, timeout=900).stdout
+        audit = json.loads(out)
+    open_f = [f for f in audit.get("findings") or []
+              if f.get("verdict") in ("harness", "unclear") and not f.get("waived") and f.get("stage") is not None]
+except Exception as e:
+    open_f = []
+    add("verdicts", "ALERT", "the audit did not run: %s" % e)
+cache_p = os.path.join(OUT, "triage-cache.json")
+try:
+    cache = json.load(open(cache_p))
+except Exception:
+    cache = {}
+try:
+    reliable = json.load(open(os.path.join(OUT, "triage-check.json"))).get("reliable", True)
+except Exception:
+    reliable = True
+drafts = []
+for f in open_f:
+    key = "%s:%s" % (f["campaign"], f["stage"])
+    draft = cache.get(key)
+    if draft is None and TRIAGE_ON:
+        try:
+            draft = triage(f["campaign"], f["stage"])
+            cache[key] = draft
+        except Exception:
+            draft = None
+    if not TRIAGE_ON:
+        note = "triage: off"
+    elif draft is None:
+        note = "triage: unavailable"
+    else:
+        note = "triage draft, not a verdict%s: %s, %s" % (
+            "" if reliable else " (UNRELIABLE: the last triage check failed)",
+            draft.get("verdict"), (draft.get("reason") or "")[:160])
+    add("verdicts", "ALERT", "%s ticket %s: %s (%s)" % (f["campaign"], f["stage"], f["verdict"], note))
+    drafts.append({"campaign": f["campaign"], "stage": f["stage"], "audit": f["verdict"], "draft": draft, "note": note})
+json.dump(cache, open(cache_p, "w"))
+if not open_f:
+    add("verdicts", "OK", "no open verdict")
+
+# ---- Board.
+idx = os.path.join(PORTAL, "index.html")
+fin = [os.path.getmtime(os.path.join(d, "campaign.json")) for d in cells
+       if os.path.exists(os.path.join(d, "campaign.json"))]
+if os.path.exists(idx):
+    html = open(idx, errors="replace").read()
+    newest = max(fin) if fin else 0
+    if newest - os.path.getmtime(idx) > 2 * 3600:
+        add("board", "ALERT", "portal/index.html is %d h older than the newest finished cell" % ((newest - os.path.getmtime(idx)) // 3600))
+    elif re.search(r"Careers\s*(<[^>]*>\s*)*0\s*(<[^>]*>\s*)*across", html) and fin:
+        add("board", "ALERT", "the board lists 0 careers while finished cells exist")
+    else:
+        add("board", "OK", "fresh")
+else:
+    add("board", "ALERT", "no portal/index.html")
+
+# ---- Money and quota (no key value is ever printed).
+def env_key(name):
+    try:
+        for l in open(os.path.join(ROOT, ".env")):
+            if l.startswith(name + "="):
+                return l.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+def api(path):
+    req = urllib.request.Request("https://openrouter.ai/api/v1/" + path,
+                                 headers={"Authorization": "Bearer " + env_key("OPENROUTER_API_KEY")})
+    return json.load(urllib.request.urlopen(req, timeout=20))["data"]
+try:
+    left = os.environ.get("SDB_WATCHDOG_CREDITS")
+    if left is None:
+        d = api("credits")
+        left = float(d["total_credits"]) - float(d["total_usage"])
+    left = float(left)
+    add("money", "ALERT" if left < 10 else "OK", "credit left $%.2f" % left)
+except Exception as e:
+    add("money", "INFO", "credit not read (%s)" % e.__class__.__name__)
+if any(":free" in os.path.basename(d) or "_free_" in os.path.basename(d) for d in running):
+    try:
+        fl = os.environ.get("SDB_WATCHDOG_FREE_LEFT")
+        fl = int(fl) if fl is not None else int(api("key")["free_model_daily_requests"]["remaining"])
+        add("money", "ALERT" if fl < 100 else "OK", "free requests left today: %d" % fl)
+    except Exception as e:
+        add("money", "INFO", "free quota not read (%s)" % e.__class__.__name__)
+
+# ---- Host.
+disk = os.environ.get("SDB_WATCHDOG_DISK")
+pct = float(disk) if disk else 100.0 * (lambda u: u.used / u.total)(shutil.disk_usage(ROOT))
+add("host", "ALERT" if pct > 90 else "OK", "disk %.0f%% used" % pct)
+ci = os.environ.get("SDB_WATCHDOG_CI")
+if ci is None:
+    try:
+        r = subprocess.run(["gh", "run", "list", "--branch", "master", "--limit", "1", "--json",
+                            "status,conclusion"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+        run = (json.loads(r.stdout or "[]") or [{}])[0]
+        ci = run.get("conclusion") or run.get("status") or "unknown"
+    except Exception:
+        ci = "unknown"
+add("host", "ALERT" if ci == "failure" else "OK" if ci == "success" else "INFO", "CI on master: %s" % ci)
+
+alerts = [l for l in lines if l["level"] == "ALERT"]
+stamp = datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+json.dump({"time": stamp, "alerts": len(alerts), "lines": lines, "triage": drafts},
+          open(os.path.join(OUT, "status.json"), "w"), indent=1)
+with open(os.path.join(OUT, "status.md"), "w") as f:
+    f.write("# Watchdog %s: %s\n\n" % (stamp, "%d alert(s)" % len(alerts) if alerts else "all clear"))
+    for l in lines:
+        f.write("- %s %s: %s\n" % (l["level"], l["check"], l["msg"]))
+state["last_pass"] = NOW
+json.dump(state, open(STATE, "w"))
+for l in lines:
+    if l["level"] != "OK":
+        print("[watchdog] %s %s: %s" % (l["level"], l["check"], l["msg"]))
+print("[watchdog] %s" % ("%d alert(s)" % len(alerts) if alerts else "all clear"))
+sys.exit(1 if alerts else 0)
+PY
+}
+
+self_test() {
+    local dir rc out stub_pid port
+    dir="$(mktemp -d)"
+    # shellcheck disable=SC2064
+    trap "rm -rf '$dir'; [[ -n \"\${stub_pid:-}\" ]] && kill \$stub_pid 2>/dev/null || true" RETURN
+    local runs="$dir/runs" portal="$dir/portal" now
+    now=$(date +%s)
+    mkdir -p "$runs" "$portal"
+    # A stub triage endpoint: MODEL for everything, unless the ticket text
+    # names a proxy or a spawn failure.
+    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+    python3 -I - "$port" "${STUB_MODE:-smart}" >/dev/null 2>&1 <<'PY' &
+import http.server, json, sys
+port, mode = int(sys.argv[1]), sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        text = body["messages"][-1]["content"]
+        v = "HARNESS" if mode == "smart" and ("proxy" in text or "spawn" in text) else "MODEL"
+        out = json.dumps({"choices": [{"message": {"content": json.dumps({"verdict": v, "reason": "stub"})}}]})
+        self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
+        self.wfile.write(out.encode())
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+PY
+    stub_pid=$!
+    sleep 0.5
+    # Fixtures: a hold, a STOP, a non-ok row, a stale running cell, a slow
+    # running cell (against a finished one), a clean running cell, a board.
+    echo "hold: career 4 phase 2: health: billed ratio 2.70" > "$runs/.grid-hold-x"
+    echo "STOP: career 1 phase 4 faulted twice" > "$runs/.grid-stop.grid-x-ledger"
+    printf 'career\tmodel\tphase\tworker\tcampaign_id\tpoints\tcost_usd\tstop\tts\tharness\tbilled_usd\n0\tm\t2\t1\tc\t0\t0\tharness fault\t%s\topencode\t0\n' \
+        "$(date -u -d @"$now" +%FT%TZ)" > "$runs/.grid-x-ledger.tsv"
+    mk() { mkdir -p "$runs/$1"; echo "$2" > "$runs/$1/status.json"; [[ -n "${3:-}" ]] && echo "$3" > "$runs/$1/health.json"; : > "$runs/$1/live.log"; }
+    mk campaign_sdb-sql_m_slow_20261213_010101_w1 '{"state":"running"}' '{"turns":40,"turn_secs_p50":100}'
+    mk campaign_sdb-sql_m_slow_20261212_010101_w1 '{"state":"done"}' '{"turns":40,"turn_secs_p50":20}'
+    echo '{"stages":[{"id":3,"passed":false,"status":"failed","failure":{"kind":"own_stage","line":"billing proxy exited mid-run"}}],"harness_fault":"billing proxy exited mid-run"}' \
+        > "$runs/campaign_sdb-sql_m_slow_20261212_010101_w1/campaign.json"
+    mk campaign_sdb-sql_m_ok_20261213_010101_w2 '{"state":"running"}' '{"turns":40,"turn_secs_p50":20}'
+    mk campaign_sdb-sql_m_stale_20261213_010101_w3 '{"state":"running"}'
+    touch -d "@$((now - 3600))" "$runs/campaign_sdb-sql_m_stale_20261213_010101_w3/live.log"
+    echo '<html>Careers <b>0</b> across 0 models</html>' > "$portal/index.html"
+    echo '{"findings":[{"campaign":"campaign_sdb-sql_m_slow_20261212_010101_w1","stage":3,"verdict":"unclear","waived":false},{"campaign":"x","stage":5,"verdict":"unclear","waived":true}]}' > "$dir/audit.json"
+    export SDB_WATCHDOG_RUNS="$runs" SDB_WATCHDOG_OUT="$dir/out" SDB_WATCHDOG_PORTAL="$portal" \
+        SDB_WATCHDOG_NOW="$now" SDB_WATCHDOG_AUDIT_JSON="$dir/audit.json" SDB_WATCHDOG_CREDITS=5 \
+        SDB_WATCHDOG_CI=failure SDB_WATCHDOG_DISK=95 SDB_WATCHDOG_GRIDS="3 1 60" \
+        SDB_TRIAGE_URL="http://127.0.0.1:$port/v1/chat/completions"
+    local before; before=$(find "$ROOT" -newer "$runs" -type f -not -path '*/target/*' -not -path '*/.git/*' 2>/dev/null | wc -l)
+    rc=0; out="$(run_py pass 2>&1)" || rc=$?
+    [[ "$rc" -eq 1 ]] || { echo "[self-test] the pass did not exit 1 (rc=$rc): $out" >&2; return 1; }
+    for want in ".grid-hold-x: hold: career 4" ".grid-stop.grid-x-ledger: STOP" "phase 2 stopped 'harness fault'" \
+        "m_stale_20261213_010101_w3: no log activity" "m_slow_20261213_010101_w1: 100 s a turn" \
+        "the board lists 0 careers" "credit left \$5.00" "disk 95% used" "CI on master: failure" \
+        "triage draft, not a verdict: HARNESS"; do
+        grep -qF -- "$want" "$dir/out/status.md" || { echo "[self-test] missing: $want" >&2; cat "$dir/out/status.md" >&2; return 1; }
+    done
+    if grep -qE "m_ok_20261213|ticket 5" "$dir/out/status.md"; then
+        echo "[self-test] a clean cell or a waived verdict raised an alert" >&2; return 1; fi
+    grep -q '"draft"' "$dir/out/status.json" || { echo "[self-test] no draft in status.json" >&2; return 1; }
+    echo "[self-test] every fixture problem is an ALERT; the clean cell and the waived verdict are not; the draft is in both files"
+    # Unreachable endpoint: the checks still run, the draft says unavailable.
+    rm -f "$dir/out/triage-cache.json"
+    SDB_TRIAGE_URL="http://127.0.0.1:9/none" run_py pass >/dev/null 2>&1 || true
+    grep -q "triage: unavailable" "$dir/out/status.md" || { echo "[self-test] no 'triage: unavailable'" >&2; return 1; }
+    echo "[self-test] an unreachable endpoint leaves 'triage: unavailable'"
+    # Nothing outside the output dir was written.
+    local after; after=$(find "$ROOT" -newer "$runs" -type f -not -path '*/target/*' -not -path '*/.git/*' 2>/dev/null | wc -l)
+    [[ "$after" -eq "$before" ]] || { echo "[self-test] files changed outside the output dir" >&2; return 1; }
+    # W3: the triage check on fixture cases; the stub that answers MODEL to
+    # all scores 1 of 2 here and exits 1.
+    cat > "$dir/cases.json" <<EOF
+[{"campaign":"campaign_sdb-sql_m_slow_20261212_010101_w1","stage":3,"verdict":"HARNESS","note":"proxy"},
+ {"campaign":"campaign_sdb-sql_m_slow_20261212_010101_w1","stage":3,"verdict":"HARNESS","note":"proxy again"},
+ {"campaign":"campaign_sdb-sql_m_slow_20261212_010101_w1","stage":3,"verdict":"HARNESS","note":"proxy thrice"}]
+EOF
+    rc=0; SDB_TRIAGE_CASES="$dir/cases.json" run_py triage-check >/dev/null 2>&1 || rc=$?
+    [[ "$rc" -eq 0 ]] || { echo "[self-test] the smart stub failed the triage check" >&2; return 1; }
+    kill "$stub_pid" 2>/dev/null; wait "$stub_pid" 2>/dev/null || true
+    STUB_MODE=dumb python3 -I - "$port" dumb >/dev/null 2>&1 <<'PY' &
+import http.server, json, sys
+port = int(sys.argv[1])
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        out = json.dumps({"choices": [{"message": {"content": "{\"verdict\":\"MODEL\",\"reason\":\"stub\"}"}}]})
+        self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
+        self.wfile.write(out.encode())
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+PY
+    stub_pid=$!
+    sleep 0.5
+    rc=0; SDB_TRIAGE_CASES="$dir/cases.json" run_py triage-check >/dev/null 2>&1 || rc=$?
+    [[ "$rc" -eq 1 ]] || { echo "[self-test] an all-MODEL stub passed the triage check" >&2; return 1; }
+    rm -f "$dir/out/triage-cache.json"
+    run_py pass >/dev/null 2>&1 || true
+    grep -q "UNRELIABLE" "$dir/out/status.md" || { echo "[self-test] drafts not marked unreliable after a failed check" >&2; return 1; }
+    echo "[self-test] the triage check passes the right stub, fails the all-MODEL one, and marks drafts unreliable"
+    echo "RESULT: PASS (watchdog self-test)"
+}
+
+case "${1:-}" in
+    --self-test) self_test ;;
+    --triage-check) run_py triage-check ;;
+    "") run_py pass ;;
+    *) sed -n '2,22p' "$0"; exit 2 ;;
+esac

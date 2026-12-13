@@ -5393,6 +5393,12 @@ fn r90_grid_case(name: &str) {
     assert!(status.success(), "grid case {name} failed:\n{out}\n{err}");
 }
 
+/// R123 W5: a model with a price override holds only above 3.5x list.
+#[test]
+fn r123_w5_override_ratio() {
+    r90_grid_case("r123_w5_override_ratio");
+}
+
 /// R118 G1: `grid.sh --worker-base` moves every lane, the canary and the
 /// dry run, and refuses a base that leaves workers 1-7.
 #[test]
