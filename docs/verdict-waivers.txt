@@ -140,3 +140,9 @@ campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261214_073613_w2 16
 # 11:56:58Z), so the container could not exec it ("start.sh: cannot execute:
 # required file not found"); the build itself was ok.
 campaign_sdb-sql_openrouter_thinkingmachines_inkling-2-mini_20261214_114216_w1 0
+# 2026-12-14, qwen3.8-flash .56 phase 1 ticket 0: HARNESS, not the model; not
+# scored (operator: "skip qwen 3.8"). The provider refused every request:
+# "Only one of reasoning.effort and reasoning.max_tokens can be specified"
+# (R123-3); $0 spent. The phase stays hidden and its ledger row stays
+# "harness fault", so the grid skips the career until R123-3 is fixed.
+campaign_sdb-sql_openrouter_qwen_qwen3.8-flash_20261214_114215_w3 0

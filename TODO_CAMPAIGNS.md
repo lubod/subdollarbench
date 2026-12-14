@@ -823,3 +823,10 @@ not planned.
   w1, minimax at off-peak on w2); `sdb-lineupb` runs qwen3.8-flash then nemotron
   on w3 (own ledger). Haiku 70.0, inkling-small 24.0. Next: a grid that hands
   the next career to any free lane (a later round).
+- **2026-12-14 17:40 CET (operator "confirm ink-mini, skip qwen 3.8"):**
+  inkling-mini's phase-1 zero (its own `#!/bin/bin/sh`) confirmed: row `ok`,
+  unhidden, hold removed; its phases 2-4 run when `sdb-lineupa` (minimax
+  phases 2-4) ends (`sdb-lineupafter`). qwen3.8-flash skipped: a harness fault
+  (R123-3), not scored, hidden, its row stays `harness fault` so the grid skips
+  it; nemotron runs now on w3 (`sdb-lineupb`). Holds backed up in
+  `.git/sdb-gates/holds/`.
