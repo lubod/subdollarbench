@@ -815,3 +815,11 @@ not planned.
   (automation `aut_2734050f3001nDPMoIhni31MH6`): reports new alerts, settles
   only clearly model-caused verdicts and restarts a chain stopped on one;
   everything else waits for the operator.
+- **2026-12-14 12:42 CET (operator "go"):** two workers idled because the grid's
+  lanes are static (`idx % LANES`, `scripts/grid.sh:1165`): lane 0 held minimax
+  (off-peak wait to 16:00 CET) with inkling-mini behind it. Stopped
+  `sdb-lineuprest` (no cell ran) and split it (`runs/chain-lineup-split.sh`):
+  `sdb-lineupa` runs the same careers and ledger on 2 lanes (inkling-mini now on
+  w1, minimax at off-peak on w2); `sdb-lineupb` runs qwen3.8-flash then nemotron
+  on w3 (own ledger). Haiku 70.0, inkling-small 24.0. Next: a grid that hands
+  the next career to any free lane (a later round).
