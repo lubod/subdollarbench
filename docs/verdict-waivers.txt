@@ -129,3 +129,9 @@ campaign_sdb-sql_openrouter_deepseek_deepseek-v4.1-flash-1017_20261213_150437_w3
 # not parse ("unexpected closing delimiter", :6991); the audit's compile
 # pattern wants an error code (R123-1).
 campaign_sdb-sql_openrouter_deepseek_deepseek-v4.1-flash-1017_20261213_161832_w3 11
+# 2026-12-14, haiku .56 phase 4 ticket 16 (operator: "waive"): model. During
+# the ticket-16 checks its server, still logging "listening", answered none of
+# the sentinel reads for tickets 6-15 ("no answer within 10s") nor the
+# restart probe (live.log:160-190); it answered again later in the phase. A
+# hang under the memory-limited workload; other models pass the ticket.
+campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261214_073613_w2 16
