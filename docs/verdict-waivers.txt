@@ -125,3 +125,7 @@ campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261213_082022_w1 15
 # table was gone (ERR no_table; expected 8 rows); the watchdog's local draft
 # said MODEL.
 campaign_sdb-sql_openrouter_deepseek_deepseek-v4.1-flash-1017_20261213_150437_w3 11
+# 2026-12-14, deepseek .56 phase 4 ticket 11: model. Its own src/main.rs did
+# not parse ("unexpected closing delimiter", :6991); the audit's compile
+# pattern wants an error code (R123-1).
+campaign_sdb-sql_openrouter_deepseek_deepseek-v4.1-flash-1017_20261213_161832_w3 11
