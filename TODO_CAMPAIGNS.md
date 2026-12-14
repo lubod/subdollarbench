@@ -805,3 +805,13 @@ not planned.
   phases 2-4 (zeros expected) and the lane's next career run when the grid
   restarts (`sdb-lineuprest`). The CI omp flake's cause found (R118-2: an
   unwritable /home/ubuntu on the runner).
+- **2026-12-14 07:30 CET:** the restart chain had stopped at 19:22 CET on one open
+  verdict (deepseek phase 4 t11, its own parse error; R123-1) and nothing ran
+  for 12 h while the watchdog alerted to no one (R123-2). Waived; the chain
+  restarted without the canary wait (its canary passed in this grid on
+  12-12; lane 0's minimax waits for off-peak until 16:00 CET). haiku phase 3
+  runs. Line-up so far: hy4-flash 69.0, luna 62.8, deepseek 61.0, glm 45.2.
+  Operator "schedule it": an hourly reviewer check of the watchdog status
+  (automation `aut_2734050f3001nDPMoIhni31MH6`): reports new alerts, settles
+  only clearly model-caused verdicts and restarts a chain stopped on one;
+  everything else waits for the operator.
