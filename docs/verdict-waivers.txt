@@ -135,3 +135,8 @@ campaign_sdb-sql_openrouter_deepseek_deepseek-v4.1-flash-1017_20261213_161832_w3
 # restart probe (live.log:160-190); it answered again later in the phase. A
 # hang under the memory-limited workload; other models pass the ticket.
 campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261214_073613_w2 16
+# 2026-12-14, inkling-2-mini .56 phase 1 ticket 0: model. It wrote its own
+# start.sh with the shebang "#!/bin/bin/sh" (live.log:132, its write call at
+# 11:56:58Z), so the container could not exec it ("start.sh: cannot execute:
+# required file not found"); the build itself was ok.
+campaign_sdb-sql_openrouter_thinkingmachines_inkling-2-mini_20261214_114216_w1 0
