@@ -146,3 +146,6 @@ campaign_sdb-sql_openrouter_thinkingmachines_inkling-2-mini_20261214_114216_w1 0
 # (R123-3); $0 spent. The phase stays hidden and its ledger row stays
 # "harness fault", so the grid skips the career until R123-3 is fixed.
 campaign_sdb-sql_openrouter_qwen_qwen3.8-flash_20261214_114215_w3 0
+# 2026-12-14, minimax .56 phase 3 ticket 4 (catch-up): model. Its own build
+# failed, error[E0308] mismatched types (live.log:263), breaking tickets 0,1,3.
+campaign_sdb-sql_openrouter_minimax_minimax-m3.1-flash_20261214_180151_w2 4
