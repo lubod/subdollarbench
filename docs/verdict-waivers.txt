@@ -159,3 +159,9 @@ campaign_sdb-sql_openrouter_minimax_minimax-m3.1-flash_20261214_180151_w2 15
 # 8,192 completion tokens, all reasoning (R123-4), before any code; hidden,
 # its row "harness fault", so the grid skips it until R123-4 is fixed.
 campaign_sdb-sql_openrouter_nvidia_nemotron-3.5-super-vl_20261214_165213_w3 0
+# 2026-12-15, inkling-2-mini .56 phase 2 ticket 0 (catch-up): model. It spent
+# its whole $0.07 ticket-0 budget probing the reference with nc (43 calls,
+# every one finish_reason tool_calls, none cut at a length cap; no write or
+# edit call), so no Cargo.toml existed at grading and no repair round was
+# affordable (live.log "[LIMIT] ... $-0.0086 left").
+campaign_sdb-sql_openrouter_thinkingmachines_inkling-2-mini_20261215_070653_w1 0
