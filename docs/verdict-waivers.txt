@@ -149,3 +149,13 @@ campaign_sdb-sql_openrouter_qwen_qwen3.8-flash_20261214_114215_w3 0
 # 2026-12-14, minimax .56 phase 3 ticket 4 (catch-up): model. Its own build
 # failed, error[E0308] mismatched types (live.log:263), breaking tickets 0,1,3.
 campaign_sdb-sql_openrouter_minimax_minimax-m3.1-flash_20261214_180151_w2 4
+# 2026-12-15, minimax .56 phase 3 ticket 15 (operator: "accept minimax"): not
+# the model's failure and not lost work: its ./test.sh ran green twice, then
+# the sensitivity check could not decide because every reverted copy failed
+# to compile (live.log:2408-2426); the phase's 0.4 stands and phase 4 runs.
+campaign_sdb-sql_openrouter_minimax_minimax-m3.1-flash_20261214_180151_w2 15
+# 2026-12-15, nemotron-3.5-super-vl .56 phase 1 ticket 0: HARNESS, not scored
+# (operator: "skip nemotron"). Both rounds ended on a call cut at exactly
+# 8,192 completion tokens, all reasoning (R123-4), before any code; hidden,
+# its row "harness fault", so the grid skips it until R123-4 is fixed.
+campaign_sdb-sql_openrouter_nvidia_nemotron-3.5-super-vl_20261214_165213_w3 0

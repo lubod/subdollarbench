@@ -830,3 +830,10 @@ not planned.
   (R123-3), not scored, hidden, its row stays `harness fault` so the grid skips
   it; nemotron runs now on w3 (`sdb-lineupb`). Holds backed up in
   `.git/sdb-gates/holds/`.
+- **2026-12-15 07:40 CET (operator "accept minimax, skip nemotron"):** minimax
+  phase 3 (0.4; its ticket-15 sensitivity check undecidable because every
+  reverted copy failed to compile) accepted: row `ok`, unhidden, phase 4 at
+  off-peak. nemotron skipped like qwen3.8 (R123-4, the 8,192-token cap): hidden,
+  row `harness fault`. Holds and the line-up STOP backed up and cleared; the
+  line-up grid restarted on 2 lanes (inkling-mini phases 2-4 now, minimax
+  phase 4 at 16:00 CET). Nothing ran 20:22-07:40 CET waiting for this.
