@@ -165,3 +165,8 @@ campaign_sdb-sql_openrouter_nvidia_nemotron-3.5-super-vl_20261214_165213_w3 0
 # edit call), so no Cargo.toml existed at grading and no repair round was
 # affordable (live.log "[LIMIT] ... $-0.0086 left").
 campaign_sdb-sql_openrouter_thinkingmachines_inkling-2-mini_20261215_070653_w1 0
+# 2026-12-15, inkling-2-mini .56 phase 3 ticket 0 (catch-up): model, as in
+# phase 2. It spent its $0.03 ticket-0 budget on 27 calls (every one
+# finish_reason tool_calls, no length cap) with no write or edit call, so no
+# Cargo.toml existed at grading ("[LIMIT] ... $-0.0008 left").
+campaign_sdb-sql_openrouter_thinkingmachines_inkling-2-mini_20261215_071754_w1 0
