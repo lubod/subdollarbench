@@ -5704,7 +5704,10 @@ fn r125_g4_run_audit_phase_zero_labels() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(out.status.success(), "{text}");
-    assert!(text.contains("RESULT: PASS (run-audit self-test)"), "{text}");
+    assert!(
+        text.contains("RESULT: PASS (run-audit self-test)"),
+        "{text}"
+    );
 }
 
 /// R103 E3: the free pilot's quota self-test stops and resumes a phase.
