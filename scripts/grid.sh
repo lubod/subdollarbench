@@ -4805,12 +4805,12 @@ SH
     unset SDB_FAKE_HEALTH SDB_FAKE_LIVE_SLEEP SDB_GRID_HEALTH_POLL SDB_GRID_CANARY
     unset SDB_FAKE_PREFIX SDB_RUNS_DIR
 
-    r96_z1_zoo_mismatch_fails_the_rehearsal
-    r96_z3_rehearsal_waits_at_peak
-    r96_z4_paid_grid_needs_a_canary
     r125_g1_shared_queue
     r125_g2_hold_ok_resumes
     r125_g2_hold_skip
+    r96_z1_zoo_mismatch_fails_the_rehearsal
+    r96_z3_rehearsal_waits_at_peak
+    r96_z4_paid_grid_needs_a_canary
 
     echo "RESULT: PASS (grid self-test)"
 }
