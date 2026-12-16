@@ -2,14 +2,17 @@
 # R68 F3 (DECISIONS #28): the pre-grid model check.
 #
 # One tiny call through the sandbox's opencode (the same image and CLI the
-# cells use), then OpenRouter's proxy and session db. It passes only when
-# opencode sent exactly the requested id, OpenRouter served the model's
-# canonical_slug exactly (not a prefix), the record's provider is the pin,
-# and the bill is within 1.25x of the snapshot price for the record's own
-# native token counts (prompt, cached, completion and cache writes) with
-# all four snapshot rates.
+# cells use) at the effort the career will use (--effort, default the grid's
+# high, or SDB_CELL_EFFORT), then OpenRouter's proxy, session db and
+# generation record. It passes only when opencode sent exactly the requested
+# id, OpenRouter served the model's canonical_slug exactly (not a prefix),
+# the record's provider is the pin, the bill is within 1.25x of the snapshot
+# price for the record's own native token counts (prompt, cached, completion
+# and cache writes) with all four snapshot rates, no call ended at
+# finish_reason length (the completion cap) and no provider.invalid-request
+# error occurred.
 #
-# Usage: scripts/model-check.sh [--harness opencode] <model>
+# Usage: scripts/model-check.sh [--harness opencode] [--effort LEVEL] <model>
 #        scripts/model-check.sh [--harness opencode] --slug <model>
 #        scripts/model-check.sh [--harness opencode] --record <model>
 #        scripts/model-check.sh --self-test
@@ -30,9 +33,11 @@
 # Test hooks (used by --self-test; no network, no Docker):
 #   SDB_MODEL_CHECK_DIR               record directory
 #   SDB_MODEL_CHECK_IMAGE_DIGEST      image digest instead of docker inspect
+#   SDB_MODEL_CHECK_GENERATION_JSON   a canned generation response
 #   SDB_MODEL_CHECK_MODELS_JSON       a canned /api/v1/models response
 #   SDB_MODEL_CHECK_OPENCODE_DB       a canned opencode session db
 #   SDB_MODEL_CHECK_OPENCODE_PROXY_LOG a canned opencode proxy log
+#   SDB_MODEL_CHECK_OPENCODE_EVENTS   a canned opencode events file
 #   SDB_MODEL_CHECK_ENDPOINTS_JSON    a canned /api/v1/models/<id>/endpoints
 #   SDB_MODEL_CHECK_ENDPOINTS_RC      make that canned call fail
 #   SDB_MODEL_CHECK_NOW               the fake clock for the peak gate
@@ -172,7 +177,13 @@ cfg = {
     "model": "openrouter/" + model_id,
     "small_model": "openrouter/" + model_id,
     "providers": {"openrouter": {"models": {model_id: {
-        "variants": [{"id": "low", "settings": {"reasoning": {"effort": "low"}}}]}}}},
+        "variants": [
+            {"id": "low", "settings": {"reasoning": {"effort": "low"}}},
+            {"id": "high", "settings": {"reasoning": {"effort": "high"}}},
+            {"id": "max", "settings": {"reasoning": {"effort": "max"}}},
+            {"id": "medium", "settings": {"reasoning": {"effort": "medium"}}},
+            {"id": "xhigh", "settings": {"reasoning": {"effort": "xhigh"}}},
+        ]}}}},
 }
 if base_url:
     cfg["providers"]["openrouter"]["settings"] = {"baseURL": base_url}
@@ -183,6 +194,90 @@ print(json.dumps(cfg))
 PY
 }
 
+# R124 O4: the effort maps to the same #variant the runner sends
+# (src/sandbox/opencode.rs's variant_for_effort). Other levels stay
+# prose-only (no suffix).
+opencode_variant_for_effort() {
+    local e
+    e="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    case "$e" in
+        low|medium|high|xhigh|max) printf '%s' "$e" ;;
+        ""|default|auto) printf '%s' "high" ;;
+        *) printf '' ;;
+    esac
+}
+
+opencode_model_arg() {
+    local id="$1" variant
+    variant="$(opencode_variant_for_effort "$2")"
+    if [[ -n "$variant" ]]; then
+        printf 'openrouter/%s#%s' "$id" "$variant"
+    else
+        printf 'openrouter/%s' "$id"
+    fi
+}
+
+# R124 O4: provider.invalid-request errors in the positive run's events
+# (R123-3's recorded qwen3.8 error). One "provider.invalid-request[: msg]"
+# line per distinct error.
+opencode_provider_errors() {
+    python3 - "$@" <<'PY'
+import json, sys
+seen = []
+for path in sys.argv[1:]:
+    if not path:
+        continue
+    try:
+        lines = open(path, errors="replace")
+    except OSError:
+        continue
+    for raw in lines:
+        raw = raw.strip()
+        i = raw.find("{")
+        if i < 0:
+            continue
+        try:
+            v = json.loads(raw[i:])
+        except Exception:
+            continue
+        err = v.get("error") if isinstance(v, dict) else None
+        if isinstance(err, dict) and err.get("type") == "provider.invalid-request":
+            msg = err.get("message") or ""
+            text = "provider.invalid-request" + (": %s" % msg if msg else "")
+            if text not in seen:
+                seen.append(text)
+for t in seen:
+    print(t)
+PY
+}
+
+# R124 O4: read one call's OpenRouter generation record, retrying briefly
+# (the record can lag the call).
+fetch_generation_record() {
+    local id="$1" out="$2" attempt rc
+    for attempt in $(seq 1 10); do
+        set +e
+        printf 'header = "Authorization: Bearer %s"\n' "$key" \
+            | curl -sS -K - -G https://openrouter.ai/api/v1/generation \
+                --data-urlencode "id=$id" -o "$out"
+        rc=$?
+        set -e
+        if [[ "$rc" -eq 0 ]] && python3 - "$out" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1])).get("data") or {}
+except Exception:
+    raise SystemExit(1)
+raise SystemExit(0 if d.get("id") else 1)
+PY
+        then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
 usage() {
     sed -n '1,/^set -euo pipefail$/p' "$0" | sed '$d' >&2
     exit 2
@@ -191,12 +286,16 @@ usage() {
 mode=check
 model=""
 harness="${SDB_MODEL_CHECK_HARNESS:-opencode}"
+effort="${SDB_MODEL_CHECK_EFFORT:-${SDB_CELL_EFFORT:-high}}"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --self-test) mode=self-test; shift ;;
         --harness)
             [[ $# -ge 2 ]] || { echo "[model-check] --harness needs opencode" >&2; exit 2; }
             harness="$2"; shift 2 ;;
+        --effort)
+            [[ $# -ge 2 ]] || { echo "[model-check] --effort needs a level" >&2; exit 2; }
+            effort="$2"; shift 2 ;;
         --slug)
             [[ $# -ge 2 ]] || { echo "[model-check] --slug needs a model" >&2; exit 2; }
             mode=slug; model="$2"; shift 2 ;;
@@ -270,7 +369,8 @@ if [[ "$mode" == "self-test" ]]; then
  {"id":"tencent/hy4","canonical_slug":"tencent/hy4-20261104"},
  {"id":"z-ai/glm-5.3","canonical_slug":"z-ai/glm-5.3-20260101"},
  {"id":"deepseek/deepseek-v4.1-flash-1017","canonical_slug":"deepseek/deepseek-v4.1-flash-20261017"},
- {"id":"meta/muse-ember-1.1:free","canonical_slug":"meta/muse-ember-1.1-20261201"}
+ {"id":"meta/muse-ember-1.1:free","canonical_slug":"meta/muse-ember-1.1-20261201"},
+ {"id":"nvidia/nemotron-3.5-super-vl","canonical_slug":"nvidia/nemotron-3.5-super-vl-20261015"}
 ]}
 JSON
         export SDB_MODEL_CHECK_MODELS_JSON="$dir/models.json"
@@ -717,6 +817,79 @@ EOF
             echo "[self-test] the record path is not the model-check slug" >&2; exit 1; }
         echo "[self-test] the slug and record path are stable"
 
+        # R124 O4: the effort maps to the runner's #variant suffix.
+        [[ "$(opencode_model_arg openai/gpt-6-luna-pro high)" == "openrouter/openai/gpt-6-luna-pro#high" ]] || {
+            echo "[self-test] high effort did not map to #high" >&2; exit 1; }
+        [[ "$(opencode_model_arg openai/gpt-6-luna-pro xhigh)" == "openrouter/openai/gpt-6-luna-pro#xhigh" ]] || {
+            echo "[self-test] xhigh effort did not map to #xhigh" >&2; exit 1; }
+        [[ "$(opencode_model_arg openai/gpt-6-luna-pro auto)" == "openrouter/openai/gpt-6-luna-pro#high" ]] || {
+            echo "[self-test] auto effort did not map to #high" >&2; exit 1; }
+        [[ "$(opencode_model_arg openai/gpt-6-luna-pro minimal)" == "openrouter/openai/gpt-6-luna-pro" ]] || {
+            echo "[self-test] minimal effort should stay prose-only" >&2; exit 1; }
+        cfg="$(opencode_config_json "openai/gpt-6-luna-pro" "")"
+        python3 - "$cfg" <<'PY' || { echo "[self-test] the opencode config lacks the effort variants" >&2; exit 1; }
+import json, sys
+cfg = json.loads(sys.argv[1])
+ids = [v["id"] for v in cfg["providers"]["openrouter"]["models"]["openai/gpt-6-luna-pro"]["variants"]]
+assert ids == ["low", "high", "max", "medium", "xhigh"], ids
+PY
+        echo "[self-test] the effort maps to the runner's variant and the config carries them"
+
+        # R124 O4: the recorded qwen3.8 provider.invalid-request error fails
+        # the check naming the error (the provider refuses the request).
+        qwen_events="$dir/qwen-events.jsonl"
+        cat > "$qwen_events" <<'JSON'
+{"type":"error","error":{"type":"provider.invalid-request","message":"Only one of \"reasoning.effort\" and \"reasoning.max_tokens\" can be specified","status":400}}
+JSON
+        rc=0
+        out="$(SDB_MODEL_CHECK_SKIP_BESIDE=1 \
+            SDB_MODEL_CHECK_OPENCODE_DB="$dir/oc-pass.db" \
+            SDB_MODEL_CHECK_OPENCODE_PROXY_LOG="$oc_proxy_one" \
+            SDB_MODEL_CHECK_OPENCODE_EVENTS="$qwen_events" \
+            SDB_MODEL_CHECK_USAGE_BEFORE=0 \
+            SDB_MODEL_CHECK_USAGE_AFTER="$(settled_series 0.000015)" \
+            "$ROOT/scripts/model-check.sh" --harness opencode --effort high \
+            "openrouter/openai/gpt-6-luna-pro" 2>&1)" || rc=$?
+        [[ "$rc" -ne 0 ]] || {
+            echo "[self-test] a provider.invalid-request error passed the check: $out" >&2; exit 1; }
+        qwen_rec="$(oc_record "openrouter/openai/gpt-6-luna-pro")"
+        grep -q 'RESULT: FAIL' "$qwen_rec" || {
+            echo "[self-test] the provider.invalid-request record is not a FAIL" >&2
+            cat "$qwen_rec" >&2; exit 1; }
+        grep -q 'provider.invalid-request: Only one of' "$qwen_rec" || {
+            echo "[self-test] the FAIL does not name the provider.invalid-request error" >&2
+            cat "$qwen_rec" >&2; exit 1; }
+        echo "[self-test] a provider.invalid-request error fails naming the recorded qwen3.8 error"
+
+        # R124 O4: a call ending at finish_reason length fails, naming the
+        # completion cap (the recorded nemotron generation).
+        nemotron_gen="$dir/nemotron-generation.json"
+        cat > "$nemotron_gen" <<'JSON'
+{"data":{"created_at":"2026-12-14T16:55:26.343Z","model":"nvidia/nemotron-3.5-super-vl-20261015","streamed":true,"tokens_prompt":28994,"tokens_completion":8070,"native_tokens_prompt":54692,"native_tokens_completion":8192,"native_tokens_cached":53360,"native_tokens_reasoning":8192,"finish_reason":"length","native_finish_reason":"length","usage":0.00511724,"total_cost":0.00511724,"provider_name":"CoreWeave","id":"gen-1797267326-pKIk2CJsb5NDu8e0sjPp","request_id":"req-1797267326-ZcexQC2iOLU9CbAZhUkp"}}
+JSON
+        oc_proxy_nem="$dir/oc-proxy-nem.jsonl"
+        printf '%s\n' '{"path":"/api/v1/chat/completions","id":"gen-1797267326-pKIk2CJsb5NDu8e0sjPp","model":"nvidia/nemotron-3.5-super-vl","usage":{"prompt_tokens":100,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}},"cost":0.0000197,"status":200}' > "$oc_proxy_nem"
+        make_oc_db "$dir/oc-nem.db" openrouter 0.0000197 100 10 "nvidia/nemotron-3.5-super-vl"
+        rc=0
+        out="$(SDB_MODEL_CHECK_SKIP_BESIDE=1 \
+            SDB_MODEL_CHECK_OPENCODE_DB="$dir/oc-nem.db" \
+            SDB_MODEL_CHECK_OPENCODE_PROXY_LOG="$oc_proxy_nem" \
+            SDB_MODEL_CHECK_GENERATION_JSON="$nemotron_gen" \
+            SDB_MODEL_CHECK_USAGE_BEFORE=0 \
+            SDB_MODEL_CHECK_USAGE_AFTER="$(settled_series 0.0000197)" \
+            "$ROOT/scripts/model-check.sh" --harness opencode --effort high \
+            "openrouter/nvidia/nemotron-3.5-super-vl" 2>&1)" || rc=$?
+        [[ "$rc" -ne 0 ]] || {
+            echo "[self-test] a call ending at length passed the check: $out" >&2; exit 1; }
+        nem_rec="$(oc_record "openrouter/nvidia/nemotron-3.5-super-vl")"
+        grep -q 'finish_reason length' "$nem_rec" || {
+            echo "[self-test] the length FAIL does not name finish_reason length" >&2
+            cat "$nem_rec" >&2; exit 1; }
+        grep -q '8192' "$nem_rec" || {
+            echo "[self-test] the length FAIL does not name the 8192 cap" >&2
+            cat "$nem_rec" >&2; exit 1; }
+        echo "[self-test] a call ending at length fails naming the 8192 cap (the recorded nemotron generation)"
+
         # R124 O2: --harness omp and SDB_MODEL_CHECK_HARNESS=omp are refused
         # with one retirement line.
         local hrc hout
@@ -919,8 +1092,10 @@ usage_query() {
 
 opencode_check() {
     local db="${SDB_MODEL_CHECK_OPENCODE_DB:-}" run_dir="$work/opencode"
-    local events="$work/opencode-events.json" log="$work/opencode.log" rc=0
+    local events="${SDB_MODEL_CHECK_OPENCODE_EVENTS:-$work/opencode-events.json}" log="$work/opencode.log" rc=0
     local usage_before usage_after bill
+    local model_arg generations="$work/opencode-generations.jsonl"
+    model_arg="$(opencode_model_arg "$id" "$effort")"
     # R83 F4: every request goes through a local logging proxy (the
     # config's baseURL); the expected bill is the sum of its calls, not
     # the positive session's row alone.
@@ -980,23 +1155,27 @@ opencode_check() {
             -e OPENROUTER_API_KEY="$key" -e OPENCODE_CONFIG_CONTENT="$cfg_json" \
             subdollar-sandbox opencode run --standalone --format json \
             --session "$session_id" \
-            -m "openrouter/$id" --auto -- "$oc_tool_prompt" \
+            -m "$model_arg" --auto -- "$oc_tool_prompt" \
             > "$events" 2> "$log"
         rc=$?
         set -e
         db="$run_dir/data/opencode.db"
         if [[ "$rc" -ne 0 || ! -s "$db" ]]; then
+            local early_err early_extra=""
+            early_err="$(opencode_provider_errors "$events" "$log" | paste -sd'; ' - || true)"
+            [[ -z "$early_err" ]] || early_extra="; $early_err"
             {
                 echo "model:    $id"
-                echo "sent:     openrouter/$id"
+                echo "effort:   $effort ($model_arg)"
+                echo "sent:     $model_arg"
                 echo "served:   (opencode failed)"
                 echo "provider: (not queried)"
                 echo "bill:     (not queried)"
                 echo "time:     $time_utc"
                 echo "image:    $image"
-                echo "RESULT: FAIL (opencode exit $rc; no session db)"
+                echo "RESULT: FAIL (opencode exit $rc; no session db$early_extra)"
             } > "$record"
-            echo "[model-check] FATAL: opencode exit $rc; no session db ($record)" >&2
+            echo "[model-check] FATAL: opencode exit $rc; no session db$early_extra ($record)" >&2
             tail -n 20 "$log" >&2 || true
             exit 1
         fi
@@ -1104,7 +1283,7 @@ opencode_check() {
                 -e OPENROUTER_API_KEY="$key" -e OPENCODE_CONFIG_CONTENT="$neg_cfg" \
                 subdollar-sandbox opencode run --standalone --format json \
                 --session "ses_model_check_neg_$(model_slug "$model")_$$" \
-                -m "openrouter/$id" --auto -- "Reply with exactly: ok" \
+                -m "$model_arg" --auto -- "Reply with exactly: ok" \
                 > "$neg_events" 2> "$work/opencode-negative.log"
             neg_rc=$?
             set -e
@@ -1125,14 +1304,63 @@ opencode_check() {
         proxy_pid=""
         rm -f "$work/proxy.pid"
     fi
+    # R124 O4: the generation records for the proxied calls (canned by the
+    # self-test; live runs look up the call ids, retrying a brief lag).
+    : > "$generations"
+    if [[ -n "${SDB_MODEL_CHECK_GENERATION_JSON:-}" && -s "$SDB_MODEL_CHECK_GENERATION_JSON" ]]; then
+        python3 - "$SDB_MODEL_CHECK_GENERATION_JSON" >> "$generations" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1])).get("data") or {}
+except Exception:
+    d = {}
+if d:
+    print(json.dumps(d))
+PY
+    elif [[ -z "${SDB_MODEL_CHECK_OPENCODE_DB:-}" && -s "$proxy_log" ]]; then
+        local cid gen_one
+        while IFS= read -r cid; do
+            [[ -n "$cid" ]] || continue
+            gen_one="$work/gen-$(printf '%s' "$cid" | tr -c 'A-Za-z0-9._-' '_').json"
+            if fetch_generation_record "$cid" "$gen_one"; then
+                python3 - "$gen_one" >> "$generations" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1])).get("data") or {}
+except Exception:
+    d = {}
+if d:
+    print(json.dumps(d))
+PY
+            fi
+        done < <(python3 - "$proxy_log" <<'PY'
+import json, sys
+seen = set()
+for line in open(sys.argv[1], errors="replace"):
+    try:
+        c = json.loads(line)
+    except Exception:
+        continue
+    if not str(c.get("path") or "").endswith("/chat/completions"):
+        continue
+    if not isinstance(c.get("usage"), dict):
+        continue
+    cid = c.get("id")
+    if cid and cid not in seen:
+        seen.add(cid)
+        print(cid)
+PY
+)
+    fi
     local verdict
     verdict="$(SDB_MC_FREE_ROW="$free_row" python3 - "$db" "$id" "$rate_prompt" "$rate_cache_read" \
         "$rate_cache_write" "$rate_completion" "$bill" "$session_id" \
-        "$proxy_log" <<'PY'
+        "$proxy_log" "$generations" "$events" "$log" <<'PY'
 import json, os, sqlite3, sys
 
 (db, model_id, rate_prompt, rate_cache_read, rate_cache_write,
- rate_completion, bill_arg, session_id, proxy_log) = sys.argv[1:10]
+ rate_completion, bill_arg, session_id, proxy_log, generations,
+ events_path, log_path) = sys.argv[1:13]
 bill = float(bill_arg)
 usage_delta = bill
 con = sqlite3.connect(db)
@@ -1243,6 +1471,42 @@ for c in calls:
         missing_cost = True
 
 reasons = []
+# R124 O4: a call cut at the completion cap, or a provider.invalid-request
+# error in the run's events, fails the check naming the cause.
+if generations and os.path.exists(generations):
+    for raw in open(generations, errors="replace"):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            g = json.loads(raw)
+        except Exception:
+            continue
+        if g.get("finish_reason") == "length" or g.get("native_finish_reason") == "length":
+            cap = num(g.get("native_tokens_completion")) or num(g.get("tokens_completion"))
+            reasons.append(
+                "call %s ended with finish_reason length (completion cap %d tokens)"
+                % (g.get("id") or "(no id)", cap))
+prov_seen = []
+for path in (events_path, log_path):
+    if not path or not os.path.exists(path):
+        continue
+    for raw in open(path, errors="replace"):
+        raw = raw.strip()
+        i = raw.find("{")
+        if i < 0:
+            continue
+        try:
+            ev = json.loads(raw[i:])
+        except Exception:
+            continue
+        err = ev.get("error") if isinstance(ev, dict) else None
+        if isinstance(err, dict) and err.get("type") == "provider.invalid-request":
+            msg = err.get("message") or ""
+            text = "provider.invalid-request" + (": %s" % msg if msg else "")
+            if text not in prov_seen:
+                prov_seen.append(text)
+reasons.extend(prov_seen)
 sent = "openrouter/" + model_id
 # R82 F2: the small model (title/summary) is the career model too; a
 # successful session that used another model is a fail.
@@ -1364,6 +1628,7 @@ for c in json.loads(sys.argv[1])["calls"]:
     fi
     {
         echo "model:    $id"
+        echo "effort:   $effort ($model_arg)"
         echo "sent:     $sent"
         echo "served:   $served"
         echo "session-id: $session_id"
