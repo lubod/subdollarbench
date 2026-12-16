@@ -663,9 +663,10 @@ fn txn_scenario(
 /// One raw `GET /` probe against a candidate: true when any HTTP response
 /// arrives (any status). A socket that accepts but never answers (a slow
 /// startup self-test, a wedged accept loop) does not count as ready.
-use crate::sandbox::omp::{AgentExecutionLimits, AgentRunSpec, OmpRunner, OmpSessionStats};
+use crate::sandbox::agent::{AgentExecutionLimits, AgentRunSpec, OmpSessionStats};
 use crate::sandbox::opencode::{OpenCodeRunner, OPENCODE_VERSION};
 use crate::sandbox::AgentRunner;
+use crate::sandbox::OmpRunner;
 use crate::verifier::compliance::ComplianceChecker;
 
 /// Campaign perf-gate ratio: the perf ticket requires >= 1.3x the
@@ -2045,7 +2046,7 @@ pub struct PipelineOutput {
 /// billing/auth reason when that was the cause. Both error envelopes carry
 /// stats; anything else (a spawn failure, say) never started.
 struct AgentErrorEnd {
-    partial: crate::sandbox::omp::OmpSessionStats,
+    partial: crate::sandbox::agent::OmpSessionStats,
     started: bool,
     billing: Option<String>,
     /// R100 B1: a provider transport fault (never graded).
@@ -2063,8 +2064,8 @@ pub(crate) fn provider_fault_line(reason: &str) -> String {
 
 /// R100 B5: a repair's cache writes join the stage's recorded totals.
 fn absorb_repair_cache_writes(
-    omp: &mut crate::sandbox::omp::OmpSessionStats,
-    stats: &crate::sandbox::omp::OmpSessionStats,
+    omp: &mut crate::sandbox::agent::OmpSessionStats,
+    stats: &crate::sandbox::agent::OmpSessionStats,
 ) {
     omp.cache_write_tokens += stats.cache_write_tokens;
 }
@@ -2082,7 +2083,7 @@ fn insensitive_suite_error(stage: u32, narrow: bool) -> String {
 }
 
 fn agent_error_end(e: &anyhow::Error) -> AgentErrorEnd {
-    use crate::sandbox::omp::{OmpBillingError, OmpExecutionError, OmpProviderFaultError};
+    use crate::sandbox::agent::{OmpBillingError, OmpExecutionError, OmpProviderFaultError};
     if let Some(pf) = e.downcast_ref::<OmpProviderFaultError>() {
         // R102 D3d: a dead connection to our own egress proxy is
         // infrastructure; the grid hides it with an `infra:` marker and

@@ -939,7 +939,7 @@ pub async fn run_extension_batch(
                 }
                 let msg = format!("{e:#}");
                 if msg.to_lowercase().contains("billing:")
-                    || crate::sandbox::omp::classify_billing_error(&msg).is_some()
+                    || crate::sandbox::agent::classify_billing_error(&msg).is_some()
                 {
                     logger.log(&format!(
                         "[BILLING] Extension subrun {} hit provider billing error: {}; trial discarded.",
@@ -1593,7 +1593,7 @@ pub async fn execute_run_body(
                 // pauses the wave. Trial NOT scored, NOT persisted.
                 let msg = format!("{e:#}");
                 let billing = msg.to_lowercase().contains("billing:")
-                    || crate::sandbox::omp::classify_billing_error(&msg).is_some();
+                    || crate::sandbox::agent::classify_billing_error(&msg).is_some();
                 if billing {
                     logger.log(&format!(
                         "[BILLING] Subrun {}/{} hit provider billing error: {}; pausing queue, trial discarded.",

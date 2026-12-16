@@ -841,7 +841,7 @@ fn r84_f2_probe_openrouter_once() {
                 "Use the shell tool once: run `echo probe-forty-two`. Then reply with the output.",
             workdir: &ws,
             api_key: Some(&key),
-            limits: crate::sandbox::omp::AgentExecutionLimits {
+            limits: crate::sandbox::agent::AgentExecutionLimits {
                 max_turns: Some(3),
                 max_budget_usd: Some(0.05),
                 max_effective_usd: None,
@@ -946,7 +946,7 @@ fn r85_run_with_stub(
         base,
         case,
         prompt,
-        crate::sandbox::omp::AgentExecutionLimits {
+        crate::sandbox::agent::AgentExecutionLimits {
             max_turns: Some(3),
             max_budget_usd: Some(0.05),
             max_effective_usd: None,
@@ -962,7 +962,7 @@ fn r85_run_with_stub_limits(
     base: &std::path::Path,
     case: &str,
     prompt: &str,
-    limits: crate::sandbox::omp::AgentExecutionLimits,
+    limits: crate::sandbox::agent::AgentExecutionLimits,
     cancel: Option<Arc<AtomicBool>>,
 ) -> (
     Result<OmpSessionStats>,
@@ -1079,7 +1079,7 @@ fn r85_f1_billed_from_the_calls() {
 fn r90_m4_in_flight_call_is_billed() {
     let _env = r85_env_lock();
     let base = r79_temp_dir("r90-m4-inflight");
-    let limits = crate::sandbox::omp::AgentExecutionLimits {
+    let limits = crate::sandbox::agent::AgentExecutionLimits {
         max_turns: Some(3),
         max_budget_usd: Some(0.05),
         max_effective_usd: None,
@@ -1583,7 +1583,7 @@ fn r85_f1_proxy_gone_fault() {
                     prompt: "Use the shell tool once: run `echo probe-forty-two`. Then reply with the output.",
                     workdir: &ws,
                     api_key: Some("sk-covtest"),
-                    limits: crate::sandbox::omp::AgentExecutionLimits {
+                    limits: crate::sandbox::agent::AgentExecutionLimits {
                         max_turns: Some(3),
                         max_budget_usd: Some(0.05),
                         max_effective_usd: None,
@@ -1768,7 +1768,7 @@ fn r85_f1_real_billed_probe() {
                 "Use the shell tool once: run `echo probe-forty-two`. Then reply with the output.",
             workdir: &ws,
             api_key: Some(&key),
-            limits: crate::sandbox::omp::AgentExecutionLimits {
+            limits: crate::sandbox::agent::AgentExecutionLimits {
                 max_turns: Some(3),
                 max_budget_usd: Some(0.05),
                 max_effective_usd: None,
@@ -1951,8 +1951,8 @@ fn covtest_limits(
     max_turns: u32,
     max_budget: f64,
     timeout: u64,
-) -> crate::sandbox::omp::AgentExecutionLimits {
-    crate::sandbox::omp::AgentExecutionLimits {
+) -> crate::sandbox::agent::AgentExecutionLimits {
+    crate::sandbox::agent::AgentExecutionLimits {
         max_turns: Some(max_turns),
         max_budget_usd: Some(max_budget),
         max_effective_usd: None,
@@ -2170,7 +2170,7 @@ exit 1
 fn run_oc_scenario(
     name: &str,
     root: &std::path::Path,
-    limits: crate::sandbox::omp::AgentExecutionLimits,
+    limits: crate::sandbox::agent::AgentExecutionLimits,
     cancel: Option<Arc<AtomicBool>>,
 ) -> (Result<OmpSessionStats>, Vec<String>) {
     run_oc_scenario_opts(name, root, limits, cancel, None, false, true)
@@ -2179,7 +2179,7 @@ fn run_oc_scenario(
 fn run_oc_scenario_opts(
     name: &str,
     root: &std::path::Path,
-    limits: crate::sandbox::omp::AgentExecutionLimits,
+    limits: crate::sandbox::agent::AgentExecutionLimits,
     cancel: Option<Arc<AtomicBool>>,
     network: Option<&str>,
     relative_workdir: bool,
@@ -3032,12 +3032,12 @@ fn r89_f3_real_provider_errors_still_trip() {
     }
     // A 429 the session ends on is a provider fault; a retrying one is not.
     assert!(matches!(
-        crate::sandbox::omp::classify_billing_error("Retrying (10/10): 429 Too Many Requests"),
-        Some(crate::sandbox::omp::BillingSignal::Fault(_))
+        crate::sandbox::agent::classify_billing_error("Retrying (10/10): 429 Too Many Requests"),
+        Some(crate::sandbox::agent::BillingSignal::Fault(_))
     ));
     assert!(matches!(
-        crate::sandbox::omp::classify_billing_error("Retrying (1/10): 429 Too Many Requests"),
-        Some(crate::sandbox::omp::BillingSignal::RateLimited)
+        crate::sandbox::agent::classify_billing_error("Retrying (1/10): 429 Too Many Requests"),
+        Some(crate::sandbox::agent::BillingSignal::RateLimited)
     ));
     assert!(
         OpenCodeRunner::is_throttled_noop(true, 0, 0),

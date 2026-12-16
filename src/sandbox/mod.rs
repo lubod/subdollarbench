@@ -36,14 +36,16 @@ pub(crate) fn fit_prompt_arg(prompt: &str) -> String {
     out
 }
 
+pub mod agent;
 pub mod docker;
 pub mod omp;
 pub mod omp_updater;
 pub mod opencode;
 pub mod tool_normalizer;
 
+pub use agent::{AgentExecutionLimits, AgentRunSpec, OmpSessionStats, ToolStall};
 pub use docker::SandboxManager;
-pub use omp::{AgentExecutionLimits, AgentRunSpec, OmpRunner, OmpSessionStats, ToolStall};
+pub use omp::OmpRunner;
 pub use omp_updater::{
     auto_update_if_needed, check_status as check_omp_status, update_sandbox_image, OmpVersionStatus,
 };

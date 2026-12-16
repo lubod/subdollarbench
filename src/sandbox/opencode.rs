@@ -7,9 +7,8 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::sandbox::omp::{
-    AgentRunSpec, OmpBillingError, OmpExecutionError, OmpProviderFaultError, OmpRunner,
-    OmpSessionStats,
+use crate::sandbox::agent::{
+    AgentRunSpec, OmpBillingError, OmpExecutionError, OmpProviderFaultError, OmpSessionStats,
 };
 
 /// Pinned OpenCode version. Must match `ARG OPENCODE_VERSION` in
@@ -646,8 +645,8 @@ impl OpenCodeRunner {
     /// R79-2: the billing signal of an opencode error event: the 402
     /// quota and the exhausted 429 are faults; a broken stream is not.
     fn error_event_billing_reason(line: &str) -> Option<String> {
-        match crate::sandbox::omp::classify_billing_error(line) {
-            Some(crate::sandbox::omp::BillingSignal::Fault(reason)) => Some(reason.to_string()),
+        match crate::sandbox::agent::classify_billing_error(line) {
+            Some(crate::sandbox::agent::BillingSignal::Fault(reason)) => Some(reason.to_string()),
             _ => None,
         }
     }
@@ -797,7 +796,8 @@ impl OpenCodeRunner {
         prompt: &str,
         worker: u8,
     ) -> (u16, String, String) {
-        let (base_port, base_cmd, raw_guidance) = OmpRunner::task_guidance(task, prompt);
+        let (base_port, base_cmd, raw_guidance) =
+            crate::sandbox::agent::task_guidance(task, prompt);
         let target_port = crate::web::server::worker_port(base_port, worker);
         let test_cmd = crate::config::template_ports_for_worker(base_cmd, base_port, worker);
         let guidance = crate::config::template_ports_for_worker(raw_guidance, base_port, worker);
@@ -1569,8 +1569,8 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                         }
                         // R77 F1: a retried 429 is transient; only a
                         // fault trips the billing stop.
-                        if let Some(crate::sandbox::omp::BillingSignal::Fault(reason)) =
-                            crate::sandbox::omp::classify_billing_error(trimmed)
+                        if let Some(crate::sandbox::agent::BillingSignal::Fault(reason)) =
+                            crate::sandbox::agent::classify_billing_error(trimmed)
                         {
                             let _ = tx_e.send(format!("[BILLING] {}", reason));
                             billing_e.store(true, Ordering::SeqCst);
@@ -1594,7 +1594,7 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                             .as_ref()
                             .map(|f| f.load(Ordering::SeqCst))
                             .unwrap_or(false);
-                        if crate::sandbox::omp::take_ready_signal(&canonical_workdir) {
+                        if crate::sandbox::agent::take_ready_signal(&canonical_workdir) {
                             let _ = tx.send("[LIVE] Model signaled completion via /workspace/READY! Triggering verification...".to_string());
                             running.store(false, Ordering::SeqCst);
                             ready_fired = true;
@@ -1626,7 +1626,7 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                                 .map(|d| d.as_secs_f64())
                                 .unwrap_or(0.0);
                             let total = st.prompt_tokens + st.completion_tokens + st.cached_tokens;
-                            if let Some(msg) = crate::sandbox::omp::cap_headroom_reason(
+                            if let Some(msg) = crate::sandbox::agent::cap_headroom_reason(
                                 max_eff,
                                 *spent.lock().unwrap(),
                                 elapsed,

@@ -29,6 +29,8 @@ grader src/verifier
 grader src/pipeline.rs
 # mod.rs stays plumbing while it holds no code docker.rs or omp_updater.rs uses.
 plumbing src/sandbox/mod.rs
+plumbing src/sandbox/agent.rs
+plumbing src/sandbox/agent
 grader src/sandbox/docker.rs
 grader src/sandbox/docker
 grader src/sandbox/omp_updater.rs

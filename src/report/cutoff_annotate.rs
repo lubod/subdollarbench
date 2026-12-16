@@ -90,7 +90,7 @@ fn is_cutoff_trial(manifest: &Value, console: &str, workspace_dir: &Path) -> boo
     // None), and raw provider stderr shapes via the classifier.
     for line in console.lines() {
         let t = line.trim();
-        if t.contains("[BILLING]") || crate::sandbox::omp::classify_billing_error(t).is_some() {
+        if t.contains("[BILLING]") || crate::sandbox::agent::classify_billing_error(t).is_some() {
             return false;
         }
     }
@@ -167,7 +167,7 @@ fn run_cutoff_annotate_at(
                 && console.matches("[ACTION]").count() == 0
                 && console
                     .lines()
-                    .any(|l| crate::sandbox::omp::classify_billing_error(l.trim()).is_some())
+                    .any(|l| crate::sandbox::agent::classify_billing_error(l.trim()).is_some())
             {
                 skipped_billing += 1;
             }

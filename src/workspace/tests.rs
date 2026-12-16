@@ -95,7 +95,7 @@ fn r102_d14_session_extraction_stays_inside() {
         "content": [{"type": "text", "text": blocks}]}});
     let session = base.join("s.jsonl");
     std::fs::write(&session, format!("{line}\n")).unwrap();
-    crate::sandbox::omp::OmpRunner::fallback_extract_files_from_session(&session, &wd);
+    crate::sandbox::OmpRunner::fallback_extract_files_from_session(&session, &wd);
     let names: Vec<_> = std::fs::read_dir(&host)
         .unwrap()
         .map(|e| e.unwrap().file_name())
