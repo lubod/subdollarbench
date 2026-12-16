@@ -844,3 +844,12 @@ not planned.
   removed, the phase hidden again, hold and STOP cleared: phase 3 reruns
   from phase 2 at 16:00 CET, then phase 4. AGENTS.md no longer says the
   grid runs omp. Round 124 (draft): retire omp.
+
+- **2026-12-16 ~20:40 CET (operator "merge"; "bar, add deepseek-1214
+  muse-ember-1.1"):** round 124 merged (`67a48ee`): omp retired; the model
+  check sends the cell's effort and fails on `length` or a refused request.
+  New grader key `4d47f0b02c69`; the full flake bar runs (`sdb-flakebar`,
+  about 7 h). Added `deepseek/deepseek-v4.1-flash-1214` (pin `deepseek`,
+  off-peak only like 1017) and `meta/muse-ember-1.1` (paid, pin `meta`); both
+  model checks PASS on opencode at `high`. Next grid after the bar, on the
+  operator's word. minimax parked at phases 1-2.
