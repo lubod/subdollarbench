@@ -5418,6 +5418,30 @@ fn r125_g2_hold_skip() {
     r90_grid_case("r125_g2_hold_skip");
 }
 
+/// R125 G3: grid-decide refuses confirm on a harness fault, and each
+/// action leaves the ledger, hold and .portal_hidden as specified with
+/// backups of every changed file.
+#[test]
+fn r125_g3_grid_decide_self_test() {
+    let root = crate::config::get_repo_root();
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/grid-decide.sh"))
+        .arg("--self-test")
+        .output()
+        .expect("run scripts/grid-decide.sh --self-test");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("confirm on a harness-fault phase is refused")
+            && text.contains("RESULT: PASS (grid-decide self-test)"),
+        "{text}"
+    );
+}
+
 /// R118 G1: `grid.sh --worker-base` moves every lane, the canary and the
 /// dry run, and refuses a base that leaves workers 1-7.
 #[test]
