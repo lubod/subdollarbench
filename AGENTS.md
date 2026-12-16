@@ -86,8 +86,14 @@ round file, never only in chat.
 
 ## The advisor (implementer)
 
-**On** (operator, 2026-11-17): **Qwen4 Max, high, on OpenCode Go**
-(`opencode-go/qwen4-max#high`). It replaced Gemini 4 Argon (on since
+**Off for now** (operator, 2026-12-16: it used too much of the shared Go
+plan). The next model is **Kimi K3.1 Pro, high** (`opencode-go/kimi-k3.1-pro#high`),
+chosen by the operator after a bake-off on 2026-12-16 (it caught both
+cold-review probes; GLM-5.4 was the runner-up). Both settings are in
+`round124`'s `opencode.json` (`5534bf5`, `bdb16f6`) and reach master with
+that merge; until then master's config still names Qwen4 Max.
+Before 2026-12-16: **Qwen4 Max, high, on OpenCode Go**
+(`opencode-go/qwen4-max#high`, operator, 2026-11-17). It replaced Gemini 4 Argon (on since
 2026-11-08, `docs/DECISIONS.md` #27) after a blind two-bug test of six
 Go models (`docs/DECISIONS.md` #35). Before that, the Opus advisor on
 `claude-agent` failed every `review` call in rounds 64-66 (the Claude
