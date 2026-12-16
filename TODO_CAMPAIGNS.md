@@ -837,3 +837,10 @@ not planned.
   row `harness fault`. Holds and the line-up STOP backed up and cleared; the
   line-up grid restarted on 2 lanes (inkling-mini phases 2-4 now, minimax
   phase 4 at 16:00 CET). Nothing ran 20:22-07:40 CET waiting for this.
+- **2026-12-16 07:15 CET (operator "rerun minimax, fix the doc, plan to remove
+  omp"):** the "accept" of minimax phase 3 could not hold: the binary never
+  continues a cell recorded as a harness fault (`src/campaign.rs:1046`), so
+  phase 4 exited at once on 12-15 16:00 CET ($0). Phase-3 and phase-4 rows
+  removed, the phase hidden again, hold and STOP cleared: phase 3 reruns
+  from phase 2 at 16:00 CET, then phase 4. AGENTS.md no longer says the
+  grid runs omp. Round 124 (draft): retire omp.

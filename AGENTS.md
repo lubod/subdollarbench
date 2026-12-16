@@ -133,8 +133,9 @@ second opinion.
   reads this as part of the review.
 - **Never in a candidate's harness.** The plugin lives only in the repo's
   config, never in `~/.config/opencode`. That directory is mounted into
-  opencode-harness candidates (`src/sandbox/opencode.rs`). Grid cells
-  run `omp` only (`docs/DECISIONS.md` #25).
+  opencode-harness candidates (`src/sandbox/opencode.rs:787`), and
+  every graded cell runs on opencode (`docs/DECISIONS.md` #31, which
+  replaced #25's "omp only"; `scripts/grid.sh:119`).
 
 ## File ownership
 
@@ -344,9 +345,13 @@ It writes `<git-common-dir>/sdb-gates/<commit>.txt` (full),
   them).
 - **Before a model's first grid** (round 68 F3, DECISIONS #28, #29):
   `scripts/model-check.sh <model>` must PASS within 7 days on the current
-  sandbox image: one call through the sandbox's omp (the exact model id
-  sent and served, the pinned provider, the bill within 1.25×) and a
-  tool-call round trip. `grid.sh` refuses a model without it.
+  sandbox image: one call through the sandbox's opencode (the graded
+  harness, #31; `scripts/model-check.sh:191`; the record is
+  `model-check-opencode-<slug>.txt`): the exact model id sent and
+  served, the pinned provider, the bill within 1.25×, and a tool-call
+  round trip. `grid.sh` refuses a model without it. The check does not
+  yet send the career's effort or flag a call cut at `length` (R123-3,
+  R123-4; round 124).
 - **A provider fault is not a score** (round 68 F5): a phase whose
   provider tool-call errors pass 2 % of turns (at least 5) is marked
   `provider_fault`, hidden, and the grid holds.
