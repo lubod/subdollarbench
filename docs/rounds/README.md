@@ -122,6 +122,6 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [121](121.md) | A prompt longer than a command line | merged |
 | [122](122.md) | The board, the audit and a pin | merged |
 | [123](123.md) | A watchdog, with a local triage draft | merged |
-| [124](124.md) | Retire omp; the harness is opencode only | open |
+| [124](124.md) | Retire omp; the harness is opencode only | merged |
 | [125](125.md) | The grid's lanes and the operator's decisions | draft |
 | [126](126.md) | The watchdog, second pass | draft |
