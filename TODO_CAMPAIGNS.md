@@ -853,3 +853,7 @@ not planned.
   off-peak only like 1017) and `meta/muse-ember-1.1` (paid, pin `meta`); both
   model checks PASS on opencode at `high`. Next grid after the bar, on the
   operator's word. minimax parked at phases 1-2.
+- **2026-12-16 21:00 CET (operator "end minimax"):** minimax's `.56` career ends
+  at phases 1-2 (0 + 13.2 = 13.2); phases 3-4 are not run. Its phase-3 cell
+  (`..._20261214_180151_w2`, a harness fault) stays hidden. An incomplete
+  career is shown with a note and not ranked. Round 125 opened.
