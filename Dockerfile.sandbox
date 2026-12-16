@@ -20,7 +20,7 @@ ENV TZ=Etc/UTC
 
 # Install base dependencies and the Rust linker. R81 F1 removes the other
 # language toolchains: the .47 candidate is Rust, standard library only.
-# python3 and node stay for test scripts and the agent harnesses;
+# python3 and node stay for test scripts and the opencode harness;
 # build-essential stays because the Rust linker uses gcc.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
@@ -38,18 +38,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     wrk \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-
-# R81 F1: omp 18.18.3 is a Bun script (`#!/usr/bin/env bun`), so the
-# acceptance's "omp runs" needs a Bun runtime even though Bun is not a
-# candidate toolchain. Install it as omp's private runtime at
-# /opt/omp-runtime, never on PATH: `command -v bun` is absent, and the
-# Rust listener rule rejects any non-rustc server anyway. Pinned to the
-# version the .46 image shipped (1.4.4); curl retries the whole download
-# (R68 F4: a single HTTP 504 must not fail CI).
-ARG BUN_VERSION=1.4.4
-RUN curl -fsSL --retry 5 --retry-all-errors https://bun.sh/install \
-        | BUN_INSTALL=/opt/omp-runtime bash -s "bun-v${BUN_VERSION}" \
-    && /opt/omp-runtime/bin/bun --version
 
 # Ubuntu 24.04 already has user 'ubuntu' (UID 1000). R108 S1: no
 # passwordless sudo; a graded server that needs it is outside the contract.
@@ -93,18 +81,8 @@ RUN chown -R ubuntu:ubuntu /workspace \
          chown -R ubuntu:ubuntu /home/ubuntu /workspace; \
        fi
 
-# Install OMP (Oh My Pi agent harness). Its npm bin is a Bun script;
-# replace the symlink with a wrapper that runs it through the private
-# runtime above, so `bun` stays off the candidate's PATH.
-ARG OMP_VERSION=18.18.3
-RUN npm install -g @oh-my-pi/pi-coding-agent@${OMP_VERSION} \
-    && rm -f /usr/local/bin/omp \
-    && printf '#!/bin/sh\nexec /opt/omp-runtime/bin/bun /usr/local/lib/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js "$@"\n' \
-        > /usr/local/bin/omp \
-    && chmod 755 /usr/local/bin/omp
-
-# Install OpenCode CLI (second agent harness, pinned — must match
-# OPENCODE_VERSION in src/sandbox/opencode.rs; bump together).
+# Install the OpenCode CLI (the agent harness; omp was retired in round 124).
+# Pinned — must match OPENCODE_VERSION in src/sandbox/opencode.rs; bump together.
 # Same npm distribution as the host binary (@opencode/cli).
 ARG OPENCODE_VERSION=2.0.24
 RUN npm install -g @opencode/cli@${OPENCODE_VERSION} \

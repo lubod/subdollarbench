@@ -19,6 +19,23 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# R124 O2: omp was retired; opencode is the only harness.
+refuse_omp_harness() {
+    echo "[cell] FATAL: --harness omp: omp was retired (round 124); the harness is opencode only" >&2
+    exit 2
+}
+if [[ "${SDB_CELL_HARNESS:-opencode}" == "omp" ]]; then
+    refuse_omp_harness
+fi
+_prev_arg=""
+for _arg in "$@"; do
+    if [[ "$_prev_arg" == "--harness" && "$_arg" == "omp" ]] || [[ "$_arg" == "--harness=omp" ]]; then
+        refuse_omp_harness
+    fi
+    _prev_arg="$_arg"
+done
+unset _prev_arg _arg
+
 # R52 F4 (round 40 F2): refuse a dirty tree and a missing/failed flake
 # record before the build. The key is flake-bar.sh's one computation.
 # SDB_CELL_SMOKE=1 skips the record for a sub-$0.99 smoke cell and says so.
@@ -43,12 +60,6 @@ cell_gate() {
                 return 1 ;;
         esac
     done < <(printf '%s\n' "$status" | sed -n 's/^?? //p')
-    # R82 F1: opencode is the graded harness. omp stays runnable for
-    # smoke cells and rehearsals, never for an official cell.
-    if [[ "${HARNESS:-opencode}" == "omp" && "$smoke" != "1" && "$rehearsal" != "1" ]]; then
-        echo "[cell] FATAL: the omp harness is smoke/rehearsal only; an official cell runs opencode" >&2
-        return 1
-    fi
     if [[ "$rehearsal" == "1" ]]; then
         # R54 F2: a $0 real launch; no flake record and no API key.
         CELL_FLAKE_RESULT="REHEARSAL"
@@ -186,21 +197,23 @@ self_test() {
         echo '[self-test] a cured-failure PASS was refused' >&2; return 1; }
     echo '[self-test] pass record allowed'
 
-    # 6b) R82 F1: an official omp cell is refused; a smoke one is not; an
-    # official opencode cell is accepted.
-    HARNESS=omp
-    out="$(cell_gate "$repo" 0.5 0 2>&1)" && {
-        echo '[self-test] an official omp cell was accepted' >&2; return 1; }
-    grep -q 'omp harness is smoke/rehearsal only' <<<"$out" || {
-        echo "[self-test] the omp refusal did not say why: $out" >&2; return 1; }
-    echo '[self-test] official omp cell refused'
-    ( export HARNESS=omp; cell_gate "$repo" 0.5 1 >/dev/null 2>&1 ) || {
-        echo '[self-test] an omp smoke cell was refused' >&2; return 1; }
-    echo '[self-test] omp smoke cell allowed'
-    HARNESS=opencode
-    cell_gate "$repo" 0.5 0 || {
-        echo '[self-test] an official opencode cell was refused' >&2; return 1; }
-    echo '[self-test] official opencode cell accepted'
+    # 6b) R124 O2: --harness omp (and SDB_CELL_HARNESS=omp) is refused
+    # with one retirement line before any cell work.
+    rc=0
+    out="$("$ROOT/scripts/sql-cell.sh" --harness omp 2>&1)" || rc=$?
+    [[ "$rc" -eq 2 ]] || {
+        echo "[self-test] --harness omp exited $rc, want 2: $out" >&2; return 1; }
+    grep -q 'omp was retired (round 124)' <<<"$out" || {
+        echo "[self-test] the --harness omp refusal did not name the retirement: $out" >&2; return 1; }
+    [[ "$(grep -c . <<<"$out")" -eq 1 ]] || {
+        echo "[self-test] the --harness omp refusal was not one line: $out" >&2; return 1; }
+    rc=0
+    out="$(SDB_CELL_HARNESS=omp "$ROOT/scripts/sql-cell.sh" openrouter/test/model 2>&1)" || rc=$?
+    [[ "$rc" -eq 2 ]] || {
+        echo "[self-test] SDB_CELL_HARNESS=omp exited $rc, want 2: $out" >&2; return 1; }
+    grep -q 'omp was retired (round 124)' <<<"$out" || {
+        echo "[self-test] the env omp refusal did not name the retirement: $out" >&2; return 1; }
+    echo '[self-test] --harness omp and SDB_CELL_HARNESS=omp refused with the retirement line'
 
     # 6) SMOKE with no record is allowed and says so.
     rm -f "$record" "$rehearsal_record"
@@ -281,43 +294,7 @@ self_test() {
         echo '[self-test] a grader-key bar record was refused' >&2; return 1; }
     echo '[self-test] a grader-key bar record allows'
 
-    # R75 F2: the image's omp must match the Dockerfile pin.
-    pin="$(sed -n 's/^ARG OMP_VERSION=//p' "$ROOT/Dockerfile.sandbox" | head -1)"
-    [[ -n "$pin" ]] || { echo '[self-test] no OMP_VERSION pin' >&2; return 1; }
-    if ( export SDB_CELL_IMAGE_OMP=18.4.2; check_omp_pin "$ROOT" >/dev/null 2>&1 ); then
-        echo '[self-test] a mismatched image omp was accepted' >&2; return 1
-    fi
-    echo '[self-test] mismatched image omp refused'
-    ( export SDB_CELL_IMAGE_OMP="$pin"; check_omp_pin "$ROOT" ) || {
-        echo '[self-test] the pinned image omp was refused' >&2; return 1; }
-    echo '[self-test] pinned image omp allowed'
-
     echo 'RESULT: PASS (cell self-test)'
-    return 0
-}
-
-# R75 F2: the paid cell runs only on the pinned omp. The Dockerfile's
-# ARG is the pin; the image's `omp --version` must equal it.
-check_omp_pin() {
-    local root="$1" pin image
-    pin="$(sed -n 's/^ARG OMP_VERSION=//p' "$root/Dockerfile.sandbox" | head -1)"
-    if [[ -z "$pin" ]]; then
-        echo "[cell] FATAL: no OMP_VERSION pin in $root/Dockerfile.sandbox" >&2
-        return 1
-    fi
-    image="${SDB_CELL_IMAGE_OMP:-}"
-    if [[ -z "$image" ]]; then
-        image="$(timeout 20 docker run --rm subdollar-sandbox omp --version 2>/dev/null \
-            | sed -n 's#^omp/##p' | head -1)"
-    fi
-    if [[ -z "$image" ]]; then
-        echo "[cell] FATAL: cannot read the sandbox image's omp version" >&2
-        return 1
-    fi
-    if [[ "$image" != "$pin" ]]; then
-        echo "[cell] FATAL: sandbox omp $image != pinned $pin; rebuild subdollar-sandbox" >&2
-        return 1
-    fi
     return 0
 }
 
@@ -396,7 +373,6 @@ if [[ "$REHEARSAL" != "1" ]]; then
 fi
 
 cell_gate "$ROOT" "$BUDGET" "$SMOKE" "$REHEARSAL" || exit 1
-check_omp_pin "$ROOT" || exit 1
 # R94 M2: an official cell refuses a model check from another price row.
 if [[ "$SMOKE" != "1" && "$REHEARSAL" != "1" ]]; then
     if ! ROW_CHECK="$("$ROOT/scripts/model-check.sh" --row-check "$MODEL" 2>&1)"; then

@@ -140,8 +140,8 @@ second opinion.
 - **Never in a candidate's harness.** The plugin lives only in the repo's
   config, never in `~/.config/opencode`. That directory is mounted into
   opencode-harness candidates (`src/sandbox/opencode.rs:787`), and
-  every graded cell runs on opencode (`docs/DECISIONS.md` #31, which
-  replaced #25's "omp only"; `scripts/grid.sh:119`).
+  every graded cell runs on opencode (`docs/DECISIONS.md` #31; omp was
+  retired by #48; `scripts/grid.sh:119`).
 
 ## File ownership
 
@@ -230,8 +230,6 @@ A round's "done" record lives in its round file, not in
 - **Secrets:**
   - Never print, log or commit values from `.env` (`OPENROUTER_API_KEY`,
     `SDB_UI_*`). Never commit `bench.db*`, `runs/` or `.env`.
-  - `~/.omp/logs/http-400-requests/*.json` may hold credentials: read
-    fields from them, never paste them.
 - **Rules version: frozen** (`docs/DECISIONS.md` #20; the current value
   is `RULES_VERSION` in `src/report/rules.rs`).
   - **A bump** (grading, scoring or what the candidate sees changes)

@@ -24,23 +24,19 @@ fn test_push_prompt_args_keep_a_dash_leading_prompt_positional() {
     );
 }
 
-/// Source guard: neither harness builder may hand the prompt to
+/// Source guard: the harness builder may not hand the prompt to
 /// `.arg(...)` directly, or the 0-turn-agent bug comes straight back.
 #[test]
 fn test_harness_builders_route_the_prompt_through_the_separator() {
-    for (name, src) in [
-        ("omp.rs", include_str!("omp.rs")),
-        ("opencode.rs", include_str!("opencode.rs")),
-    ] {
-        assert!(
-            src.contains("push_prompt_args("),
-            "{name} must pass the prompt via push_prompt_args"
-        );
-        assert!(
-            !src.contains(".arg(&effective_prompt)") && !src.contains(".arg(effective_prompt)"),
-            "{name} must not pass the prompt as a bare positional"
-        );
-    }
+    let src = include_str!("opencode.rs");
+    assert!(
+        src.contains("push_prompt_args("),
+        "opencode.rs must pass the prompt via push_prompt_args"
+    );
+    assert!(
+        !src.contains(".arg(&effective_prompt)") && !src.contains(".arg(effective_prompt)"),
+        "opencode.rs must not pass the prompt as a bare positional"
+    );
 }
 
 /// R121 P1: a prompt over the cap is cut at a UTF-8 boundary with a note

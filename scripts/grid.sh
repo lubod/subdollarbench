@@ -81,12 +81,12 @@ audit_marker_path() { printf '%s/.grid-audit-marker.%s' "$RUNS" "$(ledger_slug)"
 
 usage() {
     cat >&2 <<'EOF'
-usage: grid.sh --careers <file> --lanes <n> [--worker-base <n>] [--harness omp|opencode]
+usage: grid.sh --careers <file> --lanes <n> [--worker-base <n>] [--harness opencode]
                [--cap <usd>] [--budget <usd>] [--wall <min>]
                [--ledger <file>] [--hold <file>] [--stop <file>]
                [--cell <path>] [--dry-run] [--max-phase <n>]
        grid.sh --rehearsal --careers <file> --lanes <n> [--cap <usd>]
-               [--harness omp|opencode]
+               [--harness opencode]
        grid.sh --self-test [--real]
 EOF
     exit 2
@@ -116,11 +116,13 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# R82 F1: opencode is the graded harness; omp stays for smoke and
-# rehearsals. Only those two names are accepted.
+# R124 O2: omp was retired; opencode is the only harness.
 case "$HARNESS" in
-    omp|opencode) ;;
-    *) log "--harness must be omp or opencode (got '$HARNESS')"; exit 2 ;;
+    omp)
+        log "--harness omp: omp was retired (round 124); the harness is opencode only"
+        exit 2 ;;
+    opencode) ;;
+    *) log "--harness must be opencode (got '$HARNESS')"; exit 2 ;;
 esac
 [[ "$LANES" =~ ^[1-9][0-9]*$ ]] || { log "--lanes must be a positive integer"; exit 2; }
 # R118 G1: lanes use workers WORKER_BASE..WORKER_BASE+LANES-1; 0-7 are the
@@ -568,6 +570,7 @@ PY
         echo "commit:  $(cd "$ROOT" && git rev-parse HEAD)"
         echo "key:     rehearsal-$full"
         echo "grid:    ${#CAREERS[@]} careers, 4 phases, $LANES lanes"
+        echo "harness: $HARNESS"
         echo "image:   ${image:-unknown}"
         echo "time:    $(date -u +%FT%TZ)"
         echo "RESULT: PASS"
@@ -704,7 +707,7 @@ verdict_gate() {
 # R68 F3: a paid grid needs a fresh PASS model-check record for every
 # career's model, made on the current sandbox image digest.
 model_check_gate() {
-    local model="$1" record image record_image time_line age
+    local model="$1" record image record_image time_line age want_effort recorded_effort
     record="$("$ROOT/scripts/model-check.sh" --record "$model")" || {
         log "preflight: cannot resolve the model-check record for $model"
         return 1
@@ -754,6 +757,18 @@ PY
     fi
     if (( age < -300 )); then
         log "preflight: the model-check record for $model has a future time ($time_line)"
+        return 1
+    fi
+    # R124-1: the check must match the effort the cell will run at.
+    want_effort="${SDB_CELL_EFFORT:-high}"
+    want_effort="$(printf '%s' "$want_effort" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    recorded_effort="$(awk '$1 == "effort:" { print $2; exit }' "$record" | tr '[:upper:]' '[:lower:]')"
+    if [[ -z "$recorded_effort" ]]; then
+        log "preflight: the model-check record for $model has no effort ($record); rerun scripts/model-check.sh $model"
+        return 1
+    fi
+    if [[ "$recorded_effort" != "$want_effort" ]]; then
+        log "preflight: the model-check record for $model checked effort $recorded_effort, not $want_effort; rerun scripts/model-check.sh $model"
         return 1
     fi
     # R94 M2: the check must match the model's current price row.
@@ -3448,8 +3463,22 @@ EOF
     out="$("$ROOT/scripts/grid.sh" --careers "$scenario/careers.txt" --lanes 1 \
         --harness foo --dry-run 2>&1)" || rc=$?
     [[ "$rc" -eq 2 ]] || { echo "--harness foo exited $rc, want 2"; echo "$out"; exit 1; }
-    grep -q 'must be omp or opencode' <<<"$out" || {
+    grep -q 'must be opencode' <<<"$out" || {
         echo "the --harness refusal did not say why: $out"; exit 1; }
+    rc=0
+    out="$("$ROOT/scripts/grid.sh" --careers "$scenario/careers.txt" --lanes 1 \
+        --harness omp --dry-run 2>&1)" || rc=$?
+    [[ "$rc" -eq 2 ]] || { echo "--harness omp exited $rc, want 2"; echo "$out"; exit 1; }
+    grep -q 'omp was retired (round 124)' <<<"$out" || {
+        echo "the omp refusal did not name the retirement: $out"; exit 1; }
+    [[ "$(grep -c . <<<"$out")" -eq 1 ]] || {
+        echo "the omp refusal was not one line: $out"; exit 1; }
+    rc=0
+    out="$(SDB_GRID_HARNESS=omp "$ROOT/scripts/grid.sh" --careers "$scenario/careers.txt" \
+        --lanes 1 --dry-run 2>&1)" || rc=$?
+    [[ "$rc" -eq 2 ]] || { echo "SDB_GRID_HARNESS=omp exited $rc, want 2"; echo "$out"; exit 1; }
+    grep -q 'omp was retired (round 124)' <<<"$out" || {
+        echo "the env omp refusal did not name the retirement: $out"; exit 1; }
 
     # 2) a STOP on one lane starts no phase on any lane.
     scenario="$dir/two"
@@ -4011,30 +4040,60 @@ SH
     [[ ! -f "$LEDGER" ]] || { echo "a grid without a model-check record wrote a ledger"; exit 1; }
     echo "[self-test] no model-check record refuses the grid"
 
-    printf 'time: %s\nimage: sha256:fresh\nRESULT: PASS\n' "$old" > "$record"
+    unset SDB_CELL_EFFORT
+    printf 'time: %s\nimage: sha256:fresh\neffort: high\nRESULT: PASS\n' "$old" > "$record"
     if model_check_gate test-model 2>/dev/null; then
         echo "an old model-check record was accepted"; exit 1
     fi
     echo "[self-test] an old model-check record refuses"
 
-    printf 'time: %s\nimage: sha256:other\nRESULT: PASS\n' "$fresh" > "$record"
+    printf 'time: %s\nimage: sha256:other\neffort: high\nRESULT: PASS\n' "$fresh" > "$record"
     if model_check_gate test-model 2>/dev/null; then
         echo "another image's model-check record was accepted"; exit 1
     fi
     echo "[self-test] another image's model-check record refuses"
 
-    printf 'time: %s\nimage: sha256:fresh\nRESULT: FAIL (x)\n' "$fresh" > "$record"
+    printf 'time: %s\nimage: sha256:fresh\neffort: high\nRESULT: FAIL (x)\n' "$fresh" > "$record"
     if model_check_gate test-model 2>/dev/null; then
         echo "a failed model-check record was accepted"; exit 1
     fi
     echo "[self-test] a failed model-check record refuses"
 
+    # R124-1: a legacy record with no effort line is refused; a mismatched
+    # effort is refused naming both; the env override applies.
     printf 'time: %s\nimage: sha256:fresh\nrow_sha: rowsha-selftest\nRESULT: PASS\n' \
+        "$fresh" > "$record"
+    if model_check_gate test-model 2>/dev/null; then
+        echo "a model-check record without an effort was accepted"; exit 1
+    fi
+    echo "[self-test] a model-check record without an effort refuses"
+
+    printf 'time: %s\nimage: sha256:fresh\nrow_sha: rowsha-selftest\neffort: low\nRESULT: PASS\n' \
+        "$fresh" > "$record"
+    if model_check_gate test-model 2>/dev/null; then
+        echo "a model-check record for another effort was accepted"; exit 1
+    fi
+    echo "[self-test] a model-check record for another effort refuses"
+
+    printf 'time: %s\nimage: sha256:fresh\nrow_sha: rowsha-selftest\neffort: high\nRESULT: PASS\n' \
+        "$fresh" > "$record"
+    if ( export SDB_CELL_EFFORT=low; model_check_gate test-model 2>/dev/null ); then
+        echo "a high-effort record passed a low-effort grid"; exit 1
+    fi
+    echo "[self-test] SDB_CELL_EFFORT is compared with the record"
+    ( export SDB_CELL_EFFORT=low
+      printf 'time: %s\nimage: sha256:fresh\nrow_sha: rowsha-selftest\neffort: low\nRESULT: PASS\n' \
+          "$fresh" > "$record"
+      model_check_gate test-model 2>/dev/null ) || {
+        echo "a matching non-default effort record was refused"; exit 1; }
+    echo "[self-test] a matching non-default effort record allows"
+
+    printf 'time: %s\nimage: sha256:fresh\nrow_sha: rowsha-selftest\neffort: high\nRESULT: PASS\n' \
         "$fresh" > "$record"
     model_check_gate test-model 2>/dev/null || {
         echo "a fresh matching model-check record was refused"; exit 1; }
     echo "[self-test] a fresh matching model-check record allows"
-    unset SDB_MODEL_CHECK_DIR SDB_MODEL_CHECK_IMAGE_DIGEST SDB_MODEL_ROW_BIN
+    unset SDB_MODEL_CHECK_DIR SDB_MODEL_CHECK_IMAGE_DIGEST SDB_MODEL_ROW_BIN SDB_CELL_EFFORT
 
     # 18) R68 F2: a full 4-phase $0 rehearsal writes the full-key record;
     # a stopped phase or a partial run writes none.
@@ -4062,6 +4121,8 @@ SH
         echo "the rehearsal record does not name the commit"; exit 1; }
     grep -q '^RESULT: PASS$' "$record" || {
         echo "the rehearsal record is not a PASS"; exit 1; }
+    grep -q '^harness: opencode$' "$record" || {
+        echo "the rehearsal record does not name the opencode harness"; exit 1; }
     rehearsal_gate || { echo "the rehearsal gate refused a fresh record"; exit 1; }
     cp "$record" "$record.good"
     # A docs-only commit keeps the full key: the record still holds.

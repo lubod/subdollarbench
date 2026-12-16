@@ -1108,3 +1108,21 @@ Operator, 2026-12-10 ("4 do not count", "2 park"):
    `.56` career 1 phase 1 scored 0 (no `Cargo.lock`; the ticket budget spent
    in 9 turns at 95 s a turn). The operator confirmed the 0 and parked the
    model: its careers do not continue in this line-up.
+
+## 48. omp is retired; opencode is the only harness (2026-12-16)
+
+Operator, 2026-12-16 ("plan to remove omp"), after round 124:
+1. **omp is retired.** The omp runner, its tests and the Bun runtime leave
+   the image; every graded cell, model check, rehearsal and smoke cell runs
+   opencode. `--harness omp` and `SDB_*_HARNESS=omp` are refused with one
+   retirement line. This closes #25's "the grid runs omp only" and the
+   "omp for smoke and rehearsals" half of #31; #31's opencode decision
+   stands, and every `.56` result already ran on opencode.
+2. **R118-2 is closed by removal:** the omp fake-docker test that kept CI
+   red no longer exists.
+3. **The sandbox image updater stays** (`src/sandbox/omp_updater*`); a
+   rename, if wanted, goes in its own commit.
+4. **The model check runs a cell's request.** It sends the career's effort
+   (`--effort`, default `SDB_CELL_EFFORT` or `high`), fails on a call cut at
+   `finish_reason: length` (R123-4) and on a `provider.invalid-request`
+   error (R123-3).

@@ -343,8 +343,8 @@ pub fn health_from_live_log(text: &str) -> PhaseHealth {
         if b.starts_with("[STDERR]")
             && b.contains("Retrying (")
             && matches!(
-                crate::sandbox::omp::classify_billing_error(b),
-                Some(crate::sandbox::omp::BillingSignal::RateLimited)
+                crate::sandbox::agent::classify_billing_error(b),
+                Some(crate::sandbox::agent::BillingSignal::RateLimited)
             )
         {
             h.rate_limited += 1;

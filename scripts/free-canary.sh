@@ -36,6 +36,22 @@ self_test() {
     grep -q "free-model phase" <<<"$out" && {
         echo "[self-test] the refused canary started a cell: $out" >&2; return 1; }
     echo "[self-test] the default is nemotron; an unlisted model is refused before the cell, no record"
+    local hrc hout
+    hrc=0
+    hout="$("$ROOT/scripts/free-canary.sh" --harness omp 2>&1)" || hrc=$?
+    [[ "$hrc" -eq 2 ]] || {
+        echo "[self-test] --harness omp exited $hrc, want 2: $hout" >&2; return 1; }
+    grep -q 'omp was retired (round 124)' <<<"$hout" || {
+        echo "[self-test] the --harness omp refusal did not name the retirement: $hout" >&2; return 1; }
+    [[ "$(grep -c . <<<"$hout")" -eq 1 ]] || {
+        echo "[self-test] the --harness omp refusal was not one line: $hout" >&2; return 1; }
+    hrc=0
+    hout="$(SDB_CANARY_HARNESS=omp SDB_CANARY_DIR="$dir/gates" "$ROOT/scripts/free-canary.sh" openrouter/nvidia/nemotron-3.5-super-vl:free 2>&1)" || hrc=$?
+    [[ "$hrc" -eq 2 ]] || {
+        echo "[self-test] SDB_CANARY_HARNESS=omp exited $hrc, want 2: $hout" >&2; return 1; }
+    grep -q 'omp was retired (round 124)' <<<"$hout" || {
+        echo "[self-test] the env omp refusal did not name the retirement: $hout" >&2; return 1; }
+    echo "[self-test] --harness omp and SDB_CANARY_HARNESS=omp refused with the retirement line"
     echo "RESULT: PASS (free-canary self-test)"
 }
 if [[ "${1:-}" == "--self-test" ]]; then
@@ -43,10 +59,25 @@ if [[ "${1:-}" == "--self-test" ]]; then
     exit $?
 fi
 
+# R124 O2: omp was retired; opencode is the only harness.
+refuse_omp_harness() {
+    echo "[canary] FATAL: --harness omp: omp was retired (round 124); the harness is opencode only" >&2
+    exit 2
+}
+if [[ "${SDB_CANARY_HARNESS:-opencode}" == "omp" ]]; then
+    refuse_omp_harness
+fi
+_prev_arg=""
+for _arg in "$@"; do
+    if [[ "$_prev_arg" == "--harness" && "$_arg" == "omp" ]] || [[ "$_arg" == "--harness=omp" ]]; then
+        refuse_omp_harness
+    fi
+    _prev_arg="$_arg"
+done
+unset _prev_arg _arg
 MODEL="${1:-${SDB_CANARY_MODEL:-$DEFAULT_MODEL}}"
 WORKER="${SDB_CANARY_WORKER:-7}"
-# R102 D4: the canary checks what the paid grid uses, so its default is
-# the grid's harness (opencode), not omp.
+# R102 D4: the canary checks what the paid grid uses: the harness.
 HARNESS="${SDB_CANARY_HARNESS:-opencode}"
 RUNS="${SDB_RUNS_DIR:-$ROOT/runs}"
 IMAGE="$(docker image inspect subdollar-sandbox --format '{{.Id}}' 2>/dev/null || true)"

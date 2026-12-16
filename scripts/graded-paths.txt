@@ -16,7 +16,7 @@
 # model moves neither key, and each cell records its own row and hash (R94).
 #
 # The classes govern the bar only. A change to what the candidate sees
-# (src/sandbox/omp.rs's prompt and arguments, the bench policy,
+# (the prompt arguments in src/sandbox/mod.rs, the opencode harness text,
 # tool_normalizer) still falls under the rules-bump policy (AGENTS.md,
 # "Rules version"); the full key still covers it, so it still needs the
 # --ready gate.
@@ -29,12 +29,12 @@ grader src/verifier
 grader src/pipeline.rs
 # mod.rs stays plumbing while it holds no code docker.rs or omp_updater.rs uses.
 plumbing src/sandbox/mod.rs
+plumbing src/sandbox/agent.rs
+plumbing src/sandbox/agent
 grader src/sandbox/docker.rs
 grader src/sandbox/docker
 grader src/sandbox/omp_updater.rs
 grader src/sandbox/omp_updater
-plumbing src/sandbox/omp.rs
-plumbing src/sandbox/omp
 plumbing src/sandbox/opencode.rs
 plumbing src/sandbox/opencode
 plumbing src/sandbox/tool_normalizer.rs

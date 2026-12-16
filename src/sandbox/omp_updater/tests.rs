@@ -10,9 +10,16 @@ fn test_parse_omp_version() {
 
 #[tokio::test]
 async fn test_check_status_returns_sensible_structure() {
+    // R124 O2: the omp-free image reports no omp version; an older image
+    // still may, but a reported version is never the empty string.
     let status = check_status(false).await;
+    assert!(!status.is_updating, "idle status is not updating");
     if status.image_exists {
-        assert!(status.installed_version.is_some());
+        assert_ne!(
+            status.installed_version.as_deref(),
+            Some(""),
+            "an installed version is never empty"
+        );
     }
 }
 
@@ -106,7 +113,7 @@ async fn upd_driver() {
         model: "image-test".to_string(),
         task: crate::config::TaskType::Sql,
         effort: "low".to_string(),
-        harness: crate::config::Harness::Omp,
+        harness: crate::config::Harness::Opencode,
         max_turns: 1,
         budget_usd: 0.01,
         timeout_min: 1,

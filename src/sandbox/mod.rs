@@ -36,24 +36,24 @@ pub(crate) fn fit_prompt_arg(prompt: &str) -> String {
     out
 }
 
+pub mod agent;
 pub mod docker;
-pub mod omp;
 pub mod omp_updater;
 pub mod opencode;
 pub mod tool_normalizer;
 
+pub use agent::{AgentExecutionLimits, AgentRunSpec, OmpSessionStats, ToolStall};
 pub use docker::SandboxManager;
-pub use omp::{AgentExecutionLimits, AgentRunSpec, OmpRunner, OmpSessionStats, ToolStall};
 pub use omp_updater::{
     auto_update_if_needed, check_status as check_omp_status, update_sandbox_image, OmpVersionStatus,
 };
 pub use opencode::{OpenCodeRunner, OPENCODE_VERSION};
 pub use tool_normalizer::extract_tool_calls;
 
-/// Harness-agnostic agent runner. OMP and OpenCode both implement this;
-/// `pipeline.rs` dispatches on the run's `harness` field. Stats use the
-/// shared `OmpSessionStats` shape (prompt/cached/completion); harness
-/// adapters map their native usage into it (see `opencode.rs` mapping).
+/// Agent runner. OpenCode is the harness (omp retired, round 124);
+/// `pipeline.rs` runs a trial through this trait. Stats use the shared
+/// `OmpSessionStats` shape (prompt/cached/completion); the adapter maps
+/// its native usage into it (see `opencode.rs` mapping).
 pub trait AgentRunner {
     fn run_agent_with_logger<F>(
         spec: AgentRunSpec<'_>,

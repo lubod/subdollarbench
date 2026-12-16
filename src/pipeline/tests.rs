@@ -5,7 +5,7 @@ use super::*;
 /// zero step count, and an unknown error never started.
 #[test]
 fn test_agent_error_end_classifies_billing_starts_and_unknowns() {
-    use crate::sandbox::omp::{OmpBillingError, OmpExecutionError, OmpSessionStats};
+    use crate::sandbox::agent::{OmpBillingError, OmpExecutionError, OmpSessionStats};
     let billing = anyhow::Error::new(OmpBillingError {
         reason: "provider.auth: User not found.".into(),
         partial_stats: OmpSessionStats::default(),
@@ -439,7 +439,7 @@ fn covtest_config(workdir: PathBuf, worker: u8, tag: &str) -> BenchmarkConfig {
         model: "test_model".to_string(),
         task: TaskType::Sql,
         effort: "low".to_string(),
-        harness: Harness::Omp,
+        harness: Harness::Opencode,
         max_turns: 1,
         budget_usd: 0.10,
         timeout_min: 1,
@@ -717,7 +717,7 @@ async fn test_pipeline_cancelled_early() {
         save_results: false,
         review_model: None,
         worker: 14,
-        harness: Harness::Omp,
+        harness: Harness::Opencode,
         feedback_rounds: 0,
         campaign_stage: None,
         baseline_rps: None,
@@ -754,7 +754,7 @@ async fn test_pipeline_buffers_and_writes_console_log() {
         // workers 0..7 belong to live campaign cells on this host, so
         // keep test traffic on its own offset.
         worker: 114,
-        harness: Harness::Omp,
+        harness: Harness::Opencode,
         feedback_rounds: 0,
         campaign_stage: None,
         baseline_rps: None,
@@ -6368,8 +6368,8 @@ fn r100_b3_undecided_is_a_fault() {
 /// R100 B5: a repair's cache writes reach the recorded stage totals.
 #[test]
 fn r100_b5_repair_cache_writes() {
-    let mut stage = crate::sandbox::omp::OmpSessionStats::default();
-    let repair = crate::sandbox::omp::OmpSessionStats {
+    let mut stage = crate::sandbox::agent::OmpSessionStats::default();
+    let repair = crate::sandbox::agent::OmpSessionStats {
         cache_write_tokens: 1234,
         ..Default::default()
     };
@@ -6381,7 +6381,7 @@ fn r100_b5_repair_cache_writes() {
 /// R100 B1: a dead billing proxy is a harness fault even after a turn.
 #[test]
 fn r100_b1_proxy_gone_not_graded() {
-    let e = anyhow::Error::new(crate::sandbox::omp::OmpExecutionError {
+    let e = anyhow::Error::new(crate::sandbox::agent::OmpExecutionError {
         message: "billing proxy exited mid-run; the run's bill is unknown".to_string(),
         started: true,
         partial_stats: Default::default(),
@@ -6400,7 +6400,7 @@ fn r100_b1_proxy_gone_not_graded() {
 /// own dead connection stays a provider fault.
 #[test]
 fn r102_d3d_local_egress_is_infra_not_provider() {
-    let local = anyhow::Error::new(crate::sandbox::omp::OmpProviderFaultError {
+    let local = anyhow::Error::new(crate::sandbox::agent::OmpProviderFaultError {
         reason: "the local egress proxy failed after 2 resumes".to_string(),
         partial_stats: Default::default(),
         started: true,
@@ -6412,7 +6412,7 @@ fn r102_d3d_local_egress_is_infra_not_provider() {
     let harness = harness.expect("an infrastructure fault");
     assert!(harness.starts_with("infra: egress: "), "{harness}");
 
-    let provider_side = anyhow::Error::new(crate::sandbox::omp::OmpProviderFaultError {
+    let provider_side = anyhow::Error::new(crate::sandbox::agent::OmpProviderFaultError {
         reason: "provider transport failed after 2 resumes".to_string(),
         partial_stats: Default::default(),
         started: true,

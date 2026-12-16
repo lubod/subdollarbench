@@ -663,7 +663,7 @@ fn txn_scenario(
 /// One raw `GET /` probe against a candidate: true when any HTTP response
 /// arrives (any status). A socket that accepts but never answers (a slow
 /// startup self-test, a wedged accept loop) does not count as ready.
-use crate::sandbox::omp::{AgentExecutionLimits, AgentRunSpec, OmpRunner, OmpSessionStats};
+use crate::sandbox::agent::{AgentExecutionLimits, AgentRunSpec, OmpSessionStats};
 use crate::sandbox::opencode::{OpenCodeRunner, OPENCODE_VERSION};
 use crate::sandbox::AgentRunner;
 use crate::verifier::compliance::ComplianceChecker;
@@ -2045,7 +2045,7 @@ pub struct PipelineOutput {
 /// billing/auth reason when that was the cause. Both error envelopes carry
 /// stats; anything else (a spawn failure, say) never started.
 struct AgentErrorEnd {
-    partial: crate::sandbox::omp::OmpSessionStats,
+    partial: crate::sandbox::agent::OmpSessionStats,
     started: bool,
     billing: Option<String>,
     /// R100 B1: a provider transport fault (never graded).
@@ -2063,8 +2063,8 @@ pub(crate) fn provider_fault_line(reason: &str) -> String {
 
 /// R100 B5: a repair's cache writes join the stage's recorded totals.
 fn absorb_repair_cache_writes(
-    omp: &mut crate::sandbox::omp::OmpSessionStats,
-    stats: &crate::sandbox::omp::OmpSessionStats,
+    omp: &mut crate::sandbox::agent::OmpSessionStats,
+    stats: &crate::sandbox::agent::OmpSessionStats,
 ) {
     omp.cache_write_tokens += stats.cache_write_tokens;
 }
@@ -2082,7 +2082,7 @@ fn insensitive_suite_error(stage: u32, narrow: bool) -> String {
 }
 
 fn agent_error_end(e: &anyhow::Error) -> AgentErrorEnd {
-    use crate::sandbox::omp::{OmpBillingError, OmpExecutionError, OmpProviderFaultError};
+    use crate::sandbox::agent::{OmpBillingError, OmpExecutionError, OmpProviderFaultError};
     if let Some(pf) = e.downcast_ref::<OmpProviderFaultError>() {
         // R102 D3d: a dead connection to our own egress proxy is
         // infrastructure; the grid hides it with an `infra:` marker and
@@ -2255,7 +2255,6 @@ impl BenchmarkPipeline {
         let cancel_flag_c = cancel_flag.clone();
         let cancel_flag_watcher = cancel_flag.clone();
         let sandbox_clone = SandboxManager::with_id(&run_id_c);
-        let harness = config.harness;
         let task = config.task;
         let worker = config.worker;
 
@@ -2273,18 +2272,9 @@ impl BenchmarkPipeline {
                 cancel_flag: cancel_flag_c,
                 worker,
             };
-            match harness {
-                Harness::Omp => {
-                    <OmpRunner as AgentRunner>::run_agent_with_logger(spec, move |line| {
-                        logger_sub.log(&line);
-                    })
-                }
-                Harness::Opencode => {
-                    <OpenCodeRunner as AgentRunner>::run_agent_with_logger(spec, move |line| {
-                        logger_sub.log(&line);
-                    })
-                }
-            }
+            <OpenCodeRunner as AgentRunner>::run_agent_with_logger(spec, move |line| {
+                logger_sub.log(&line);
+            })
         });
 
         tokio::select! {
@@ -4436,9 +4426,8 @@ impl BenchmarkPipeline {
         // Clean any stale signal file from previous runs
         let _ = fs::remove_file(config.workdir.join("READY"));
 
-        // 5. Run agent harness (omp | opencode) unless eval_only.
+        // 5. Run the agent harness (opencode) unless eval_only.
         let htag = match config.harness {
-            Harness::Omp => "OMP",
             Harness::Opencode => "OPENCODE",
         };
         let mut agent_failed = false;
@@ -5332,9 +5321,6 @@ impl BenchmarkPipeline {
             omp_version: crate::sandbox::omp_updater::get_installed_sandbox_version(),
             harness: Some(config.harness.to_string()),
             harness_version: Some(match config.harness {
-                Harness::Omp => {
-                    crate::sandbox::omp_updater::get_installed_sandbox_version().unwrap_or_default()
-                }
                 Harness::Opencode => OPENCODE_VERSION.to_string(),
             }),
             total_trials: None,
