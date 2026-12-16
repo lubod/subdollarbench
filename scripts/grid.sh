@@ -570,6 +570,7 @@ PY
         echo "commit:  $(cd "$ROOT" && git rev-parse HEAD)"
         echo "key:     rehearsal-$full"
         echo "grid:    ${#CAREERS[@]} careers, 4 phases, $LANES lanes"
+        echo "harness: $HARNESS"
         echo "image:   ${image:-unknown}"
         echo "time:    $(date -u +%FT%TZ)"
         echo "RESULT: PASS"
@@ -4078,6 +4079,8 @@ SH
         echo "the rehearsal record does not name the commit"; exit 1; }
     grep -q '^RESULT: PASS$' "$record" || {
         echo "the rehearsal record is not a PASS"; exit 1; }
+    grep -q '^harness: opencode$' "$record" || {
+        echo "the rehearsal record does not name the opencode harness"; exit 1; }
     rehearsal_gate || { echo "the rehearsal gate refused a fresh record"; exit 1; }
     cp "$record" "$record.good"
     # A docs-only commit keeps the full key: the record still holds.
