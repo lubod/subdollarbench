@@ -5399,6 +5399,13 @@ fn r123_w5_override_ratio() {
     r90_grid_case("r123_w5_override_ratio");
 }
 
+/// R125 G1: any free lane takes the next runnable career; B, C and D run
+/// while off-peak A waits, and no (career, phase) row repeats.
+#[test]
+fn r125_g1_shared_queue() {
+    r90_grid_case("r125_g1_shared_queue");
+}
+
 /// R118 G1: `grid.sh --worker-base` moves every lane, the canary and the
 /// dry run, and refuses a base that leaves workers 1-7.
 #[test]
