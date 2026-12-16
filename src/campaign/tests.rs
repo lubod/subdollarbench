@@ -5406,6 +5406,18 @@ fn r125_g1_shared_queue() {
     r90_grid_case("r125_g1_shared_queue");
 }
 
+/// R125 G2: a guard hold released with the row marked ok continues the
+/// career's next phase in the same grid run; unchanged, the lane skips it.
+#[test]
+fn r125_g2_hold_ok_resumes() {
+    r90_grid_case("r125_g2_hold_ok_resumes");
+}
+
+#[test]
+fn r125_g2_hold_skip() {
+    r90_grid_case("r125_g2_hold_skip");
+}
+
 /// R118 G1: `grid.sh --worker-base` moves every lane, the canary and the
 /// dry run, and refuses a base that leaves workers 1-7.
 #[test]

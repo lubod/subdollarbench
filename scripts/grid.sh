@@ -1238,7 +1238,7 @@ run_lane() {
     local idx model phase chain result id rc token start_phase
     local failed=0 provider_turns=0 provider_errors=0 fault_kind="" faults=0 first_fault=""
     local infra_faults=0
-    local cell_pid="" claim_file="" ticket kind
+    local cell_pid="" claim_file="" ticket kind after_stop career_state_line
     # R93 G5: a TERM to the grid kills the lanes it started; a lane kills
     # the cell's process group (run_cell execs setsid) before it exits.
     trap 'if [[ -n "${cell_pid:-}" ]]; then kill -- -"$cell_pid" 2>/dev/null || kill "$cell_pid" 2>/dev/null || true; fi; exit 143' TERM
@@ -1500,7 +1500,24 @@ run_lane() {
                 hold_add "career $idx phase $phase: ${stop#guard: }"
                 log "lane $lane: career $idx $model phase $phase held: ${stop#guard: }"
                 wait_hold "$idx"
-                return "$failed"
+                # R125 G2: the operator's confirm marks the row ok and
+                # removes the hold; continue this career's next phase in
+                # the same grid run. A row still not ok means skip/rerun:
+                # drop this career and give the lane the next in the queue.
+                career_state_line="$(career_state "$idx")"
+                after_stop=""
+                if [[ -n "$career_state_line" ]]; then
+                    after_stop="${career_state_line##*$'\t'}"
+                fi
+                if [[ "$after_stop" == "ok" ]]; then
+                    log "lane $lane: career $idx $model phase $phase hold released with row ok; continuing"
+                    chain="$id"
+                    faults=0
+                    first_fault=""
+                    continue
+                fi
+                log "lane $lane: career $idx $model: hold released with phase $phase ended '${after_stop:-?}'; skipping career"
+                break
             fi
             # R67 F2: a bill above 1.25x list means the pin did not hold
             # (R123 W5: 3.5x for a row with a price override).
@@ -1760,7 +1777,9 @@ if [[ -n "${SDB_R90_BILLED:-}" ]]; then
     printf '{"id":"call-1","model":"m","cost":%s,"status":200}\n' \
         "$SDB_R90_BILLED" > "$runs/$id/billed.jsonl"
 fi
-if [[ -n "${SDB_R90_ROLLUP:-}" ]]; then
+if [[ -n "${SDB_R90_ROLLUP:-}" ]] \
+    && [[ -z "${SDB_R90_ROLLUP_PHASE:-}" || "${SDB_R90_ROLLUP_PHASE}" == "$phase" ]] \
+    && [[ -z "${SDB_R90_ROLLUP_CAREER:-}" || "${SDB_R90_ROLLUP_CAREER}" == "$career" ]]; then
     printf '%s\n' "$SDB_R90_ROLLUP" > "$runs/$id/campaign.json"
 fi
 if [[ -n "${SDB_R90_HEALTH:-}" ]]; then
@@ -2147,6 +2166,108 @@ CAREERS
     fi
     unset SDB_R90_BILLED SDB_MODEL_CHECK_NOW SDB_GRID_PEAK_POLL
     r90_case_done r125_g1_shared_queue
+}
+
+# R125 G2: a guard hold released with the row marked ok continues the
+# career's next phase in the same grid run.
+r125_g2_hold_ok_resumes() {
+    r90_case_setup r125_g2_hold_ok_resumes
+    printf 'c1\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R90_BILLED=0.1
+    export SDB_R90_ROLLUP='{"points":10.0,"stages":[{"id":1,"passed":false,"failure":{"kind":"own_stage","line":"ticket 15: coverage measurement failed","detail":"coverage measurement failed: the measurement did not finish"}}]}'
+    export SDB_R90_ROLLUP_PHASE=1
+    load_careers "$CAREERS_FILE"
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    local pid=$!
+    local rows got stops rc=0
+    for _ in $(seq 1 100); do
+        [[ -f "$HOLD" ]] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [[ ! -f "$HOLD" ]]; then
+        r90_stop_grid "$pid"
+        echo "hold resume: the guard did not hold: $(tail -5 "$R90_DIR/out")"
+        return 1
+    fi
+    rows=$(($(wc -l < "$LEDGER") - 1))
+    [[ "$rows" -eq 1 ]] || {
+        r90_stop_grid "$pid"
+        echo "hold resume: expected one guarded row, got $rows"; return 1; }
+    # The operator's confirm: row ok, hold removed.
+    (
+        flock 200
+        awk -F'\t' -v OFS='\t' 'NR > 1 && $1 == 0 && $3 == 1 { $8 = "ok" } { print }' \
+            "$LEDGER" > "$LEDGER.tmp" && mv "$LEDGER.tmp" "$LEDGER"
+    ) 200>>"$LEDGER.lock"
+    rm -f "$HOLD"
+    wait "$pid" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        echo "hold resume: the grid failed after the ok release (rc=$rc): $(tail -5 "$R90_DIR/out")"
+        return 1
+    fi
+    rows=$(($(wc -l < "$LEDGER") - 1))
+    [[ "$rows" -eq 2 ]] || {
+        echo "hold resume: the next phase did not start in the same run ($rows rows)"
+        return 1; }
+    got="$(awk -F'\t' 'NR > 1 { printf "%s ", $3 }' "$LEDGER")"
+    stops="$(awk -F'\t' 'NR > 1 { printf "%s ", $8 }' "$LEDGER")"
+    [[ "$got" == "1 2 " && "$stops" == "ok ok " ]] || {
+        echo "hold resume: ledger phases '$got' stops '$stops'"; return 1; }
+    unset SDB_R90_BILLED SDB_R90_ROLLUP SDB_R90_ROLLUP_PHASE
+    r90_case_done r125_g2_hold_ok_resumes
+}
+
+# R125 G2: a guard hold released with the row still not ok skips that
+# career; the lane goes on to the next career without a restart.
+r125_g2_hold_skip() {
+    r90_case_setup r125_g2_hold_skip
+    printf 'c1\nc2\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R90_BILLED=0.1
+    export SDB_R90_ROLLUP='{"points":10.0,"stages":[{"id":1,"passed":false,"failure":{"kind":"own_stage","line":"ticket 15: coverage measurement failed","detail":"coverage measurement failed: the measurement did not finish"}}]}'
+    export SDB_R90_ROLLUP_PHASE=1 SDB_R90_ROLLUP_CAREER=0
+    load_careers "$CAREERS_FILE"
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    local pid=$!
+    local rows got stops rc=0
+    for _ in $(seq 1 100); do
+        [[ -f "$HOLD" ]] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [[ ! -f "$HOLD" ]]; then
+        r90_stop_grid "$pid"
+        echo "hold skip: the guard did not hold: $(tail -5 "$R90_DIR/out")"
+        return 1
+    fi
+    rm -f "$HOLD"
+    wait "$pid" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        echo "hold skip: the grid failed after the unchanged release (rc=$rc): $(tail -5 "$R90_DIR/out")"
+        return 1
+    fi
+    rows=$(($(wc -l < "$LEDGER") - 1))
+    [[ "$rows" -eq 3 ]] || {
+        echo "hold skip: expected the guarded row and career 1's two phases, got $rows"
+        return 1; }
+    got="$(awk -F'\t' 'NR > 1 && $1 == 0 { printf "%s ", $3 }' "$LEDGER")"
+    stops="$(awk -F'\t' 'NR > 1 && $1 == 0 { printf "%s ", $8 }' "$LEDGER")"
+    [[ "$got" == "1 " && "$stops" == guard:* ]] || {
+        echo "hold skip: career 0 phases '$got' stops '$stops'"; return 1; }
+    got="$(awk -F'\t' 'NR > 1 && $1 == 1 { printf "%s ", $3 }' "$LEDGER")"
+    stops="$(awk -F'\t' 'NR > 1 && $1 == 1 { printf "%s ", $8 }' "$LEDGER")"
+    [[ "$got" == "1 2 " && "$stops" == "ok ok " ]] || {
+        echo "hold skip: career 1 phases '$got' stops '$stops'"; return 1; }
+    unset SDB_R90_BILLED SDB_R90_ROLLUP SDB_R90_ROLLUP_PHASE SDB_R90_ROLLUP_CAREER
+    r90_case_done r125_g2_hold_skip
 }
 
 # R118 G1: a grid on --worker-base 3 with 2 lanes uses workers 3 and 4, its
@@ -4688,6 +4809,8 @@ SH
     r96_z3_rehearsal_waits_at_peak
     r96_z4_paid_grid_needs_a_canary
     r125_g1_shared_queue
+    r125_g2_hold_ok_resumes
+    r125_g2_hold_skip
 
     echo "RESULT: PASS (grid self-test)"
 }
