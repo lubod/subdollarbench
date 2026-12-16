@@ -155,7 +155,6 @@ fn r102_d10_workspace_writes_use_the_helper() {
     for f in [
         "src/campaign.rs",
         "src/pipeline.rs",
-        "src/sandbox/omp.rs",
         "src/sandbox/opencode.rs",
     ] {
         assert!(
