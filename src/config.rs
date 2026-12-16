@@ -122,7 +122,7 @@ pub enum CampaignAction {
         /// Reasoning effort / thinking level
         #[arg(short = 'e', long, default_value = "high")]
         effort: String,
-        /// Agent harness (omp | opencode)
+        /// Agent harness (opencode; omp retired in round 124)
         #[arg(long, value_enum, default_value_t = Harness::Opencode)]
         harness: Harness,
         /// Campaign budget cap in USD; the ladder stops (over_budget) once
@@ -573,31 +573,27 @@ impl std::fmt::Display for TaskType {
     }
 }
 
-/// Agent harness running the trial: OpenCode (default) or OMP (Oh My Pi).
-/// Recorded on manifests/results; ranks never mix harnesses (same rule as
-/// effort: compare within one harness, see `validate_comparison_wave`).
+/// Agent harness running the trial: OpenCode (the only harness since omp
+/// was retired in round 124). Recorded on manifests/results; ranks never
+/// mix harnesses (same rule as effort: compare within one harness, see
+/// `validate_comparison_wave`).
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Harness {
-    Omp,
     Opencode,
 }
 
 impl Harness {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Harness::Omp => "omp",
             Harness::Opencode => "opencode",
         }
     }
 
-    /// Parse queue/API/extend strings; unknown (incl. legacy blanks) falls
-    /// back to OMP so pre-harness rows keep grading as OMP rows.
-    pub fn parse(s: &str) -> Self {
-        match s.trim().to_lowercase().as_str() {
-            "opencode" => Harness::Opencode,
-            _ => Harness::Omp,
-        }
+    /// Parse queue/API/extend strings; every value (including a legacy
+    /// `"omp"` or blank) reads as the opencode harness (omp retired, R124).
+    pub fn parse(_s: &str) -> Self {
+        Harness::Opencode
     }
 }
 

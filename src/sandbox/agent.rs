@@ -416,6 +416,7 @@ impl std::error::Error for OmpExecutionError {}
 /// same task text and entrypoint contract.
 /// AGENTS.md body (pure composer: byte-identical content, templated
 /// by the caller per worker). Split for unit tests.
+#[cfg(test)]
 pub(crate) fn compose_omp_agents_md(snippet: &str, port: u16, test: &str) -> String {
     include_str!("../prompts/omp_agents.md")
         .replace("{{GUIDANCE}}", snippet)

@@ -106,7 +106,7 @@ async fn upd_driver() {
         model: "image-test".to_string(),
         task: crate::config::TaskType::Sql,
         effort: "low".to_string(),
-        harness: crate::config::Harness::Omp,
+        harness: crate::config::Harness::Opencode,
         max_turns: 1,
         budget_usd: 0.01,
         timeout_min: 1,

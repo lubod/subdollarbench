@@ -65,65 +65,6 @@ fn r102_d10_workspace_writes_do_not_follow_links() {
     let _ = std::fs::remove_dir_all(link.parent().unwrap());
 }
 
-/// R102-14: the code blocks of a session without `start.sh` are written
-/// with the model's paths and text. No link is followed, as a file or as a
-/// directory, and `.git` is refused; an ordinary nested file still works.
-#[test]
-fn r102_d14_session_extraction_stays_inside() {
-    let base = tmp_dir("extract");
-    let (wd, host) = (base.join("wd"), base.join("host"));
-    std::fs::create_dir_all(wd.join("real")).unwrap();
-    std::fs::create_dir_all(&host).unwrap();
-    std::fs::write(host.join("old.sh"), "safe\n").unwrap();
-    symlink(&host, wd.join("d")).unwrap();
-    symlink(&host, wd.join("real/deep")).unwrap();
-    symlink(host.join("new.sh"), wd.join("dangling.sh")).unwrap();
-    symlink(host.join("old.sh"), wd.join("link.sh")).unwrap();
-    let blocks: String = [
-        "d/a.sh",
-        "d/sub/b.sh",
-        "real/deep/c.sh",
-        "dangling.sh",
-        "link.sh",
-        ".git/config.sh",
-        "src/ok.sh",
-    ]
-    .iter()
-    .map(|p| format!("```bash\n# {p}\necho planted\n```\n\n"))
-    .collect();
-    let line = serde_json::json!({"message": {"role": "assistant",
-        "content": [{"type": "text", "text": blocks}]}});
-    let session = base.join("s.jsonl");
-    std::fs::write(&session, format!("{line}\n")).unwrap();
-    crate::sandbox::OmpRunner::fallback_extract_files_from_session(&session, &wd);
-    let names: Vec<_> = std::fs::read_dir(&host)
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(names, ["old.sh"], "the harness wrote through a link");
-    assert_eq!(
-        std::fs::read_to_string(host.join("old.sh")).unwrap(),
-        "safe\n"
-    );
-    assert!(!wd.join(".git").exists(), "the harness wrote into .git");
-    assert!(std::fs::read_to_string(wd.join("src/ok.sh"))
-        .unwrap()
-        .contains("planted"));
-    for bad in [
-        "../x",
-        "/tmp/x",
-        "a/../../x",
-        "",
-        ".",
-        ".GIT/x",
-        "a/.git/x",
-        "src/",
-    ] {
-        assert!(write_inside(&wd, bad, "x").is_err(), "{bad:?}");
-    }
-    let _ = std::fs::remove_dir_all(&base);
-}
-
 /// R102-14: a FIFO at a harness-owned name or a chosen path is refused; it
 /// must not block the harness. A longer old file is truncated.
 #[test]

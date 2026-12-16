@@ -8,6 +8,20 @@
 # the summary at the end is recomputed over every line so far.
 set -euo pipefail
 BAR_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# R124 O2: omp was retired; opencode is the only harness.
+if [[ "${SDB_FLAKE_HARNESS:-opencode}" == "omp" ]]; then
+    echo "[flake] FATAL: --harness omp: omp was retired (round 124); the harness is opencode only" >&2
+    exit 2
+fi
+_prev_arg=""
+for _arg in "$@"; do
+    if [[ "$_prev_arg" == "--harness" && "$_arg" == "omp" ]] || [[ "$_arg" == "--harness=omp" ]]; then
+        echo "[flake] FATAL: --harness omp: omp was retired (round 124); the harness is opencode only" >&2
+        exit 2
+    fi
+    _prev_arg="$_arg"
+done
+unset _prev_arg _arg
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
 # R27-3/R28 F2: the record is keyed by graded content, not by commit, so
@@ -700,6 +714,22 @@ if [[ "$self_test" -eq 1 ]]; then
         echo "the released long-test lock is still held"
         exit 1
     fi
+
+    hrc=0
+    hout="$("$BAR_ROOT/scripts/flake-bar.sh" --harness omp 2>&1)" || hrc=$?
+    [[ "$hrc" -eq 2 ]] || {
+        echo "[self-test] --harness omp exited $hrc, want 2: $hout" >&2; exit 1; }
+    grep -q 'omp was retired (round 124)' <<<"$hout" || {
+        echo "[self-test] the --harness omp refusal did not name the retirement: $hout" >&2; exit 1; }
+    [[ "$(grep -c . <<<"$hout")" -eq 1 ]] || {
+        echo "[self-test] the --harness omp refusal was not one line: $hout" >&2; exit 1; }
+    hrc=0
+    hout="$(SDB_FLAKE_HARNESS=omp "$BAR_ROOT/scripts/flake-bar.sh" --key 2>&1)" || hrc=$?
+    [[ "$hrc" -eq 2 ]] || {
+        echo "[self-test] SDB_FLAKE_HARNESS=omp exited $hrc, want 2: $hout" >&2; exit 1; }
+    grep -q 'omp was retired (round 124)' <<<"$hout" || {
+        echo "[self-test] the env omp refusal did not name the retirement: $hout" >&2; exit 1; }
+    echo "[self-test] --harness omp and SDB_FLAKE_HARNESS=omp refused with the retirement line"
 
     echo "RESULT: PASS (self-test, key=$key1)"
     exit 0

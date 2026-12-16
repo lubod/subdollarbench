@@ -81,12 +81,12 @@ audit_marker_path() { printf '%s/.grid-audit-marker.%s' "$RUNS" "$(ledger_slug)"
 
 usage() {
     cat >&2 <<'EOF'
-usage: grid.sh --careers <file> --lanes <n> [--worker-base <n>] [--harness omp|opencode]
+usage: grid.sh --careers <file> --lanes <n> [--worker-base <n>] [--harness opencode]
                [--cap <usd>] [--budget <usd>] [--wall <min>]
                [--ledger <file>] [--hold <file>] [--stop <file>]
                [--cell <path>] [--dry-run] [--max-phase <n>]
        grid.sh --rehearsal --careers <file> --lanes <n> [--cap <usd>]
-               [--harness omp|opencode]
+               [--harness opencode]
        grid.sh --self-test [--real]
 EOF
     exit 2
@@ -116,11 +116,13 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# R82 F1: opencode is the graded harness; omp stays for smoke and
-# rehearsals. Only those two names are accepted.
+# R124 O2: omp was retired; opencode is the only harness.
 case "$HARNESS" in
-    omp|opencode) ;;
-    *) log "--harness must be omp or opencode (got '$HARNESS')"; exit 2 ;;
+    omp)
+        log "--harness omp: omp was retired (round 124); the harness is opencode only"
+        exit 2 ;;
+    opencode) ;;
+    *) log "--harness must be opencode (got '$HARNESS')"; exit 2 ;;
 esac
 [[ "$LANES" =~ ^[1-9][0-9]*$ ]] || { log "--lanes must be a positive integer"; exit 2; }
 # R118 G1: lanes use workers WORKER_BASE..WORKER_BASE+LANES-1; 0-7 are the
@@ -3448,8 +3450,22 @@ EOF
     out="$("$ROOT/scripts/grid.sh" --careers "$scenario/careers.txt" --lanes 1 \
         --harness foo --dry-run 2>&1)" || rc=$?
     [[ "$rc" -eq 2 ]] || { echo "--harness foo exited $rc, want 2"; echo "$out"; exit 1; }
-    grep -q 'must be omp or opencode' <<<"$out" || {
+    grep -q 'must be opencode' <<<"$out" || {
         echo "the --harness refusal did not say why: $out"; exit 1; }
+    rc=0
+    out="$("$ROOT/scripts/grid.sh" --careers "$scenario/careers.txt" --lanes 1 \
+        --harness omp --dry-run 2>&1)" || rc=$?
+    [[ "$rc" -eq 2 ]] || { echo "--harness omp exited $rc, want 2"; echo "$out"; exit 1; }
+    grep -q 'omp was retired (round 124)' <<<"$out" || {
+        echo "the omp refusal did not name the retirement: $out"; exit 1; }
+    [[ "$(grep -c . <<<"$out")" -eq 1 ]] || {
+        echo "the omp refusal was not one line: $out"; exit 1; }
+    rc=0
+    out="$(SDB_GRID_HARNESS=omp "$ROOT/scripts/grid.sh" --careers "$scenario/careers.txt" \
+        --lanes 1 --dry-run 2>&1)" || rc=$?
+    [[ "$rc" -eq 2 ]] || { echo "SDB_GRID_HARNESS=omp exited $rc, want 2"; echo "$out"; exit 1; }
+    grep -q 'omp was retired (round 124)' <<<"$out" || {
+        echo "the env omp refusal did not name the retirement: $out"; exit 1; }
 
     # 2) a STOP on one lane starts no phase on any lane.
     scenario="$dir/two"

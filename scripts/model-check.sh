@@ -1,33 +1,35 @@
 #!/usr/bin/env bash
 # R68 F3 (DECISIONS #28): the pre-grid model check.
 #
-# One tiny call through the sandbox's omp (the same image and ~/.omp mount
-# the cells use), then OpenRouter's generation API. It passes only when
-# omp sent exactly the requested id, OpenRouter served the model's
+# One tiny call through the sandbox's opencode (the same image and CLI the
+# cells use), then OpenRouter's proxy and session db. It passes only when
+# opencode sent exactly the requested id, OpenRouter served the model's
 # canonical_slug exactly (not a prefix), the record's provider is the pin,
 # and the bill is within 1.25x of the snapshot price for the record's own
 # native token counts (prompt, cached, completion and cache writes) with
 # all four snapshot rates.
 #
-# Usage: scripts/model-check.sh [--harness omp|opencode] <model>
-#        scripts/model-check.sh [--harness omp|opencode] --slug <model>
-#        scripts/model-check.sh [--harness omp|opencode] --record <model>
+# Usage: scripts/model-check.sh [--harness opencode] <model>
+#        scripts/model-check.sh [--harness opencode] --slug <model>
+#        scripts/model-check.sh [--harness opencode] --record <model>
 #        scripts/model-check.sh --self-test
+#
+# omp was retired in round 124: --harness omp (or SDB_MODEL_CHECK_HARNESS=omp)
+# fails with one line saying so; opencode is the only harness.
 #
 # <model> is a cell model name (`openrouter/z-ai/glm-5.3`) or a registry id
 # (`z-ai/glm-5.3`). A model with no row in models/registry.json has
 # no pin and no registry price: the provider and bill checks are skipped
 # and the record says so.
 #
-# The record is <git-common-dir>/sdb-gates/model-check-<slug>.txt. It holds
-# the sent and served ids, the provider, the ratio, the UTC time and the
-# sandbox image digest; grid.sh reads it. The API key is never printed.
+# The record is <git-common-dir>/sdb-gates/model-check-opencode-<slug>.txt.
+# It holds the sent and served ids, the provider, the ratio, the UTC time
+# and the sandbox image digest; grid.sh reads it. The API key is never
+# printed.
 #
 # Test hooks (used by --self-test; no network, no Docker):
 #   SDB_MODEL_CHECK_DIR               record directory
 #   SDB_MODEL_CHECK_IMAGE_DIGEST      image digest instead of docker inspect
-#   SDB_MODEL_CHECK_SESSION_JSON      a canned omp session file
-#   SDB_MODEL_CHECK_GENERATION_JSON   a canned generation response
 #   SDB_MODEL_CHECK_MODELS_JSON       a canned /api/v1/models response
 #   SDB_MODEL_CHECK_OPENCODE_DB       a canned opencode session db
 #   SDB_MODEL_CHECK_OPENCODE_PROXY_LOG a canned opencode proxy log
@@ -56,7 +58,7 @@ record_dir() {
 
 record_path() {
     local prefix=""
-    [[ "${harness:-omp}" == "opencode" ]] && prefix="opencode-"
+    [[ "${harness:-opencode}" == "opencode" ]] && prefix="opencode-"
     printf '%s/model-check-%s%s.txt' "$(record_dir)" "$prefix" "$(model_slug "$1")"
 }
 
@@ -182,7 +184,7 @@ PY
 }
 
 usage() {
-    sed -n '1,32p' "$0" >&2
+    sed -n '1,/^set -euo pipefail$/p' "$0" | sed '$d' >&2
     exit 2
 }
 
@@ -193,7 +195,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --self-test) mode=self-test; shift ;;
         --harness)
-            [[ $# -ge 2 ]] || { echo "[model-check] --harness needs omp|opencode" >&2; exit 2; }
+            [[ $# -ge 2 ]] || { echo "[model-check] --harness needs opencode" >&2; exit 2; }
             harness="$2"; shift 2 ;;
         --slug)
             [[ $# -ge 2 ]] || { echo "[model-check] --slug needs a model" >&2; exit 2; }
@@ -213,8 +215,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$harness" in
-    omp|opencode) ;;
-    *) echo "[model-check] --harness must be omp or opencode" >&2; exit 2 ;;
+    omp)
+        echo "[model-check] FATAL: --harness omp: omp was retired (round 124); the harness is opencode only" >&2
+        exit 2 ;;
+    opencode) ;;
+    *) echo "[model-check] --harness must be opencode" >&2; exit 2 ;;
 esac
 case "$mode" in
     slug) model_slug "$model"; echo; exit 0 ;;
@@ -255,28 +260,8 @@ if [[ "$mode" == "self-test" ]]; then
         trap 'rm -rf "${dir:-}"' EXIT
         export SDB_MODEL_CHECK_DIR="$dir/gates"
         export SDB_MODEL_CHECK_IMAGE_DIGEST="sha256:selftest"
-        # R82 F1: the default harness is opencode; the omp cases below are
-        # explicit, and record_path follows this local.
-        harness=omp
+        harness=opencode
         mkdir -p "$SDB_MODEL_CHECK_DIR"
-
-        # The snapshot rates for a fixture model (all four).
-        snapshot_rates() {
-            python3 - "$ROOT/models/registry.json" "$1" <<'PY'
-import json, sys
-snap = json.load(open(sys.argv[1]))
-want = sys.argv[2].lower()
-for e in snap["models"]:
-    if e["id"].lower() == want:
-        print(e["prompt_per_million"], e["cache_read_per_million"],
-              e["cache_write_per_million"], e["completion_per_million"])
-        break
-else:
-    raise SystemExit("missing from the snapshot")
-PY
-        }
-        read -r rate_prompt rate_cache_read rate_cache_write rate_completion \
-            < <(snapshot_rates "openai/gpt-6-luna-pro")
 
         # R75 F4: the canonical slugs (a canned /api/v1/models response).
         cat > "$dir/models.json" <<'JSON'
@@ -294,206 +279,6 @@ JSON
         # the first candidate outside it is novita.
         printf '{"data":{"endpoints":[{"tag":"openai"}]}}\n' > "$dir/eps-openai.json"
         export SDB_MODEL_CHECK_ENDPOINTS_JSON="$dir/eps-openai.json"
-
-        fixture() {
-            local sent="$1" served="$2" provider="$3" bill="$4" fallback="$5"
-            local tokens_prompt="${6:-100}" tokens_cached="${7:-0}"
-            local tokens_completion="${8:-10}" tokens_write="${9:-0}"
-            python3 - "$dir/session.jsonl" "$dir/generation.json" \
-                "$sent" "$served" "$provider" "$bill" "$fallback" \
-                "$tokens_prompt" "$tokens_cached" "$tokens_completion" \
-                "$tokens_write" <<'PY'
-import json, sys
-(session, generation, sent, served, provider, bill, fallback,
- tokens_prompt, tokens_cached, tokens_completion,
- tokens_write) = sys.argv[1:12]
-with open(session, "w") as f:
-    f.write(json.dumps({
-        "type": "model_change",
-        "model": sent,
-        "resolvedModelIsFallback": fallback == "1",
-    }) + "\n")
-    f.write(json.dumps({
-        "type": "message",
-        "message": {
-            "role": "assistant",
-            "model": served,
-            "responseId": "gen-selftest",
-            "content": [{"type": "text", "text": "ok"}],
-        },
-    }) + "\n")
-with open(generation, "w") as f:
-    json.dump({"data": {
-        "id": "gen-selftest",
-        "model": served,
-        "provider_name": provider,
-        "total_cost": float(bill),
-        "tokens_prompt": int(tokens_prompt) * 3 // 5,
-        "tokens_completion": 1,
-        "native_tokens_prompt": int(tokens_prompt),
-        "native_tokens_cached": int(tokens_cached),
-        "native_tokens_completion": int(tokens_completion),
-        "native_tokens_cache_write": int(tokens_write),
-    }}, f)
-PY
-        }
-
-        export SDB_MODEL_CHECK_TOOL_SESSION_JSON_1="$dir/tool-1.jsonl"
-        export SDB_MODEL_CHECK_TOOL_SESSION_JSON_2="$dir/tool-2.jsonl"
-        tool_fixture() {
-            local file="$1" result="$2" is_error="$3" include="$4"
-            python3 - "$file" "$result" "$is_error" "$include" <<'PY'
-import json, sys
-path, result, is_error, include = sys.argv[1:5]
-lines = [
-    {"type": "message", "message": {"role": "user", "content": [
-        {"type": "text", "text": "run echo probe-forty-two"}]}},
-    {"type": "message", "message": {"role": "assistant", "content": [
-        {"type": "toolCall", "name": "bash",
-         "arguments": {"command": "echo probe-forty-two"}}]}},
-]
-if include == "1":
-    lines.append({"type": "message", "message": {
-        "role": "toolResult", "toolName": "bash",
-        "isError": is_error == "1",
-        "content": [{"type": "text", "text": result}]}})
-with open(path, "w") as f:
-    for line in lines:
-        f.write(json.dumps(line) + "\n")
-PY
-        }
-        tool_set() {
-            tool_fixture "$dir/tool-1.jsonl" "$1" "$2" "$3"
-            tool_fixture "$dir/tool-2.jsonl" "$1" "$2" "$3"
-        }
-        tool_set "probe-forty-two" 0 1
-
-        expect_fail() {
-            local want="$1" name="$2"
-            rc=0
-            out="$(SDB_MODEL_CHECK_SKIP_BESIDE=1 \
-                SDB_MODEL_CHECK_SESSION_JSON="$dir/session.jsonl" \
-                SDB_MODEL_CHECK_GENERATION_JSON="$dir/generation.json" \
-                "$ROOT/scripts/model-check.sh" --harness omp "$name" 2>&1)" || rc=$?
-            [[ "$rc" -ne 0 ]] || {
-                echo "[self-test] $case_name passed unexpectedly: $out" >&2; exit 1; }
-            grep -q "RESULT: FAIL" "$(record_path "$name")" || {
-                echo "[self-test] $case_name wrote no FAIL record" >&2; exit 1; }
-            grep -q "$want" "$(record_path "$name")" || {
-                echo "[self-test] $case_name failed for the wrong reason" >&2
-                cat "$(record_path "$name")" >&2; exit 1; }
-        }
-
-        expect_pass() {
-            local name="$1"
-            rc=0
-            out="$(SDB_MODEL_CHECK_SKIP_BESIDE=1 \
-                SDB_MODEL_CHECK_SESSION_JSON="$dir/session.jsonl" \
-                SDB_MODEL_CHECK_GENERATION_JSON="$dir/generation.json" \
-                "$ROOT/scripts/model-check.sh" --harness omp "$name" 2>&1)" || rc=$?
-            [[ "$rc" -eq 0 ]] || {
-                echo "[self-test] $name was refused: $out" >&2; exit 1; }
-            grep -q '^RESULT: PASS$' "$(record_path "$name")" || {
-                echo "[self-test] $name wrote no PASS record" >&2
-                cat "$(record_path "$name")" >&2; exit 1; }
-            grep -q 'tool-calls: 2/2 output, 0/2 errors' "$(record_path "$name")" || {
-                echo "[self-test] $name did not record both passing tool tries" >&2
-                cat "$(record_path "$name")" >&2; exit 1; }
-        }
-
-        case_name=fuzzy
-        fixture "openrouter/tencent/hy4-preview" "tencent/hy4-preview-20260101" \
-            "Tencent" 0.0001 0
-        expect_fail "sent tencent/hy4-preview" "openrouter/tencent/hy4"
-        echo "[self-test] a fuzzy sent id fails"
-
-        case_name=wrong-provider
-        fixture "openrouter/openai/gpt-6-luna-pro" "openai/gpt-6-luna-pro-20260922" \
-            "NotOpenAI" \
-            "$(awk -v p="$rate_prompt" -v c="$rate_completion" \
-                'BEGIN { printf "%.10f", 100 * p / 1000000 + 10 * c / 1000000 }')" 0
-        expect_fail "provider NotOpenAI" "openrouter/openai/gpt-6-luna-pro"
-        echo "[self-test] a wrong provider fails"
-
-        case_name=double-bill
-        fixture "openrouter/openai/gpt-6-luna-pro" "openai/gpt-6-luna-pro-20260922" \
-            "OpenAI" \
-            "$(awk -v p="$rate_prompt" -v c="$rate_completion" \
-                'BEGIN { printf "%.10f", 2 * (100 * p / 1000000 + 10 * c / 1000000) }')" 0
-        expect_fail "bill" "openrouter/openai/gpt-6-luna-pro"
-        echo "[self-test] a 2x bill fails"
-
-        case_name=fallback
-        fixture "openrouter/openai/gpt-6-luna-pro" "openai/gpt-6-luna-pro-20260922" \
-            "OpenAI" \
-            "$(awk -v p="$rate_prompt" -v c="$rate_completion" \
-                'BEGIN { printf "%.10f", 100 * p / 1000000 + 10 * c / 1000000 }')" 1
-        expect_fail "fallback" "openrouter/openai/gpt-6-luna-pro"
-        echo "[self-test] a fallback resolution fails"
-
-        case_name=exact
-        fixture "openrouter/openai/gpt-6-luna-pro" "openai/gpt-6-luna-pro-20260922" \
-            "OpenAI" \
-            "$(awk -v p="$rate_prompt" -v c="$rate_completion" \
-                'BEGIN { printf "%.10f", 100 * p / 1000000 + 10 * c / 1000000 }')" 0
-        expect_pass "openrouter/openai/gpt-6-luna-pro"
-        echo "[self-test] an exact match passes"
-
-        case_name=all-rates
-        read -r p cr cw c < <(snapshot_rates "openai/gpt-6-luna-pro")
-        fixture "openrouter/openai/gpt-6-luna-pro" \
-            "openai/gpt-6-luna-pro-20260922" "OpenAI" \
-            "$(awk -v p="$p" -v cr="$cr" -v cw="$cw" -v c="$c" \
-                'BEGIN { printf "%.10f", (30 * p + 50 * cr + 20 * cw + 10 * c) / 1000000 }')" \
-            0 100 50 10 20
-        expect_pass "openrouter/openai/gpt-6-luna-pro"
-        echo "[self-test] the bill uses the fresh, cached, write and completion counts"
-
-        case_name=dated-canonical
-        read -r p cr cw c < <(snapshot_rates "deepseek/deepseek-v4.1-flash-1017")
-        fixture "openrouter/deepseek/deepseek-v4.1-flash-1017" \
-            "deepseek/deepseek-v4.1-flash-20261017" "DeepSeek" \
-            "$(awk -v p="$p" -v c="$c" \
-                'BEGIN { printf "%.10f", 100 * p / 1000000 + 10 * c / 1000000 }')" 0
-        expect_pass "openrouter/deepseek/deepseek-v4.1-flash-1017"
-        echo "[self-test] a dated canonical_slug passes"
-
-        case_name=served-prefix
-        read -r p cr cw c < <(snapshot_rates "tencent/hy4")
-        fixture "openrouter/tencent/hy4" "tencent/hy4-preview-20260101" "Tencent" \
-            "$(awk -v p="$p" -v c="$c" \
-                'BEGIN { printf "%.10f", 100 * p / 1000000 + 10 * c / 1000000 }')" 0
-        expect_fail "want canonical tencent/hy4-20261104" "openrouter/tencent/hy4"
-        echo "[self-test] a served id that only shares the prefix fails"
-
-        case_name=gmicloud-tool-error
-        tool_set "provider stream ended with an error" 1 1
-        expect_fail "tool-call" "openrouter/openai/gpt-6-luna-pro"
-        echo "[self-test] a provider tool-call error fails"
-
-        case_name=tool-missing-output
-        tool_set "" 0 0
-        expect_fail "tool-call" "openrouter/openai/gpt-6-luna-pro"
-        echo "[self-test] a tool round trip with no command output fails"
-
-        case_name=tool-missing-arguments
-        tool_set "missing required arguments" 1 1
-        expect_fail "tool-call" "openrouter/openai/gpt-6-luna-pro"
-        echo "[self-test] missing tool arguments fail"
-
-        tool_set "probe-forty-two" 0 1
-
-        case_name=unpinned
-        fixture "openrouter/z-ai/glm-5.3" "z-ai/glm-5.3-20260101" \
-            "Z.AI" 0.0001 0
-        expect_pass "openrouter/z-ai/glm-5.3"
-        grep -q 'provider check skipped' "$(record_path "openrouter/z-ai/glm-5.3")" || {
-            echo "[self-test] the unpinned record does not say the provider check was skipped" >&2
-            exit 1; }
-        grep -q 'bill check skipped' "$(record_path "openrouter/z-ai/glm-5.3")" || {
-            echo "[self-test] the unpinned record does not say the bill check was skipped" >&2
-            exit 1; }
-        echo "[self-test] an unpinned model passes with the checks marked skipped"
 
         # R79 F3: the opencode harness's check reads the opencode session
         # db. The canned db carries the session_v2 row and the tool part.
@@ -915,7 +700,7 @@ EOF
             echo "[self-test] deepseek on a Saturday is not off-peak: $got" >&2; exit 1; }
         rc=0
         out="$(SDB_MODEL_CHECK_SKIP_BESIDE=1 SDB_MODEL_CHECK_NOW="2026-11-14T07:00:00Z" \
-            "$ROOT/scripts/model-check.sh" --harness omp \
+            "$ROOT/scripts/model-check.sh" \
             "openrouter/minimax/minimax-m3.1-flash" 2>&1)" || rc=$?
         [[ "$rc" -ne 0 ]] || {
             echo "[self-test] a peak-time minimax check was accepted: $out" >&2; exit 1; }
@@ -927,10 +712,29 @@ EOF
 
         [[ "$("$ROOT/scripts/model-check.sh" --slug openrouter/z-ai/glm-5.3)" == "z-ai-glm-5.3" ]] || {
             echo "[self-test] the slug is not z-ai-glm-5.3" >&2; exit 1; }
-        [[ "$("$ROOT/scripts/model-check.sh" --harness omp --record openrouter/z-ai/glm-5.3)" == \
-            "$SDB_MODEL_CHECK_DIR/model-check-z-ai-glm-5.3.txt" ]] || {
+        [[ "$("$ROOT/scripts/model-check.sh" --record openrouter/z-ai/glm-5.3)" == \
+            "$SDB_MODEL_CHECK_DIR/model-check-opencode-z-ai-glm-5.3.txt" ]] || {
             echo "[self-test] the record path is not the model-check slug" >&2; exit 1; }
         echo "[self-test] the slug and record path are stable"
+
+        # R124 O2: --harness omp and SDB_MODEL_CHECK_HARNESS=omp are refused
+        # with one retirement line.
+        local hrc hout
+        hrc=0
+        hout="$("$ROOT/scripts/model-check.sh" --harness omp 2>&1)" || hrc=$?
+        [[ "$hrc" -eq 2 ]] || {
+            echo "[self-test] --harness omp exited $hrc, want 2: $hout" >&2; exit 1; }
+        grep -q 'omp was retired (round 124)' <<<"$hout" || {
+            echo "[self-test] the --harness omp refusal did not name the retirement: $hout" >&2; exit 1; }
+        [[ "$(grep -c . <<<"$hout")" -eq 1 ]] || {
+            echo "[self-test] the --harness omp refusal was not one line: $hout" >&2; exit 1; }
+        hrc=0
+        hout="$(SDB_MODEL_CHECK_HARNESS=omp "$ROOT/scripts/model-check.sh" openrouter/test/model 2>&1)" || hrc=$?
+        [[ "$hrc" -eq 2 ]] || {
+            echo "[self-test] SDB_MODEL_CHECK_HARNESS=omp exited $hrc, want 2: $hout" >&2; exit 1; }
+        grep -q 'omp was retired (round 124)' <<<"$hout" || {
+            echo "[self-test] the env omp refusal did not name the retirement: $hout" >&2; exit 1; }
+        echo "[self-test] --harness omp and SDB_MODEL_CHECK_HARNESS=omp refused with the retirement line"
 
         echo "RESULT: PASS (model-check self-test)"
     }
@@ -1073,15 +877,11 @@ if [[ -z "$canonical" ]]; then
     exit 1
 fi
 
-session_file="${SDB_MODEL_CHECK_SESSION_JSON:-}"
-generation_file="${SDB_MODEL_CHECK_GENERATION_JSON:-}"
-tool_canned_1="${SDB_MODEL_CHECK_TOOL_SESSION_JSON_1:-}"
-tool_canned_2="${SDB_MODEL_CHECK_TOOL_SESSION_JSON_2:-}"
 key="${OPENROUTER_API_KEY:-}"
 
-# A canned run (an omp session file or an opencode db) calls no model and
-# needs no key: CI has none (2026-12-07, the first CI run of the self-tests).
-if [[ -z "$session_file" && -z "${SDB_MODEL_CHECK_OPENCODE_DB:-}" ]]; then
+# A canned run (an opencode db) calls no model and needs no key: CI has
+# none (2026-12-07, the first CI run of the self-tests).
+if [[ -z "${SDB_MODEL_CHECK_OPENCODE_DB:-}" ]]; then
     # The repo .env is the source of truth for the cell key. A stale shell
     # key can be inference-only: live 2026-11-09, the generation API
     # answered 401 to the shell's key while .env's key worked. Prefer
@@ -1103,79 +903,6 @@ if [[ -z "$session_file" && -z "${SDB_MODEL_CHECK_OPENCODE_DB:-}" ]]; then
     fi
     export OPENROUTER_API_KEY="$key"
 fi
-
-# R68 F3: one omp invocation in the sandbox. SESSION_FILE is the session
-# file to inspect; RUN_ERROR says why a failed run produced none.
-SESSION_FILE=""
-RUN_ERROR=""
-run_omp() {
-    local label="$1" prompt="$2" tools="$3" canned="$4"
-    local stamp session_name host_sessions session_host session_dir container rc log
-    SESSION_FILE=""
-    RUN_ERROR=""
-    if [[ -n "$canned" ]]; then
-        SESSION_FILE="$canned"
-        return 0
-    fi
-    stamp="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-    session_name="model-check-$(model_slug "$model")-$label-$stamp"
-    host_sessions="$HOME/.omp/agent/sessions"
-    session_host="$host_sessions/$session_name"
-    session_dir="/home/ubuntu/.omp/agent/sessions/$session_name"
-    mkdir -p "$session_host"
-    container="sdb-model-check-$(model_slug "$model")-$label-$$"
-    log="$work/$label.log"
-    set +e
-    timeout 240 docker run --rm --name "$container" \
-        -v "$work:/workspace" \
-        -v "$HOME/.omp:/home/ubuntu/.omp" \
-        -w /workspace \
-        -e PI_NO_PTY=1 \
-        -e HOME=/home/ubuntu \
-        -e OPENROUTER_API_KEY \
-        subdollar-sandbox omp \
-        --approval-mode=yolo "--tools=$tools" \
-        "--model=$wire" --cwd=/workspace \
-        "--session-dir=$session_dir" --max-time=120s \
-        --thinking=low --print-thoughts -p -- "$prompt" \
-        >"$log" 2>&1
-    rc=$?
-    set -e
-    if [[ "$rc" -ne 0 ]]; then
-        RUN_ERROR="omp exit $rc"
-        return 1
-    fi
-    SESSION_FILE="$(find "$session_host" -type f -name '*.jsonl' -print -quit 2>/dev/null || true)"
-    if [[ -z "$SESSION_FILE" ]]; then
-        RUN_ERROR="omp wrote no session file"
-        return 1
-    fi
-    return 0
-}
-
-# R68 F3: the prompt and the tool-call arguments both contain the probe
-# string, so a raw grep is a false positive. Require a successful
-# toolResult message whose text carries the first command's output.
-tool_result_ok() {
-    python3 - "$1" <<'PY'
-import json, sys
-for line in open(sys.argv[1], errors="replace"):
-    try:
-        v = json.loads(line)
-    except Exception:
-        continue
-    m = v.get("message") or {}
-    if m.get("role") != "toolResult" or m.get("isError"):
-        continue
-    text = ""
-    for part in m.get("content") or []:
-        if isinstance(part, dict) and part.get("type") == "text":
-            text += part.get("text") or ""
-    if "probe-forty-two" in text:
-        raise SystemExit(0)
-raise SystemExit(1)
-PY
-}
 
 # R79 F3: the opencode harness check. The opencode CLI's session db
 # (session_v2 + session_message) records the model id/provider the harness
@@ -1673,357 +1400,6 @@ for c in json.loads(sys.argv[1])["calls"]:
     return 1
 }
 
-# R79 F3: the opencode harness has its own check and record.
-if [[ "$harness" == "opencode" ]]; then
-    opencode_check
-    exit $?
-fi
-
-if ! run_omp reply "Reply with exactly: ok" "read" "$session_file"; then
-    {
-        echo "model:    $id"
-        echo "sent:     (omp failed)"
-        echo "served:   (not queried)"
-        echo "provider: (not queried)"
-        echo "bill:     (not queried)"
-        echo "time:     $time_utc"
-        echo "image:    $image"
-        echo "row_sha:  $row_sha"
-        echo "RESULT: FAIL ($RUN_ERROR)"
-    } > "$record"
-    echo "[model-check] FATAL: $RUN_ERROR ($record); output tail:" >&2
-    tail -n 20 "$work/reply.log" >&2 || true
-    exit 1
-fi
-session_file="$SESSION_FILE"
-
-parsed="$(
-    python3 - "$session_file" <<'PY'
-import json, sys
-sent = ""
-response_id = ""
-served_session = ""
-fallback = False
-for line in open(sys.argv[1], errors="replace"):
-    try:
-        v = json.loads(line)
-    except Exception:
-        continue
-    if v.get("type") == "model_change" and not sent:
-        sent = v.get("model") or ""
-        fallback = bool(v.get("resolvedModelIsFallback"))
-    m = v.get("message") or {}
-    if m.get("role") == "assistant" and not response_id:
-        response_id = m.get("responseId") or ""
-        served_session = m.get("model") or ""
-print(json.dumps({
-    "sent": sent,
-    "responseId": response_id,
-    "served_session": served_session,
-    "fallback": fallback,
-}))
-PY
-)"
-response_id="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["responseId"])' "$parsed")"
-if [[ -z "$response_id" ]]; then
-    {
-        echo "model:    $id"
-        echo "sent:     $(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["sent"])' "$parsed")"
-        echo "served:   (no response id)"
-        echo "provider: (not queried)"
-        echo "bill:     (not queried)"
-        echo "time:     $time_utc"
-        echo "image:    $image"
-        echo "row_sha:  $row_sha"
-        echo "RESULT: FAIL (omp session has no responseId)"
-    } > "$record"
-    echo "[model-check] FATAL: no responseId in $session_file ($record)" >&2
-    exit 1
-fi
-
-# R75 F4: the generation record is eventually consistent: a query right
-# after the call can answer 404 "not found" (live 2026-11-09). Retry for
-# up to 60 s; if it is still missing, run the tool-call round trip and
-# retry once more for 60 s (the record can take minutes), then FAIL with
-# that in the record.
-fetch_generation() {
-    local attempts="$1" attempt rc
-    attempt=0
-    while :; do
-        attempt=$((attempt + 1))
-        set +e
-        printf 'header = "Authorization: Bearer %s"\n' "$key" \
-            | curl -sS -K - -G https://openrouter.ai/api/v1/generation \
-                --data-urlencode "id=$response_id" -o "$generation_file"
-        rc=$?
-        set -e
-        if [[ "${SDB_MODEL_CHECK_DEBUG:-0}" == "1" ]]; then
-            echo "[model-check] generation attempt $attempt bytes: $(wc -c < "$generation_file")" >&2
-            head -c 240 "$generation_file" >&2 || true
-            echo >&2
-        fi
-        if [[ "$rc" -eq 0 ]] && python3 - "$generation_file" <<'PY'
-import json, sys
-try:
-    v = json.load(open(sys.argv[1]))
-except Exception:
-    raise SystemExit(1)
-data = v.get("data") or {}
-raise SystemExit(0 if data.get("id") else 1)
-PY
-        then
-            return 0
-        fi
-        if [[ "$attempt" -ge "$attempts" ]]; then
-            GEN_ERROR="generation API exit $rc"
-            return 1
-        fi
-        sleep 1
-    done
-}
-
-gen_missing=0
-gen_note=""
-if [[ -z "$generation_file" ]]; then
-    generation_file="$work/generation.json"
-fi
-if [[ -n "${SDB_MODEL_CHECK_GENERATION_JSON:-}" ]]; then
-    : # canned by the self-test
-elif ! fetch_generation 60; then
-    gen_missing=1
-    gen_note="missing after 60 s; retried for 60 s after the tool calls"
-fi
-
-# R68 F3: the tool-call round trip, twice. The prompt needs two bash calls
-# with arguments; the first command's output must appear and no provider
-# tool-call error may. This is the minimax shape (#29): a provider that
-# returns malformed tool calls still answers the reply-ok prompt.
-tool_prompt='Use the bash tool twice: first run `echo probe-forty-two`, then run `ls -1 /etc | head -3`. Then reply with the output of the first command.'
-tool_lines=()
-tool_outputs=0
-tool_errors=0
-tool_ok=1
-for i in 1 2; do
-    canned_var="tool_canned_$i"
-    canned="${!canned_var:-}"
-    if ! run_omp "tool-$i" "$tool_prompt" "read,bash" "$canned"; then
-        tool_lines+=("tool-call $i: output=no error=yes ($RUN_ERROR)")
-        tool_errors=$((tool_errors + 1))
-        tool_ok=0
-        continue
-    fi
-    tool_session="$SESSION_FILE"
-    tool_log="$work/tool-$i.log"
-    output=no
-    error=no
-    if tool_result_ok "$tool_session"; then
-        output=yes
-    fi
-    if grep -qE 'provider stream ended with an error|missing required arguments' \
-        "$tool_session" "$tool_log" 2>/dev/null; then
-        error=yes
-    fi
-    tool_lines+=("tool-call $i: output=$output error=$error")
-    [[ "$output" == "yes" ]] && tool_outputs=$((tool_outputs + 1))
-    [[ "$error" == "yes" ]] && tool_errors=$((tool_errors + 1))
-    [[ "$output" == "yes" && "$error" == "no" ]] || tool_ok=0
-done
-
-if [[ "$gen_missing" == "1" ]]; then
-    fetch_generation 60 || true
-fi
-
-if [[ ! -s "$generation_file" ]] || ! python3 - "$generation_file" <<'PY'
-import json, sys
-try:
-    v = json.load(open(sys.argv[1]))
-except Exception:
-    raise SystemExit(1)
-data = v.get("data") or {}
-raise SystemExit(0 if data.get("id") else 1)
-PY
-then
-    {
-        echo "model:    $id"
-        echo "sent:     $(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["sent"])' "$parsed")"
-        echo "served:   (generation query failed)"
-        echo "provider: (not queried)"
-        echo "bill:     (not queried)"
-        echo "canonical: $canonical"
-        if [[ -n "$gen_note" ]]; then
-            echo "generation: $gen_note"
-        fi
-        for line in "${tool_lines[@]}"; do
-            echo "$line"
-        done
-        echo "tool-calls: $tool_outputs/2 output, $tool_errors/2 errors"
-        echo "time:     $time_utc"
-        echo "image:    $image"
-        echo "row_sha:  $row_sha"
-        echo "RESULT: FAIL (${GEN_ERROR:-generation API}; ${gen_note:-no record})"
-    } > "$record"
-    echo "[model-check] FATAL: ${GEN_ERROR:-generation API}; ${gen_note:-no record} ($record)" >&2
-    exit 1
-fi
-
-verdict="$(
-    python3 - "$id" "$canonical" "$pin" "$found" "$rate_prompt" \
-        "$rate_cache_read" "$rate_cache_write" "$rate_completion" \
-        "$parsed" "$generation_file" <<'PY'
-import json, re, sys
-
-(model_id, canonical, pin, found, rate_prompt, rate_cache_read,
- rate_cache_write, rate_completion, parsed_path, generation_path) = sys.argv[1:11]
-parsed = json.loads(parsed_path)
-gen = json.load(open(generation_path)).get("data") or {}
-
-sent = (parsed.get("sent") or "").removeprefix("openrouter/")
-served = gen.get("model") or ""
-provider_name = gen.get("provider_name") or ""
-response_id = parsed.get("responseId") or ""
-gen_id = gen.get("id") or ""
-fallback = bool(parsed.get("fallback"))
-bill = float(gen.get("total_cost") or 0.0)
-
-
-def num(value):
-    try:
-        return int(value or 0)
-    except (TypeError, ValueError):
-        return 0
-
-
-# R75 F4: the provider's own counts, the same basis the bill is charged
-# on. tokens_prompt/tokens_completion are OpenRouter's tokenizer counts;
-# the native counts are what the provider billed (live 2026-11-09: an
-# Anthropic reply billed 18 prompt + 4 completion where OpenRouter
-# counted 6 + 1).
-tokens_prompt = num(gen.get("native_tokens_prompt")) or num(gen.get("tokens_prompt"))
-tokens_cached = num(gen.get("native_tokens_cached")) or num(gen.get("tokens_cached"))
-tokens_completion = num(gen.get("native_tokens_completion")) or num(gen.get("tokens_completion"))
-tokens_write = num(gen.get("native_tokens_cache_write")) or num(gen.get("tokens_cache_write"))
-# native_tokens_prompt is the TOTAL prompt, cached and written tokens
-# included; the calculator's prompt_tokens is the fresh part. Live
-# 2026-11-09, gpt-6-luna-pro: 8456 native prompt, 2528 cached, and
-# $0.00064058 = 5928*0.1 + 2528*0.01 + 45*0.5 per million.
-tokens_fresh = max(0, tokens_prompt - tokens_cached - tokens_write)
-priced = found == "1"
-pinned = bool(pin)
-
-reasons = []
-sent_ok = sent.lower() == model_id.lower()
-if not sent_ok:
-    reasons.append("sent %s, want %s" % (sent or "(none)", model_id))
-if fallback:
-    reasons.append("omp resolved a fallback model")
-served_ok = bool(canonical) and served.lower() == canonical.lower()
-if not served_ok:
-    reasons.append("served %s, want canonical %s" % (served or "(none)", canonical or "(none)"))
-if gen_id and gen_id != response_id:
-    reasons.append("generation id %s, want %s" % (gen_id, response_id))
-
-provider_ok = None
-if pinned:
-    base = re.sub(r"[^a-z0-9]", "", pin.split("/")[0].lower())
-    seen = re.sub(r"[^a-z0-9]", "", provider_name.lower())
-    provider_ok = bool(base) and (seen == base or seen.startswith(base))
-    if not provider_ok:
-        reasons.append("provider %s, want pin %s" % (provider_name or "(none)", pin))
-
-bill_ok = None
-expected = (
-    tokens_fresh * float(rate_prompt)
-    + tokens_cached * float(rate_cache_read)
-    + tokens_write * float(rate_cache_write)
-    + tokens_completion * float(rate_completion)
-) / 1_000_000
-ratio = None
-if priced and expected > 0:
-    ratio = bill / expected
-    bill_ok = ratio <= 1.25
-    if not bill_ok:
-        reasons.append("bill $%.8f is %.2fx the snapshot $%.8f" % (bill, ratio, expected))
-
-print(json.dumps({
-    "sent": sent,
-    "served": served,
-    "canonical": canonical,
-    "provider_name": provider_name,
-    "pinned": pinned,
-    "priced": priced,
-    "provider_ok": provider_ok,
-    "bill": bill,
-    "expected": expected,
-    "ratio": ratio,
-    "bill_ok": bill_ok,
-    "tokens_fresh": tokens_fresh,
-    "tokens_prompt": tokens_prompt,
-    "tokens_cached": tokens_cached,
-    "tokens_completion": tokens_completion,
-    "tokens_write": tokens_write,
-    "reasons": reasons,
-    "ok": not reasons,
-}))
-PY
-)"
-
-ok="$(python3 -c 'import json,sys; print("1" if json.loads(sys.argv[1])["ok"] else "0")' "$verdict")"
-sent="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["sent"])' "$verdict")"
-served="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["served"])' "$verdict")"
-provider_name="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["provider_name"])' "$verdict")"
-ratio="$(python3 -c 'import json,sys; v=json.loads(sys.argv[1]); print("" if v["ratio"] is None else "%.3f" % v["ratio"])' "$verdict")"
-bill="$(python3 -c 'import json,sys; print("%.8f" % json.loads(sys.argv[1])["bill"])' "$verdict")"
-expected="$(python3 -c 'import json,sys; print("%.8f" % json.loads(sys.argv[1])["expected"])' "$verdict")"
-tokens_line="$(python3 -c 'import json,sys; v=json.loads(sys.argv[1]); print("%d fresh, %d cached, %d completion, %d cache write" % (v["tokens_fresh"], v["tokens_cached"], v["tokens_completion"], v["tokens_write"]))' "$verdict")"
-pinned="$(python3 -c 'import json,sys; print("1" if json.loads(sys.argv[1])["pinned"] else "0")' "$verdict")"
-priced="$(python3 -c 'import json,sys; print("1" if json.loads(sys.argv[1])["priced"] else "0")' "$verdict")"
-reasons="$(python3 -c 'import json,sys; print("; ".join(json.loads(sys.argv[1])["reasons"]))' "$verdict")"
-
-if [[ "$tool_ok" != "1" ]]; then
-    ok=0
-    if [[ -n "$reasons" ]]; then
-        reasons="$reasons; tool-call round trip failed"
-    else
-        reasons="tool-call round trip failed"
-    fi
-fi
-
-{
-    echo "model:    $id"
-    echo "sent:     $sent"
-    echo "served:   $served"
-    echo "canonical: $canonical"
-    if [[ "$pinned" == "1" ]]; then
-        echo "provider: $provider_name (pin: $pin)"
-    else
-        echo "provider: $provider_name (no pin; provider check skipped)"
-    fi
-    if [[ "$priced" == "1" ]]; then
-        echo "bill:     \$$bill (snapshot \$$expected, ratio $ratio)"
-        echo "tokens:   $tokens_line (native)"
-    else
-        echo "bill:     \$$bill (no snapshot row; bill check skipped)"
-        echo "tokens:   $tokens_line (native)"
-    fi
-    if [[ -n "$gen_note" ]]; then
-        echo "generation: $gen_note"
-    fi
-    for line in "${tool_lines[@]}"; do
-        echo "$line"
-    done
-    echo "tool-calls: $tool_outputs/2 output, $tool_errors/2 errors"
-    echo "time:     $time_utc"
-    echo "image:    $image"
-    if [[ "$ok" == "1" ]]; then
-        echo "RESULT: PASS"
-    else
-        echo "RESULT: FAIL ($reasons)"
-    fi
-} > "$record"
-
-if [[ "$ok" == "1" ]]; then
-    echo "[model-check] PASS: $id sent exactly, served $served ($record)"
-    exit 0
-fi
-echo "[model-check] FATAL: $reasons ($record)" >&2
-exit 1
+# R79 F3/R124 O2: opencode is the only harness and has its own check/record.
+opencode_check
+exit $?

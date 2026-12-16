@@ -666,7 +666,6 @@ fn txn_scenario(
 use crate::sandbox::agent::{AgentExecutionLimits, AgentRunSpec, OmpSessionStats};
 use crate::sandbox::opencode::{OpenCodeRunner, OPENCODE_VERSION};
 use crate::sandbox::AgentRunner;
-use crate::sandbox::OmpRunner;
 use crate::verifier::compliance::ComplianceChecker;
 
 /// Campaign perf-gate ratio: the perf ticket requires >= 1.3x the
@@ -2256,7 +2255,6 @@ impl BenchmarkPipeline {
         let cancel_flag_c = cancel_flag.clone();
         let cancel_flag_watcher = cancel_flag.clone();
         let sandbox_clone = SandboxManager::with_id(&run_id_c);
-        let harness = config.harness;
         let task = config.task;
         let worker = config.worker;
 
@@ -2274,18 +2272,9 @@ impl BenchmarkPipeline {
                 cancel_flag: cancel_flag_c,
                 worker,
             };
-            match harness {
-                Harness::Omp => {
-                    <OmpRunner as AgentRunner>::run_agent_with_logger(spec, move |line| {
-                        logger_sub.log(&line);
-                    })
-                }
-                Harness::Opencode => {
-                    <OpenCodeRunner as AgentRunner>::run_agent_with_logger(spec, move |line| {
-                        logger_sub.log(&line);
-                    })
-                }
-            }
+            <OpenCodeRunner as AgentRunner>::run_agent_with_logger(spec, move |line| {
+                logger_sub.log(&line);
+            })
         });
 
         tokio::select! {
@@ -4437,9 +4426,8 @@ impl BenchmarkPipeline {
         // Clean any stale signal file from previous runs
         let _ = fs::remove_file(config.workdir.join("READY"));
 
-        // 5. Run agent harness (omp | opencode) unless eval_only.
+        // 5. Run the agent harness (opencode) unless eval_only.
         let htag = match config.harness {
-            Harness::Omp => "OMP",
             Harness::Opencode => "OPENCODE",
         };
         let mut agent_failed = false;
@@ -5333,9 +5321,6 @@ impl BenchmarkPipeline {
             omp_version: crate::sandbox::omp_updater::get_installed_sandbox_version(),
             harness: Some(config.harness.to_string()),
             harness_version: Some(match config.harness {
-                Harness::Omp => {
-                    crate::sandbox::omp_updater::get_installed_sandbox_version().unwrap_or_default()
-                }
                 Harness::Opencode => OPENCODE_VERSION.to_string(),
             }),
             total_trials: None,

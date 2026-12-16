@@ -1076,10 +1076,19 @@ fn r81_f1_sandbox_is_rust_only() {
             "Dockerfile.sandbox still installs {gone}"
         );
     }
-    // Bun is omp's private runtime, never the candidate's: no
-    // /usr/local/bin/bun, and the omp wrapper names the private path.
-    assert!(!dockerfile.contains("/usr/local/bin/bun"));
-    assert!(dockerfile.contains("/opt/omp-runtime/bin/bun"));
+    // R124 O2: omp and its Bun runtime are gone from the image.
+    assert!(
+        !dockerfile.contains("oh-my-pi"),
+        "omp package still installed"
+    );
+    assert!(
+        !dockerfile.contains("omp-runtime"),
+        "omp's Bun runtime still installed"
+    );
+    assert!(
+        !dockerfile.contains("BUN_VERSION"),
+        "Bun download still configured"
+    );
 
     let run = |cmd: &str| -> (bool, String) {
         let out = Command::new("docker")
@@ -1106,16 +1115,11 @@ fn r81_f1_sandbox_is_rust_only() {
     assert!(out.contains("rustc 1.100.0"), "pinned rustc: {out}");
     assert!(out.contains("cargo 1.100.0"), "pinned cargo: {out}");
 
-    for gone in ["go", "bun", "clang", "cmake", "pip3"] {
+    for gone in ["go", "bun", "omp", "clang", "cmake", "pip3"] {
         let (ok, out) = run(&format!("command -v {gone}"));
         assert!(!ok, "{gone} must be absent, found: {out}");
     }
-    for present in [
-        "python3 --version",
-        "node --version",
-        "opencode --version",
-        "omp --version",
-    ] {
+    for present in ["python3 --version", "node --version", "opencode --version"] {
         let (ok, out) = run(present);
         assert!(ok, "{present} must run: {out}");
     }

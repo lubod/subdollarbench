@@ -439,7 +439,7 @@ fn covtest_config(workdir: PathBuf, worker: u8, tag: &str) -> BenchmarkConfig {
         model: "test_model".to_string(),
         task: TaskType::Sql,
         effort: "low".to_string(),
-        harness: Harness::Omp,
+        harness: Harness::Opencode,
         max_turns: 1,
         budget_usd: 0.10,
         timeout_min: 1,
@@ -717,7 +717,7 @@ async fn test_pipeline_cancelled_early() {
         save_results: false,
         review_model: None,
         worker: 14,
-        harness: Harness::Omp,
+        harness: Harness::Opencode,
         feedback_rounds: 0,
         campaign_stage: None,
         baseline_rps: None,
@@ -754,7 +754,7 @@ async fn test_pipeline_buffers_and_writes_console_log() {
         // workers 0..7 belong to live campaign cells on this host, so
         // keep test traffic on its own offset.
         worker: 114,
-        harness: Harness::Omp,
+        harness: Harness::Opencode,
         feedback_rounds: 0,
         campaign_stage: None,
         baseline_rps: None,

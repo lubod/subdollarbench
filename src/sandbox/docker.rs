@@ -2525,7 +2525,7 @@ mod live_docker_cov_tests {
         }
     }
 
-    /// Round-13 R1: both harnesses take the prompt as a *positional*
+    /// Round-13 R1: the harness takes the prompt as a *positional*
     /// argument, so a prompt that starts with `-` (the campaign's harness
     /// note used to start with `---`) is parsed as an unknown flag unless it
     /// follows `--`. The agent then ran 0 turns and the verifier graded the
@@ -2556,18 +2556,6 @@ mod live_docker_cov_tests {
             )
         };
         let prompt = "--- harness note (added by the benchmark, not the ticket) ---";
-        // omp: the bare positional is a flag (the bug)...
-        let bare = run(&["omp", "-p", "--model=foo/bar", prompt]);
-        assert!(
-            bare.contains("unknown flag"),
-            "the live omp parser should reject a bare dash prompt: {bare}"
-        );
-        // ...and `--` fixes it (the next error is about the model, not argv).
-        let fixed = run(&["omp", "-p", "--model=foo/bar", "--", prompt]);
-        assert!(
-            !fixed.contains("unknown flag"),
-            "`omp -p -- <prompt>` must parse the note: {fixed}"
-        );
         // opencode: the bare form only prints usage; `--` reaches execution.
         let oc: &[&str] = &[
             "opencode",
