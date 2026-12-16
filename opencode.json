@@ -4,7 +4,7 @@
     {
       "package": "@pfoundation/ocadvisor",
       "options": {
-        "model": "opencode-go/qwen4-max#high",
+        "model": "opencode-go/kimi-k3.1-pro#high",
         "maxTranscriptChars": 200000,
         "timeoutMs": 600000,
         "disabledForModels": []
