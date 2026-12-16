@@ -5645,6 +5645,25 @@ fn r103_e4_grid_refuses_open_verdict() {
     r90_grid_case("r103_e4_open_verdict_blocks_grid");
 }
 
+/// R125 G4: run-audit labels a 0-point phase by its real phase number and
+/// marks inkling-mini's phases 2-4 (catch-up from empty) phase-zero.
+#[test]
+fn r125_g4_run_audit_phase_zero_labels() {
+    let root = crate::config::get_repo_root();
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/run-audit.sh"))
+        .arg("--self-test")
+        .output()
+        .expect("run scripts/run-audit.sh --self-test");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("RESULT: PASS (run-audit self-test)"), "{text}");
+}
+
 /// R103 E3: the free pilot's quota self-test stops and resumes a phase.
 #[test]
 fn r103_e3_free_pilot_self_test() {
