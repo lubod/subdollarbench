@@ -1559,6 +1559,25 @@ run_lane() {
         # lane (or this one) can read it fresh.
         rm -f "$claim_file"
         claim_file=""
+        # R125 G1: the canary lane starts alone. If it finishes a career
+        # before the parent opens the other lanes, let the parent open
+        # them and start the next career after them instead of swallowing
+        # the queue on the fast path.
+        if [[ "$lane" == "0" && -f "$RUNNING_DIR/canary-mode" \
+            && ! -f "$RUNNING_DIR/lanes-open" && ! -f "$(canary_failed_path)" \
+            && ! -f "$STOP" ]]; then
+            : > "$RUNNING_DIR/canary-ready"
+            while [[ ! -f "$RUNNING_DIR/lanes-open" && ! -f "$STOP" ]]; do
+                [[ -f "$(canary_failed_path)" ]] && break
+                sleep 0.05
+            done
+            if [[ -f "$STOP" ]]; then
+                return "$failed"
+            fi
+            if [[ -f "$RUNNING_DIR/lanes-open" ]]; then
+                sleep "${SDB_GRID_CANARY_YIELD:-0.2}"
+            fi
+        fi
     done
     return "$failed"
 }
@@ -1664,21 +1683,31 @@ run_grid() {
         # R74 F2: lane 1 starts alone; the other lanes start only after
         # its live check passed 30 turns cleanly. A stopped canary leaves
         # .canary_failed and the other lanes never start.
+        # R125 G1: if the dynamic queue's lane 0 finishes a career before
+        # the lanes open, it marks canary-ready and waits here, so the
+        # opened lanes get the next careers first.
+        : > "$RUNNING_DIR/canary-mode"
         run_lane 0 &
         local canary_pid=$!
         pids+=("$canary_pid")
         while kill -0 "$canary_pid" 2>/dev/null; do
             [[ -f "$(canary_ok_path)" ]] && break
+            if [[ -f "$RUNNING_DIR/canary-ready" && ! -f "$(canary_failed_path)" \
+                && ! -f "$STOP" ]]; then
+                break
+            fi
             sleep 0.2
         done
         local canary_done=0
         kill -0 "$canary_pid" 2>/dev/null || canary_done=1
         if [[ -f "$(canary_ok_path)" ]] \
+            || [[ -f "$RUNNING_DIR/canary-ready" && ! -f "$(canary_failed_path)" && ! -f "$STOP" ]] \
             || [[ "$canary_done" -eq 1 && ! -f "$(canary_failed_path)" && ! -f "$STOP" ]]; then
             for ((lane = 1; lane < LANES; lane++)); do
                 run_lane "$lane" &
                 pids+=("$!")
             done
+            : > "$RUNNING_DIR/lanes-open"
             lanes_opened=1
         fi
     else
