@@ -857,3 +857,11 @@ not planned.
   at phases 1-2 (0 + 13.2 = 13.2); phases 3-4 are not run. Its phase-3 cell
   (`..._20261214_180151_w2`, a harness fault) stays hidden. An incomplete
   career is shown with a note and not ranked. Round 125 opened.
+- **2026-12-17 (operator "start grid", "a", "waive muse 16"):** the nemotron:free
+  canary was slow (about 40 min a ticket) and was stopped; muse-ember-1.1:free
+  is no longer listed, so a paid muse-ember-1.1 smoke canary ran (cap $0.50,
+  10.0, `canary-4b366ea5ea22`). The grid (`sdb-new1`) then gave
+  **deepseek-v4.1-flash-1214 76.0** (10/12/22/32, $1.03; the best .56 career)
+  and **muse-ember-1.1 70.0** (10/12/22/26). Muse's ticket 16 (a server that
+  never answered under the memory limit) waived as the model's. Board
+  rebuilt locally on 12-17 (minimax's ended career is missing: round 110).

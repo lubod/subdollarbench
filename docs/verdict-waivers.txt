@@ -170,3 +170,9 @@ campaign_sdb-sql_openrouter_thinkingmachines_inkling-2-mini_20261215_070653_w1 0
 # finish_reason tool_calls, no length cap) with no write or edit call, so no
 # Cargo.toml existed at grading ("[LIMIT] ... $-0.0008 left").
 campaign_sdb-sql_openrouter_thinkingmachines_inkling-2-mini_20261215_071754_w1 0
+# 2026-12-17, muse-ember-1.1 .56 phase 4 ticket 16 (operator: "waive muse 16"):
+# model. Its build was ok, but on the ticket's memory-limited container the
+# server never answered within 25 s and every sentinel read "connection
+# closed", with no container output (live.log:700-745); in the same phase it
+# started and passed tickets 17-20. Same pattern as haiku's ticket 16 (12-14).
+campaign_sdb-sql_openrouter_meta_muse-ember-1.1_20261217_111942_w1 16
