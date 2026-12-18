@@ -710,8 +710,6 @@ def ledger_rows_for(ledgers, career, phase):
             p = row.split("\t")
             if len(p) >= 8 and p[0] == str(career) and p[2] == str(phase):
                 hit = (led, p)
-                if p[7] != "ok":
-                    break
         if hit:
             return hit
     return None, None
@@ -786,11 +784,18 @@ def build_decisions():
                         model = cj.get("model") or ""
                 except Exception:
                     pass
-            harness = (bool(fault) or stopped
-                       or cause.lower().startswith("harness fault")
+            harness = (bool(fault)
+                       or "harness fault" in cause.lower()
                        or (fields and len(fields) > 7 and fields[7] == "harness fault"))
-            kind = "harness-fault hold" if harness else "guard hold"
-            actions = (["skip", "rerun"] if harness else ["confirm", "rerun"])
+            if harness:
+                kind = "harness-fault hold"
+                actions = ["skip", "rerun"]
+            elif stopped:
+                kind = "stopped hold"
+                actions = ["rerun"]
+            else:
+                kind = "guard hold"
+                actions = ["confirm", "rerun"]
             if led and prior_ok(led, career, phase):
                 actions.append("end")
             cmds = [f"scripts/grid-decide.sh {display_path(led or (ledgers[0] if len(ledgers) == 1 else None))} "
