@@ -17,8 +17,9 @@
 # SDB_WATCHDOG_PORTAL, SDB_WATCHDOG_NOW (epoch), SDB_WATCHDOG_AUDIT_JSON (a
 # verdict-audit --json file), SDB_WATCHDOG_CREDITS (dollars left),
 # SDB_WATCHDOG_FREE_LEFT, SDB_WATCHDOG_CI (success|failure|in_progress),
-# SDB_WATCHDOG_GRIDS (lines "lanes worker_base age_min"), SDB_WATCHDOG_DISK
-# (percent), SDB_TRIAGE_CASES.
+# SDB_WATCHDOG_GRIDS (lines "lanes worker_base age_min [ledger careers hold
+# max_phase]"), SDB_WATCHDOG_DISK (percent), SDB_WATCHDOG_GENERATIONS (a
+# generation-record fixture), SDB_TRIAGE_CASES.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export SDB_WATCHDOG_ROOT="$ROOT"
@@ -54,6 +55,48 @@ except Exception:
 lines = []  # (check, level, message)
 def add(check, level, msg):
     lines.append({"check": check, "level": level, "msg": msg})
+
+# R126 W3/W4: the off-peak windows match scripts/peak-window.sh.
+def model_family(model):
+    mid = model[len("openrouter/"):] if model.startswith("openrouter/") else model
+    if mid.startswith("minimax/"):
+        return "minimax"
+    if mid.startswith("deepseek/"):
+        return "deepseek"
+    return ""
+
+def model_peak(fam, dt):
+    if fam == "minimax":
+        return 1 <= dt.hour < 15
+    if fam == "deepseek":
+        if dt.weekday() >= 5:
+            return False
+        return 1 <= dt.hour < 4 or 6 <= dt.hour < 10
+    return False
+
+def next_transition(fam, dt, want_peak):
+    t = dt.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=1)
+    for _ in range(24 * 8):
+        if model_peak(fam, t) == want_peak:
+            return t
+        t += datetime.timedelta(hours=1)
+    return None
+
+def fmt_utc(dt):
+    return dt.strftime("%Y-%m-%d %H:%M UTC")
+
+def offpeak_window_text(model, now):
+    fam = model_family(model)
+    if not fam:
+        return ""
+    dt = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
+    if model_peak(fam, dt):
+        opens = next_transition(fam, dt, False)
+        closes = next_transition(fam, opens, True) if opens else None
+        return "off-peak window opens %s, closes %s" % (
+            fmt_utc(opens), fmt_utc(closes) if closes else "?")
+    closes = next_transition(fam, dt, True)
+    return "off-peak window closes %s" % (fmt_utc(closes) if closes else "?")
 
 SYS = ("You audit a benchmark. A candidate SQL server written by an AI model is graded by a "
  "harness against SQLite (the reference). For one failed ticket, decide who is at fault: "
@@ -321,35 +364,191 @@ for d in running:
                 os.path.basename(d), h["turn_secs_p50"], h["turn_secs_p50"] / med, med))
 add("cells", "INFO", "%d running" % len(running))
 
-# ---- Lanes: a grid running one cell for 45+ minutes with more lanes.
-grids = os.environ.get("SDB_WATCHDOG_GRIDS")
-if grids is None:
-    gl = []
+# ---- Lanes: why an idle lane is idle (R125 G1 shared queue).
+def resolve_grid_path(arg, cwd):
+    if not arg:
+        return None
+    if os.path.isabs(arg):
+        return arg
+    p = os.path.join(cwd or ROOT, arg)
+    if os.path.exists(p):
+        return p
+    return os.path.join(ROOT, arg)
+
+def parse_grid_args(pid, args, age):
+    def arg(name, default=None):
+        m = re.search(r"--%s\s+(\S+)" % re.escape(name), args)
+        return m.group(1) if m else default
+    lanes = int(arg("lanes", "1"))
+    wb = int(arg("worker-base", "1"))
+    max_phase = int(arg("max-phase", "4"))
     try:
-        ps = subprocess.run(["ps", "-eo", "etimes=,args="], capture_output=True, text=True).stdout
+        cwd = os.readlink("/proc/%s/cwd" % pid)
+    except OSError:
+        cwd = ROOT
+    ledger_arg = arg("ledger")
+    if ledger_arg:
+        ledger = resolve_grid_path(ledger_arg, cwd)
+    elif "--rehearsal" in args:
+        ledger = os.path.join(RUNS, ".grid-rehearsal-ledger.tsv")
+    else:
+        ledger = os.path.join(RUNS, ".grid-ledger.tsv")
+    hold_arg = arg("hold")
+    hold = resolve_grid_path(hold_arg, cwd) if hold_arg else os.path.join(RUNS, ".grid-hold")
+    careers = resolve_grid_path(arg("careers"), cwd)
+    return {"lanes": lanes, "wb": wb, "age": age, "ledger": ledger,
+            "careers": careers, "hold": hold, "max_phase": max_phase}
+
+grids = os.environ.get("SDB_WATCHDOG_GRIDS")
+grid_items = []
+if grids is None:
+    try:
+        ps = subprocess.run(["ps", "-eo", "pid=,etimes=,args="], capture_output=True, text=True).stdout
+        oldest = {}
         for l in ps.splitlines():
-            m = re.match(r"\s*(\d+)\s+bash scripts/grid\.sh (.*)", l)
-            if not m or "--self-test" in m.group(2) or "--rehearsal" in m.group(2):
+            m = re.match(r"\s*(\d+)\s+(\d+)\s+(?:bash\s+)?(?:\S*/)?scripts/grid\.sh\s+(.*)", l)
+            if not m:
                 continue
-            args = m.group(2)
-            lanes = int((re.search(r"--lanes (\d+)", args) or [0, 1])[1])
-            wb = int((re.search(r"--worker-base (\d+)", args) or [0, 1])[1])
-            gl.append((lanes, wb, int(m.group(1)) // 60))
+            pid, age, args = int(m.group(1)), int(m.group(2)) // 60, m.group(3)
+            if "--self-test" in args or "--rehearsal" in args:
+                continue
+            item = parse_grid_args(pid, args, age)
+            key = (item["lanes"], item["wb"], item["ledger"])
+            if key not in oldest or age > oldest[key]["age"]:
+                oldest[key] = item
+        grid_items = list(oldest.values())
     except Exception:
+        grid_items = []
+else:
+    for g in [l for l in grids.splitlines() if l.strip()]:
+        parts = g.split()
+        lanes, wb, age = int(parts[0]), int(parts[1]), int(parts[2])
+        item = {"lanes": lanes, "wb": wb, "age": age, "ledger": None,
+                "careers": None, "hold": None, "max_phase": 4}
+        if len(parts) >= 6:
+            item["ledger"] = resolve_grid_path(parts[3], ROOT)
+            item["careers"] = resolve_grid_path(parts[4], ROOT)
+            item["hold"] = resolve_grid_path(parts[5], ROOT)
+            if len(parts) >= 7:
+                item["max_phase"] = int(parts[6])
+        grid_items.append(item)
+
+def ledger_latest(ledger):
+    latest = {}
+    try:
+        rows = open(ledger, errors="replace").read().splitlines()[1:]
+    except OSError:
+        return latest
+    for row in rows:
+        p = row.split("\t")
+        if len(p) < 8 or not p[0].isdigit():
+            continue
+        try:
+            ph = int(p[2] or 0)
+        except ValueError:
+            continue
+        idx = int(p[0])
+        if idx not in latest or ph >= latest[idx][0]:
+            latest[idx] = (ph, p[4] if len(p) > 4 else "", p[7])
+    return latest
+
+def grid_career_models(ledger, careers_path):
+    path = ledger + ".careers"
+    if not os.path.isfile(path):
+        path = careers_path
+    models = []
+    try:
+        for raw in open(path, errors="replace"):
+            raw = raw.strip()
+            if raw and not raw.startswith("#"):
+                models.append(raw.split()[0])
+    except OSError:
         pass
-    # The grid's lanes are subshells with the same command line: one grid
-    # per (lanes, worker base), its oldest process.
-    oldest = {}
-    for lanes, wb, age in gl:
-        oldest[(lanes, wb)] = max(age, oldest.get((lanes, wb), 0))
-    grids = "\n".join("%d %d %d" % (k[0], k[1], v) for k, v in sorted(oldest.items()))
-for g in [l for l in grids.splitlines() if l.strip()]:
-    lanes, wb, age = (int(x) for x in g.split())
+    return models
+
+def hold_state(hold_path):
+    career_holds = set()
+    shared = False
+    try:
+        st = os.stat(hold_path)
+        raw = open(hold_path, errors="replace").read().splitlines()
+        if st.st_size == 0:
+            shared = True
+    except OSError:
+        return set(), False
+    for line in raw:
+        if not line.strip():
+            continue
+        m = re.match(r"^hold:\s+career\s+(\d+)(?:\s|$)", line)
+        if m:
+            career_holds.add(int(m.group(1)))
+        else:
+            shared = True
+    return career_holds, shared
+
+def idle_reason(item, live):
+    ledger = item["ledger"]
+    models = grid_career_models(ledger, item["careers"])
+    latest = ledger_latest(ledger)
+    claims = set()
+    try:
+        for name in os.listdir(ledger + ".running"):
+            m = re.fullmatch(r"career-(\d+)", name)
+            if m:
+                claims.add(int(m.group(1)))
+    except OSError:
+        pass
+    career_holds, shared_hold = hold_state(item["hold"])
+    dt = datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc)
+    runnable, offpeak, held = [], [], []
+    for idx, model in enumerate(models):
+        if idx in claims:
+            continue
+        ph, cid, stop = latest.get(idx, (0, "", ""))
+        if ph:
+            if stop != "ok":
+                continue
+            start = ph + 1
+        else:
+            start = 1
+        if start > item["max_phase"]:
+            continue
+        if shared_hold or idx in career_holds:
+            held.append((idx, model))
+            continue
+        fam = model_family(model)
+        if fam and model_peak(fam, dt):
+            offpeak.append((idx, model, next_transition(fam, dt, False)))
+        else:
+            runnable.append((idx, model))
+    return runnable, offpeak, held
+
+for item in grid_items:
+    lanes, wb, age = item["lanes"], item["wb"], item["age"]
     live = sum(1 for d in running if any(d.endswith("_w%d" % w) for w in range(wb, wb + lanes)))
-    if lanes > 1 and live <= 1 and age > 45:
-        add("lanes", "ALERT", "a %d-lane grid (workers %d-%d, up %d min) runs %d cell(s): a canary that never opened the lanes, a lane ended by a guard, or an off-peak wait (see its journal)" % (lanes, wb, wb + lanes - 1, age, live))
-    elif live < lanes:
-        add("lanes", "INFO", "a %d-lane grid (workers %d-%d) runs %d cell(s)" % (lanes, wb, wb + lanes - 1, live))
+    if live >= lanes:
+        continue
+    head = "a %d-lane grid (workers %d-%d, up %d min) runs %d cell(s)" % (
+        lanes, wb, wb + lanes - 1, age, live)
+    idle = lanes - live
+    if item["ledger"] and item["careers"]:
+        runnable, offpeak, held = idle_reason(item, live)
+        if runnable:
+            idx, model = runnable[0]
+            add("lanes", "ALERT", "%s: %d lane(s) idle while career %d (%s) could run" % (
+                head, idle, idx, model))
+        elif offpeak:
+            idx, model, opens = min(offpeak, key=lambda x: x[2] or datetime.datetime.max.replace(tzinfo=datetime.timezone.utc))
+            add("lanes", "INFO", "%s: %d lane(s) idle; career %d (%s) waits for an off-peak window (starts %s)" % (
+                head, idle, idx, model, fmt_utc(opens) if opens else "?"))
+        elif held:
+            add("lanes", "INFO", "%s: %d lane(s) idle, waiting on a hold (see Decisions)" % (head, idle))
+        else:
+            add("lanes", "INFO", "%s: %d lane(s) idle, no careers left" % (head, idle))
+    elif lanes > 1 and live <= 1 and age > 45:
+        add("lanes", "ALERT", "%s: a canary that never opened the lanes, a lane ended by a guard, or an off-peak wait (see its journal)" % head)
+    else:
+        add("lanes", "INFO", head)
 
 # ---- Verdicts, each with a triage draft.
 aj = os.environ.get("SDB_WATCHDOG_AUDIT_JSON")
@@ -612,6 +811,62 @@ PY
     run_py pass >/dev/null 2>&1 || true
     grep -q "UNRELIABLE" "$dir/out/status.md" || { echo "[self-test] drafts not marked unreliable after a failed check" >&2; return 1; }
     echo "[self-test] the triage check passes the right stub, fails the all-MODEL one, and marks drafts unreliable"
+
+    # R126 W3: the lanes line says why: off-peak INFO with its window's
+    # start, no careers left INFO, an idle lane beside a runnable career ALERT.
+    local w3="$dir/w3" w3now w3line w3hdr
+    mkdir -p "$w3/runs" "$w3/portal"
+    echo '<html>fresh</html>' > "$w3/portal/index.html"
+    echo '{"findings":[]}' > "$w3/audit.json"
+    w3now=$(date -u -d '2026-12-16T02:00:00Z' +%s)
+    w3hdr='career\tmodel\tphase\tworker\tcampaign_id\tpoints\tcost_usd\tstop\tts\tharness\tbilled_usd'
+    printf '%b\n' "$w3hdr" > "$w3/empty.tsv"
+    printf 'openrouter/minimax/minimax-m3.1-flash\n' > "$w3/off.careers"
+    w3line="2 1 60 $w3/empty.tsv $w3/off.careers $w3/off.hold 4"
+    rc=0
+    SDB_WATCHDOG_RUNS="$w3/runs" SDB_WATCHDOG_OUT="$w3/out-off" SDB_WATCHDOG_PORTAL="$w3/portal" \
+        SDB_WATCHDOG_NOW="$w3now" SDB_WATCHDOG_AUDIT_JSON="$w3/audit.json" SDB_WATCHDOG_CREDITS=100 \
+        SDB_WATCHDOG_CI=success SDB_WATCHDOG_DISK=10 SDB_WATCHDOG_GRIDS="$w3line" SDB_TRIAGE=0 \
+        SDB_WATCHDOG_NOTIFY="" run_py pass >/dev/null 2>&1 || rc=$?
+    [[ "$rc" -eq 0 ]] || {
+        echo "[self-test] W3 off-peak case exited $rc" >&2; cat "$w3/out-off/status.md" >&2; return 1; }
+    grep -qE '^- INFO lanes:.*off-peak window \(starts 2026-12-16 15:00 UTC\)' "$w3/out-off/status.md" || {
+        echo "[self-test] W3 off-peak lane was not INFO with the window's start" >&2
+        cat "$w3/out-off/status.md" >&2; return 1; }
+    echo "[self-test] W3 off-peak lane is INFO with the window's start"
+
+    printf '%b\n' "$w3hdr" > "$w3/done.tsv"
+    for p in 1 2 3 4; do
+        printf '0\tc1\t%s\t1\tid\t10\t0.1\tok\t2026-12-16T00:00:00Z\topencode\t0.1\n' "$p" >> "$w3/done.tsv"
+    done
+    printf 'c1\n' > "$w3/done.careers"
+    w3line="2 1 60 $w3/done.tsv $w3/done.careers $w3/done.hold 4"
+    rc=0
+    SDB_WATCHDOG_RUNS="$w3/runs" SDB_WATCHDOG_OUT="$w3/out-done" SDB_WATCHDOG_PORTAL="$w3/portal" \
+        SDB_WATCHDOG_NOW="$w3now" SDB_WATCHDOG_AUDIT_JSON="$w3/audit.json" SDB_WATCHDOG_CREDITS=100 \
+        SDB_WATCHDOG_CI=success SDB_WATCHDOG_DISK=10 SDB_WATCHDOG_GRIDS="$w3line" SDB_TRIAGE=0 \
+        SDB_WATCHDOG_NOTIFY="" run_py pass >/dev/null 2>&1 || rc=$?
+    [[ "$rc" -eq 0 ]] || {
+        echo "[self-test] W3 no-careers case exited $rc" >&2; cat "$w3/out-done/status.md" >&2; return 1; }
+    grep -qE '^- INFO lanes:.*no careers left' "$w3/out-done/status.md" || {
+        echo "[self-test] W3 no careers left lane was not INFO" >&2
+        cat "$w3/out-done/status.md" >&2; return 1; }
+    echo "[self-test] W3 lane with no careers left is INFO"
+
+    printf 'c1\n' > "$w3/run.careers"
+    w3line="2 1 60 $w3/empty.tsv $w3/run.careers $w3/run.hold 4"
+    rc=0
+    SDB_WATCHDOG_RUNS="$w3/runs" SDB_WATCHDOG_OUT="$w3/out-run" SDB_WATCHDOG_PORTAL="$w3/portal" \
+        SDB_WATCHDOG_NOW="$w3now" SDB_WATCHDOG_AUDIT_JSON="$w3/audit.json" SDB_WATCHDOG_CREDITS=100 \
+        SDB_WATCHDOG_CI=success SDB_WATCHDOG_DISK=10 SDB_WATCHDOG_GRIDS="$w3line" SDB_TRIAGE=0 \
+        SDB_WATCHDOG_NOTIFY="" run_py pass >/dev/null 2>&1 || rc=$?
+    [[ "$rc" -eq 1 ]] || {
+        echo "[self-test] W3 runnable-career case did not alert (rc=$rc)" >&2
+        cat "$w3/out-run/status.md" >&2; return 1; }
+    grep -qE '^- ALERT lanes:.*career 0 \(c1\) could run' "$w3/out-run/status.md" || {
+        echo "[self-test] W3 idle lane beside a runnable career was not an ALERT" >&2
+        cat "$w3/out-run/status.md" >&2; return 1; }
+    echo "[self-test] W3 idle lane with a runnable career is an ALERT"
     echo "RESULT: PASS (watchdog self-test)"
 }
 
