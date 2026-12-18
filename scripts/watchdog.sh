@@ -25,7 +25,7 @@ export SDB_WATCHDOG_ROOT="$ROOT"
 
 run_py() {
     python3 -I - "$@" <<'PY'
-import datetime, glob, json, os, re, shutil, statistics, subprocess, sys, time, urllib.request
+import datetime, glob, json, os, re, shutil, statistics, subprocess, sys, time, urllib.request, urllib.parse
 
 ROOT = os.environ["SDB_WATCHDOG_ROOT"]
 RUNS = os.environ.get("SDB_WATCHDOG_RUNS", os.path.join(ROOT, "runs"))
@@ -36,6 +36,15 @@ TRIAGE_URL = os.environ.get("SDB_TRIAGE_URL", "http://127.0.0.1:8000/v1/chat/com
 TRIAGE_ON = os.environ.get("SDB_TRIAGE", "1") != "0"
 CASES = os.environ.get("SDB_TRIAGE_CASES", os.path.join(ROOT, "scripts", "triage-cases.json"))
 mode = sys.argv[1] if len(sys.argv) > 1 else "pass"
+
+def env_key(name):
+    try:
+        for l in open(os.path.join(ROOT, ".env")):
+            if l.startswith(name + "="):
+                return l.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
 os.makedirs(OUT, exist_ok=True)
 STATE = os.path.join(OUT, "state.json")
 try:
@@ -67,29 +76,168 @@ def evidence(cid, sid):
                 j.get("harness_fault")))[:1500]
     return None
 
-def triage(cid, sid):
+# R126 W2: the finish reasons of a cell's last calls, from OpenRouter's
+# generation records ($0; ids from billed.jsonl). SDB_WATCHDOG_GENERATIONS
+# is the self-test fixture (id -> record); live records are cached under OUT.
+GEN_CACHE_PATH = os.path.join(OUT, "generation-cache.json")
+try:
+    gen_cache = json.load(open(GEN_CACHE_PATH))
+except Exception:
+    gen_cache = {}
+GEN_FIXTURE = None
+if os.environ.get("SDB_WATCHDOG_GENERATIONS"):
+    try:
+        GEN_FIXTURE = json.load(open(os.environ["SDB_WATCHDOG_GENERATIONS"]))
+    except Exception:
+        GEN_FIXTURE = {}
+
+def generation_record(gid, fixture=None):
+    if fixture is not None:
+        return fixture.get(gid)
+    if GEN_FIXTURE is not None:
+        return GEN_FIXTURE.get(gid)
+    rec = gen_cache.get(gid)
+    if rec is not None or not gid:
+        return rec
+    key = env_key("OPENROUTER_API_KEY")
+    if not key:
+        return None
+    try:
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/generation?" + urllib.parse.urlencode({"id": gid}),
+            headers={"Authorization": "Bearer " + key})
+        data = json.load(urllib.request.urlopen(req, timeout=20)).get("data") or {}
+        if not data.get("id"):
+            return None
+        rec = {k: data.get(k) for k in (
+            "id", "finish_reason", "native_finish_reason", "tokens_completion",
+            "native_tokens_completion", "native_tokens_reasoning")}
+        gen_cache[gid] = rec
+        return rec
+    except Exception:
+        return None
+
+def session_calls(cid, fixture=None):
+    base = os.path.join(RUNS, cid)
+    bills = []
+    try:
+        for raw in open(os.path.join(base, "billed.jsonl"), errors="replace"):
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                b = json.loads(raw)
+            except Exception:
+                continue
+            if b.get("id"):
+                bills.append(b["id"])
+    except OSError:
+        pass
+    if not bills:
+        return []
+    # The session's last calls; a round's end is the last billed call of
+    # each [BILLED] N call(s) block, plus the final call.
+    round_ends = set()
+    try:
+        cum = 0
+        for raw in open(os.path.join(base, "live.log"), errors="replace"):
+            m = re.search(r"\[BILLED\]\s+(\d+)\s+call\(s\)", raw)
+            if not m:
+                continue
+            cum += int(m.group(1))
+            if 1 <= cum <= len(bills):
+                round_ends.add(bills[cum - 1])
+    except OSError:
+        pass
+    round_ends.add(bills[-1])
+    calls = []
+    for gid in bills[-5:]:
+        rec = generation_record(gid, fixture)
+        if not rec:
+            continue
+        finish = rec.get("finish_reason") or rec.get("native_finish_reason") or "?"
+        nfinish = rec.get("native_finish_reason")
+        cap_tokens = rec.get("native_tokens_completion") or rec.get("tokens_completion") or 0
+        calls.append({
+            "id": gid, "finish_reason": finish, "native_finish_reason": nfinish,
+            "tokens_completion": rec.get("tokens_completion"),
+            "native_tokens_completion": rec.get("native_tokens_completion"),
+            "cap_tokens": int(cap_tokens or 0),
+            "length": finish == "length" or nfinish == "length",
+            "round_end": gid in round_ends,
+        })
+    return calls
+
+def finish_text(calls):
+    if not calls:
+        return ""
+    out = ["Finish reasons of the session's last calls (OpenRouter generation records):"]
+    for c in calls:
+        line = "- call %s: finish_reason=%s" % (c["id"], c["finish_reason"])
+        if c.get("native_finish_reason"):
+            line += " native_finish_reason=%s" % c["native_finish_reason"]
+        if c.get("cap_tokens"):
+            line += " completion_tokens=%d" % c["cap_tokens"]
+        if c["length"]:
+            line += " (LENGTH STOP at %d tokens%s)" % (
+                c["cap_tokens"], ", round end" if c["round_end"] else "")
+        elif c["round_end"]:
+            line += " (round end)"
+        out.append(line)
+    return "\n".join(out)
+
+def cap_reason(calls):
+    caps = [c for c in calls if c["length"] and c["round_end"]]
+    if not caps:
+        return ""
+    c = caps[0]
+    return "last call %s ended finish_reason length at %d tokens (round end)%s" % (
+        c["id"], c["cap_tokens"],
+        "" if len(caps) == 1 else "; %d length stops at round ends" % len(caps))
+
+def length_note(calls):
+    caps = [c for c in calls if c["length"]]
+    return ", ".join(
+        "%s at %d tokens%s" % (c["id"], c["cap_tokens"],
+                               " round end" if c["round_end"] else "")
+        for c in caps)
+
+def triage(cid, sid, generations=None):
     ev = evidence(cid, sid)
     if ev is None:
         return {"verdict": "?", "reason": "no evidence in campaign.json"}
+    calls = session_calls(cid, generations)
+    fin = finish_text(calls)
+    if fin:
+        ev = ev + "\n" + fin
+    reason = cap_reason(calls)
     body = {"messages": [{"role": "system", "content": SYS},
                          {"role": "user", "content": "Ticket %d of a failed phase:\n%s" % (sid, ev)}],
             "max_tokens": 160, "temperature": 0,
             "chat_template_kwargs": {"enable_thinking": False}}
     req = urllib.request.Request(TRIAGE_URL, data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
-    d = json.load(urllib.request.urlopen(req, timeout=180))
-    out = (d["choices"][0]["message"].get("content") or "").strip()
     try:
-        return json.loads(out[out.index("{"):out.rindex("}") + 1])
+        d = json.load(urllib.request.urlopen(req, timeout=180))
+        out = (d["choices"][0]["message"].get("content") or "").strip()
+        try:
+            result = json.loads(out[out.index("{"):out.rindex("}") + 1])
+        except Exception:
+            result = {"verdict": "?", "reason": out[:150]}
     except Exception:
-        return {"verdict": "?", "reason": out[:150]}
+        if not reason:
+            raise
+        result = {"verdict": "possible harness cap", "reason": reason}
+    if reason:
+        return {"verdict": "possible harness cap", "reason": reason}
+    return result
 
 if mode == "triage-check":
     cases = json.load(open(CASES))
     ok = 0
     for c in cases:
         try:
-            got = triage(c["campaign"], c["stage"]).get("verdict")
+            got = triage(c["campaign"], c["stage"], c.get("generations")).get("verdict")
         except Exception as e:
             got = "unavailable (%s)" % e.__class__.__name__
         hit = got == c["verdict"]
@@ -98,6 +246,7 @@ if mode == "triage-check":
     good = ok >= len(cases) - 1
     json.dump({"score": ok, "of": len(cases), "reliable": good, "time": NOW},
               open(os.path.join(OUT, "triage-check.json"), "w"))
+    json.dump(gen_cache, open(GEN_CACHE_PATH, "w"))
     print("score %d/%d%s" % (ok, len(cases), "" if good else " (drafts marked unreliable)"))
     sys.exit(0 if good else 1)
 
@@ -232,6 +381,8 @@ except Exception:
 drafts = []
 for f in open_f:
     key = "%s:%s" % (f["campaign"], f["stage"])
+    calls = session_calls(f["campaign"])
+    reason = cap_reason(calls)
     draft = cache.get(key)
     if draft is None and TRIAGE_ON:
         try:
@@ -239,17 +390,29 @@ for f in open_f:
             cache[key] = draft
         except Exception:
             draft = None
+    if reason:
+        # R126 W2: a length stop at a round's end is never reported as a
+        # model verdict, cached or fresh.
+        draft = {"verdict": "possible harness cap", "reason": reason}
+        cache[key] = draft
     if not TRIAGE_ON:
         note = "triage: off"
+    elif reason:
+        note = "possible harness cap: %s" % reason
     elif draft is None:
         note = "triage: unavailable"
     else:
         note = "triage draft, not a verdict%s: %s, %s" % (
             "" if reliable else " (UNRELIABLE: the last triage check failed)",
             draft.get("verdict"), (draft.get("reason") or "")[:160])
+    lnote = length_note(calls)
+    if lnote and not reason:
+        note += "; length stop: %s" % lnote
     add("verdicts", "ALERT", "%s ticket %s: %s (%s)" % (f["campaign"], f["stage"], f["verdict"], note))
-    drafts.append({"campaign": f["campaign"], "stage": f["stage"], "audit": f["verdict"], "draft": draft, "note": note})
+    drafts.append({"campaign": f["campaign"], "stage": f["stage"], "audit": f["verdict"],
+                   "draft": draft, "note": note, "length_stops": lnote})
 json.dump(cache, open(cache_p, "w"))
+json.dump(gen_cache, open(GEN_CACHE_PATH, "w"))
 if not open_f:
     add("verdicts", "OK", "no open verdict")
 
@@ -270,14 +433,6 @@ else:
     add("board", "ALERT", "no portal/index.html")
 
 # ---- Money and quota (no key value is ever printed).
-def env_key(name):
-    try:
-        for l in open(os.path.join(ROOT, ".env")):
-            if l.startswith(name + "="):
-                return l.split("=", 1)[1].strip().strip('"').strip("'")
-    except OSError:
-        pass
-    return ""
 def api(path):
     req = urllib.request.Request("https://openrouter.ai/api/v1/" + path,
                                  headers={"Authorization": "Bearer " + env_key("OPENROUTER_API_KEY")})
@@ -343,13 +498,17 @@ self_test() {
     # A stub triage endpoint: MODEL for everything, unless the ticket text
     # names a proxy or a spawn failure.
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-    python3 -I - "$port" "${STUB_MODE:-smart}" >/dev/null 2>&1 <<'PY' &
+    python3 -I - "$port" "${STUB_MODE:-smart}" "$dir/prompts.log" >/dev/null 2>&1 <<'PY' &
 import http.server, json, sys
 port, mode = int(sys.argv[1]), sys.argv[2]
+prompts_log = sys.argv[3] if len(sys.argv) > 3 else ""
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         text = body["messages"][-1]["content"]
+        if prompts_log:
+            with open(prompts_log, "a") as pf:
+                pf.write(text + "\n---\n")
         v = "HARNESS" if mode == "smart" and ("proxy" in text or "spawn" in text) else "MODEL"
         out = json.dumps({"choices": [{"message": {"content": json.dumps({"verdict": v, "reason": "stub"})}}]})
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
@@ -374,10 +533,24 @@ PY
     mk campaign_sdb-sql_m_stale_20261213_010101_w3 '{"state":"running"}'
     touch -d "@$((now - 3600))" "$runs/campaign_sdb-sql_m_stale_20261213_010101_w3/live.log"
     echo '<html>Careers <b>0</b> across 0 models</html>' > "$portal/index.html"
-    echo '{"findings":[{"campaign":"campaign_sdb-sql_m_slow_20261212_010101_w1","stage":3,"verdict":"unclear","waived":false},{"campaign":"x","stage":5,"verdict":"unclear","waived":true}]}' > "$dir/audit.json"
+    # R126 W2: a nemotron-shaped cell whose last call (a round end) ended
+    # finish_reason length at 8192 tokens.
+    nem="campaign_sdb-sql_openrouter_nvidia_nemotron-3.5-super-vl_20261214_165213_w3"
+    mkdir -p "$runs/$nem"
+    echo '{"stages":[{"id":0,"passed":false,"status":"failed","failure":{"kind":"own_stage","line":"own stage: [LANG] the server is not a Rust program: no Cargo.toml at the workspace root","detail":"no Cargo.toml"}}],"harness_fault":null}' \
+        > "$runs/$nem/campaign.json"
+    printf '{"id":"gen-w2-first","cost":0.001}\n{"id":"gen-w2-last","cost":0.002}\n' \
+        > "$runs/$nem/billed.jsonl"
+    printf '[BILLED] 2 call(s), $0.002\n' > "$runs/$nem/live.log"
+    cat > "$dir/generations.json" <<'JSON'
+{"gen-w2-first":{"id":"gen-w2-first","finish_reason":"tool_calls","native_finish_reason":"tool_calls","tokens_completion":100,"native_tokens_completion":120},
+ "gen-w2-last":{"id":"gen-w2-last","finish_reason":"length","native_finish_reason":"length","tokens_completion":8542,"native_tokens_completion":8192}}
+JSON
+    echo "{\"findings\":[{\"campaign\":\"campaign_sdb-sql_m_slow_20261212_010101_w1\",\"stage\":3,\"verdict\":\"unclear\",\"waived\":false},{\"campaign\":\"$nem\",\"stage\":0,\"verdict\":\"unclear\",\"waived\":false},{\"campaign\":\"x\",\"stage\":5,\"verdict\":\"unclear\",\"waived\":true}]}" > "$dir/audit.json"
     export SDB_WATCHDOG_RUNS="$runs" SDB_WATCHDOG_OUT="$dir/out" SDB_WATCHDOG_PORTAL="$portal" \
         SDB_WATCHDOG_NOW="$now" SDB_WATCHDOG_AUDIT_JSON="$dir/audit.json" SDB_WATCHDOG_CREDITS=5 \
         SDB_WATCHDOG_CI=failure SDB_WATCHDOG_DISK=95 SDB_WATCHDOG_GRIDS="3 1 60" \
+        SDB_WATCHDOG_GENERATIONS="$dir/generations.json" \
         SDB_TRIAGE_URL="http://127.0.0.1:$port/v1/chat/completions"
     # The repo's own files (tracked and untracked, git-ignored runs/ aside)
     # must be the same before and after: a live grid writes runs/ meanwhile.
@@ -387,13 +560,19 @@ PY
     for want in ".grid-hold-x: hold: career 4" ".grid-stop.grid-x-ledger: STOP" "phase 2 stopped 'harness fault'" \
         "m_stale_20261213_010101_w3: no log activity" "m_slow_20261213_010101_w1: 100 s a turn" \
         "the board lists 0 careers" "credit left \$5.00" "disk 95% used" "CI on master: failure" \
-        "triage draft, not a verdict: HARNESS"; do
+        "triage draft, not a verdict: HARNESS" "possible harness cap" "8192"; do
         grep -qF -- "$want" "$dir/out/status.md" || { echo "[self-test] missing: $want" >&2; cat "$dir/out/status.md" >&2; return 1; }
     done
     if grep -qE "m_ok_20261213|ticket 5" "$dir/out/status.md"; then
         echo "[self-test] a clean cell or a waived verdict raised an alert" >&2; return 1; fi
+    if grep -q "MODEL" "$dir/out/status.md"; then
+        echo "[self-test] a length stop was reported as MODEL" >&2; cat "$dir/out/status.md" >&2; return 1; fi
     grep -q '"draft"' "$dir/out/status.json" || { echo "[self-test] no draft in status.json" >&2; return 1; }
-    echo "[self-test] every fixture problem is an ALERT; the clean cell and the waived verdict are not; the draft is in both files"
+    grep -q 'finish_reason=length' "$dir/prompts.log" && grep -q 'LENGTH STOP at 8192 tokens' "$dir/prompts.log" || {
+        echo "[self-test] the triage prompt lacks the length stop and its tokens" >&2; return 1; }
+    grep -q '"verdict": "possible harness cap"' "$dir/out/status.json" || {
+        echo "[self-test] status.json lacks the possible harness cap draft" >&2; return 1; }
+    echo "[self-test] every fixture problem is an ALERT; the clean cell and the waived verdict are not; the draft is in both files; a length stop reaches the prompt and is possible harness cap"
     # Unreachable endpoint: the checks still run, the draft says unavailable.
     rm -f "$dir/out/triage-cache.json"
     SDB_TRIAGE_URL="http://127.0.0.1:9/none" run_py pass >/dev/null 2>&1 || true
@@ -407,7 +586,8 @@ PY
     cat > "$dir/cases.json" <<EOF
 [{"campaign":"campaign_sdb-sql_m_slow_20261212_010101_w1","stage":3,"verdict":"HARNESS","note":"proxy"},
  {"campaign":"campaign_sdb-sql_m_slow_20261212_010101_w1","stage":3,"verdict":"HARNESS","note":"proxy again"},
- {"campaign":"campaign_sdb-sql_m_slow_20261212_010101_w1","stage":3,"verdict":"HARNESS","note":"proxy thrice"}]
+ {"campaign":"campaign_sdb-sql_m_slow_20261212_010101_w1","stage":3,"verdict":"HARNESS","note":"proxy thrice"},
+ {"campaign":"$nem","stage":0,"verdict":"possible harness cap","note":"length fixture"}]
 EOF
     rc=0; SDB_TRIAGE_CASES="$dir/cases.json" run_py triage-check >/dev/null 2>&1 || rc=$?
     [[ "$rc" -eq 0 ]] || { echo "[self-test] the smart stub failed the triage check" >&2; return 1; }
