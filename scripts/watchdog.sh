@@ -415,7 +415,7 @@ if grids is None:
         ps = subprocess.run(["ps", "-eo", "pid=,etimes=,args="], capture_output=True, text=True).stdout
         oldest = {}
         for l in ps.splitlines():
-            m = re.match(r"\s*(\d+)\s+(\d+)\s+(?:bash\s+)?(?:\S*/)?scripts/grid\.sh\s+(.*)", l)
+            m = re.match(r"\s*(\d+)\s+(\d+)\s+(?:(?:\S*/)?bash\s+)?(?:\S*/)?scripts/grid\.sh\s+(.*)", l)
             if not m:
                 continue
             pid, age, args = int(m.group(1)), int(m.group(2)) // 60, m.group(3)
