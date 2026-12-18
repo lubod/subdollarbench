@@ -124,4 +124,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [123](123.md) | A watchdog, with a local triage draft | merged |
 | [124](124.md) | Retire omp; the harness is opencode only | merged |
 | [125](125.md) | The grid's lanes and the operator's decisions | merged |
-| [126](126.md) | The watchdog, second pass | open |
+| [126](126.md) | The watchdog, second pass | merged |
