@@ -11,7 +11,7 @@
 //! - `tool_errors`: one per `provider stream ended with an error` /
 //!   `Upstream error from` line from the provider/harness (never candidate
 //!   prose); a local egress-proxy error counts as `infra_errors`, not a
-//!   provider tool error (R126 P5 / R102-8).
+//!   provider tool error (R110 P5 / R102-8).
 //! - `ref_queries`: one per tool call whose command names `ref-sql`.
 //!   `ref_refused`: one per such call whose output contains
 //!   `Connection refused`. A candidate's own `127.0.0.1` check is not a
@@ -30,7 +30,7 @@ use std::path::Path;
 pub struct PhaseHealth {
     pub turns: u64,
     pub tool_errors: u64,
-    /// R126 P5 (R102-8): local egress-proxy failures are infrastructure,
+    /// R110 P5 (R102-8): local egress-proxy failures are infrastructure,
     /// never provider tool errors.
     #[serde(default)]
     pub infra_errors: u64,
@@ -321,7 +321,7 @@ pub fn health_from_live_log(text: &str) -> PhaseHealth {
         }
         let lower_line = line.to_ascii_lowercase();
         let b = body(line);
-        // R126 P5 (R102-8): candidate prose is never scanned for provider
+        // R110 P5 (R102-8): candidate prose is never scanned for provider
         // error words; the old omp harness's tool-error line ("> Tool call
         // was not executed...") is a harness line and stays counted.
         let candidate_prose = b.starts_with("[RESPONSE]")

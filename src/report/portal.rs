@@ -1761,7 +1761,7 @@ impl PortalExporter {
             .replace('"', "&quot;")
     }
 
-    /// R126 P4: JSON inside a <script> block must not close the element or
+    /// R110 P4: JSON inside a <script> block must not close the element or
     /// start an HTML comment, and must keep JS line separators escaped.
     fn js_json_escape(json: &str) -> String {
         let mut out = String::with_capacity(json.len());
@@ -2564,7 +2564,7 @@ mod tests {
     }
 
     #[test]
-    fn r126_p4_json_in_script_and_model_id_are_escaped() {
+    fn r110_p4_json_in_script_and_model_id_are_escaped() {
         // The JSON embedded in the legacy index cannot close its <script>
         // or open an HTML comment; U+2028/U+2029 stay escaped for JS.
         let raw = "{\"model\":\"</script><script>alert(1)</script><!--x\u{2028}y\u{2029}\",\"x\":\"a&b\"}";

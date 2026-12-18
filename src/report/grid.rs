@@ -2083,7 +2083,7 @@ fn strip_cell(
     )
 }
 
-/// R126 P1: one model's base-rate cost and real bill. The billed/base
+/// R110 P1: one model's base-rate cost and real bill. The billed/base
 /// ratio uses only the careers that recorded a bill, against those
 /// careers' own list cost; careers with no bill are named separately.
 #[derive(Debug, Clone)]
@@ -2140,7 +2140,7 @@ fn model_cost(model: &str, careers: &[&CareerCell]) -> ModelCost {
     }
 }
 
-/// R126 P1: the per-model spend label: base-rate cost and real bill side
+/// R110 P1: the per-model spend label: base-rate cost and real bill side
 /// by side, with the ratio over billed careers only when it differs.
 fn model_spend_text(mc: &ModelCost) -> String {
     match mc.billed {
@@ -2152,7 +2152,7 @@ fn model_spend_text(mc: &ModelCost) -> String {
     }
 }
 
-/// R126 P1: per-career spend with base and bill labelled; a whole-model
+/// R110 P1: per-career spend with base and bill labelled; a whole-model
 /// bill is never split across careers.
 fn career_spend_html(c: &CareerCell) -> String {
     match c.billed {
@@ -2164,7 +2164,7 @@ fn career_spend_html(c: &CareerCell) -> String {
     }
 }
 
-/// R85 F3 + R126 P1: one model's bill line: the surcharge named in
+/// R85 F3 + R110 P1: one model's bill line: the surcharge named in
 /// `PRICE_OVERRIDES` and the billed/base ratio over its billed careers.
 fn bill_item(mc: &ModelCost) -> Option<String> {
     let over = crate::cost::calculator::price_override_for(&mc.model).unwrap_or_default();
@@ -2192,7 +2192,7 @@ fn bill_item(mc: &ModelCost) -> Option<String> {
     Some(s)
 }
 
-/// R85 F3 + R126 P1: the plain-language statement beside the spend
+/// R85 F3 + R110 P1: the plain-language statement beside the spend
 /// column, on the board and the results page; it names the careers that
 /// had no bill and were left out of a ratio.
 fn bill_explanation(items: &[String], unbilled: &[String]) -> String {
@@ -2401,7 +2401,7 @@ fn model_row(
         g.median,
         career_table_head()
     );
-    // R126 P1: base-rate cost for every career of the model and the real
+    // R110 P1: base-rate cost for every career of the model and the real
     // bill beside it; the ratio is over billed careers only.
     let model_cs: Vec<&CareerCell> = g.careers.iter().map(|i| &cells[*i]).collect();
     let mc = model_cost(&g.model, &model_cs);
@@ -3602,7 +3602,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     let row_note = if row_hashes.is_empty() {
         String::new()
     } else {
-        // R126 P4: escape the row hashes before they enter the results HTML.
+        // R110 P4: escape the row hashes before they enter the results HTML.
         format!(
             "; price row {}",
             row_hashes
@@ -6792,12 +6792,12 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    /// R126 P1: a model with one billed (2.7x) and one unbilled career
+    /// R110 P1: a model with one billed (2.7x) and one unbilled career
     /// shows both the base-rate cost and the bill side by side, and the
     /// ratio is over the billed career's base cost only; the methodology
     /// names the unbilled career and grid.json carries both fields.
     #[test]
-    fn r126_p1_model_cost_base_and_bill_ratio() {
+    fn r110_p1_model_cost_base_and_bill_ratio() {
         let (base, runs, out) = fixture("r126p1");
         career(&runs, "b1", "m", [1.0; 4], [0.025; 4]);
         for phase in 1..=4 {
@@ -7371,10 +7371,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// R126 P4: a model id with </script><script> is rendered as text on
+    /// R110 P4: a model id with </script><script> is rendered as text on
     /// both exported pages; a malicious price-row hash is escaped too.
     #[test]
-    fn r126_p4_exported_html_escapes_model_and_hashes() {
+    fn r110_p4_exported_html_escapes_model_and_hashes() {
         let (base, runs, out) = fixture("r126p4");
         let evil = "</script><script>alert(1)</script>";
         career(&runs, "ev", evil, [1.0; 4], [0.01; 4]);

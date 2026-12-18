@@ -4880,7 +4880,7 @@ fn r68_f4_validate_spec_lite_and_needs_errors() {
 fn r74_f1_health_from_logs() {
     let minimax = health_from_live_log(include_str!("fixtures/health/minimax-20261108-w1.txt"));
     assert_eq!(minimax.turns, 73, "minimax turns");
-    // R126 P5: one of the old 25 text matches was a [THOUGHT] line
+    // R110 P5: one of the old 25 text matches was a [THOUGHT] line
     // (candidate prose), not a provider error; 24 real provider errors.
     assert_eq!(minimax.tool_errors, 24, "minimax provider tool errors");
     assert_eq!(minimax.ref_queries, 11, "minimax ref-sql queries");
@@ -5053,7 +5053,7 @@ fn r102_d5_turn_secs_excludes_grading() {
     );
 }
 
-/// R102 D5 + R126 P5: a JSON transport error event is a tool error even
+/// R102 D5 + R110 P5: a JSON transport error event is a tool error even
 /// when its message has no "transport:" text, and one line counts once; a
 /// local egress-proxy error is infra, and candidate prose is not an error.
 #[test]
@@ -5070,11 +5070,11 @@ fn r102_d5_transport_errors_counted() {
     assert_eq!(h.infra_errors, 1, "the egress-proxy line is infra: {h:?}");
 }
 
-/// R126 P5: a candidate message containing "rate limit" (or the words of
+/// R110 P5: a candidate message containing "rate limit" (or the words of
 /// an error) is not a provider error; a local egress error is infra, not a
 /// provider error; a new turn resets the turn timer.
 #[test]
-fn r126_p5_health_prose_egress_and_turn_timer() {
+fn r110_p5_health_prose_egress_and_turn_timer() {
     let log = "\
 [10:00:00] [LIVE] Agent initialized (opencode 2.0.24). Max turns: 0, Budget: $0.00
 [10:00:00] [LIVE] Turn 1 started
