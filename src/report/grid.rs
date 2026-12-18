@@ -2914,7 +2914,15 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     let row_note = if row_hashes.is_empty() {
         String::new()
     } else {
-        format!("; price row {}", row_hashes.join(", "))
+        // R126 P4: escape the row hashes before they enter the results HTML.
+        format!(
+            "; price row {}",
+            row_hashes
+                .iter()
+                .map(|h| esc(h))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
     };
     let prices = format!(
         "base rates per call from models/registry.json ({}); overrides: {}{row_note}",
@@ -6070,6 +6078,45 @@ mod tests {
         assert!(board.contains("base</b> price list"), "{board}");
         assert!(board.contains("$0.04 / —"), "{board}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// R126 P4: a model id with </script><script> is rendered as text on
+    /// both exported pages; a malicious price-row hash is escaped too.
+    #[test]
+    fn r126_p4_exported_html_escapes_model_and_hashes() {
+        let (base, runs, out) = fixture("r126p4");
+        let evil = "</script><script>alert(1)</script>";
+        career(&runs, "ev", evil, [1.0; 4], [0.01; 4]);
+        let p4 = runs.join("campaign_ev_p4/campaign.json");
+        let mut v: Value = serde_json::from_str(&read(&p4)).unwrap();
+        v["price_row_sha"] = serde_json::json!("deadbeef</span><script>bad</script>");
+        fs::write(&p4, v.to_string()).unwrap();
+        let sp4 = runs.join("campaign_ev_p4/status.json");
+        let mut sv: Value = serde_json::from_str(&read(&sp4)).unwrap();
+        sv["rollup"] = v;
+        fs::write(&sp4, sv.to_string()).unwrap();
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        for page in ["index.html", "results.html"] {
+            let html = read(&out.join(page));
+            assert!(
+                !html.contains("<script"),
+                "{page} has a raw script tag: {html}"
+            );
+            assert!(
+                html.contains("&lt;/script&gt;&lt;script&gt;"),
+                "{page} lacks the escaped model id"
+            );
+            assert!(!html.contains(evil), "{page} has the raw model id");
+            assert!(
+                !html.contains("</span><script>bad</script>"),
+                "{page} has the raw hash"
+            );
+            assert!(
+                html.contains("deadbeef&lt;/sp") || page == "index.html",
+                "{page} lacks escaped hash: {html}"
+            );
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// R67 F2: the results page shows list and billed spend per model,

@@ -1757,6 +1757,23 @@ impl PortalExporter {
             .replace('"', "&quot;")
     }
 
+    /// R126 P4: JSON inside a <script> block must not close the element or
+    /// start an HTML comment, and must keep JS line separators escaped.
+    fn js_json_escape(json: &str) -> String {
+        let mut out = String::with_capacity(json.len());
+        for c in json.chars() {
+            match c {
+                '<' => out.push_str("\\u003c"),
+                '>' => out.push_str("\\u003e"),
+                '&' => out.push_str("\\u0026"),
+                '\u{2028}' => out.push_str("\\u2028"),
+                '\u{2029}' => out.push_str("\\u2029"),
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
     pub fn get_model_meta(
         model: &str,
     ) -> (
@@ -1961,7 +1978,9 @@ impl PortalExporter {
         let passed_n = results.iter().filter(|r| r.pass_rate >= 100.0).count();
         let now = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
 
-        let runs_json = serde_json::to_string(results).unwrap_or_else(|_| "[]".to_string());
+        let runs_json = serde_json::to_string(results)
+            .map(|j| Self::js_json_escape(&j))
+            .unwrap_or_else(|_| "[]".to_string());
 
         // Initial server-side fallback rows for crawlers and JS-disabled view
         let mut initial_rows = String::new();
@@ -2534,6 +2553,101 @@ mod tests {
         // Ordinary prose survives redaction.
         assert!(clean.contains("config"));
         assert!(clean.contains("here"));
+    }
+
+    #[test]
+    fn r126_p4_json_in_script_and_model_id_are_escaped() {
+        // The JSON embedded in the legacy index cannot close its <script>
+        // or open an HTML comment; U+2028/U+2029 stay escaped for JS.
+        let raw = "{\"model\":\"</script><script>alert(1)</script><!--x\u{2028}y\u{2029}\",\"x\":\"a&b\"}";
+        let escaped = PortalExporter::js_json_escape(raw);
+        assert!(!escaped.contains("</script><script>"), "{escaped}");
+        assert!(!escaped.contains("<!--"), "{escaped}");
+        assert!(
+            !escaped.contains('\u{2028}') && !escaped.contains('\u{2029}'),
+            "{escaped}"
+        );
+        assert!(
+            escaped.contains("\\u003c/script\\u003e\\u003cscript\\u003e"),
+            "{escaped}"
+        );
+        assert!(
+            escaped.contains("\\u2028") && escaped.contains("\\u2029"),
+            "{escaped}"
+        );
+        assert!(escaped.contains("\\u0026"), "{escaped}");
+        let back: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert!(back["model"].as_str().unwrap().contains("</script>"));
+
+        // The exported index renders the id as text and escapes the JSON in
+        // its <script> block.
+        let base = std::env::temp_dir().join(format!("r126p4portal-{}", std::process::id()));
+        let runs_dir = base.join("runs");
+        let results_dir = base.join("results");
+        let out_dir = base.join("portal");
+        let run_dir = runs_dir.join("evil_run_1");
+        fs::create_dir_all(run_dir.join("workspace")).unwrap();
+        let evil = "</script><script>alert(1)</script>";
+        fs::write(
+            run_dir.join("manifest.json"),
+            serde_json::json!({
+                "run_id": "evil_run_1", "model": evil, "task": "http", "status": "completed",
+                "language": "Python", "started_at": "t", "completed_at": "t",
+                "duration_seconds": 10.0, "pass_rate": 100.0, "passed_stages": 5, "total_stages": 5,
+                "stages": [], "tokens": {"prompt_tokens": 1, "cached_tokens": 0, "completion_tokens": 1, "total_tokens": 2},
+                "cost_usd": 0.01, "savings_percent": 0.0, "efficiency_score": 50.0, "files": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::create_dir_all(&results_dir).unwrap();
+        fs::write(
+            results_dir.join("evil_run_1.json"),
+            serde_json::json!({
+                "id": "evil_run_1", "model": evil, "task": "http", "language": "Python",
+                "status": "completed", "total_trials": 1,
+                "pass_rate": 100.0, "passed_stages": 5, "total_stages": 5,
+                "prompt_tokens": 1, "cached_tokens": 0, "completion_tokens": 1, "total_tokens": 2,
+                "total_cost_usd": 0.01, "savings_percent": 0.0, "efficiency_score": 50.0,
+                "timestamp": "t"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        PortalExporter::export(
+            runs_dir.to_str().unwrap(),
+            results_dir.to_str().unwrap(),
+            out_dir.to_str().unwrap(),
+            "",
+            200,
+        )
+        .unwrap();
+        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        assert!(!html.contains(evil), "raw model id in exported HTML");
+        assert!(
+            html.contains("\\u003c/script\\u003e\\u003cscript\\u003e"),
+            "JSON not escaped"
+        );
+        assert!(
+            html.contains("&lt;/script&gt;&lt;script&gt;"),
+            "model id not HTML-escaped"
+        );
+        // No inline onclick handler interpolates a template string.
+        let mut from = 0;
+        while let Some(i) = html[from..].find("onclick=\"") {
+            let start = from + i + "onclick=\"".len();
+            let end = html[start..]
+                .find('"')
+                .map(|x| start + x)
+                .unwrap_or(html.len());
+            assert!(
+                !html[start..end].contains("${"),
+                "interpolated onclick: {}",
+                &html[start..end]
+            );
+            from = end;
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
