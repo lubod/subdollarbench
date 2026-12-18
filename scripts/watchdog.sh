@@ -12,6 +12,10 @@
 # 127.0.0.1:8000; SDB_TRIAGE=0 turns it off). A draft is advisory: this
 # script never writes docs/verdict-waivers.txt, a hold, a STOP or a ledger.
 # It writes only under its output directory.
+# R126 W1: a new ALERT runs SDB_WATCHDOG_NOTIFY (environment or .env; a
+# command, unset or empty = off) once with the alert line on stdin; the
+# alert text is remembered in state.json. Its command and output are never
+# written to status.md.
 #
 # Inputs for tests (all optional): SDB_WATCHDOG_RUNS, SDB_WATCHDOG_OUT,
 # SDB_WATCHDOG_PORTAL, SDB_WATCHDOG_NOW (epoch), SDB_WATCHDOG_AUDIT_JSON (a
@@ -46,6 +50,11 @@ def env_key(name):
     except OSError:
         pass
     return ""
+
+def notify_command():
+    if "SDB_WATCHDOG_NOTIFY" in os.environ:
+        return os.environ.get("SDB_WATCHDOG_NOTIFY", "").strip()
+    return env_key("SDB_WATCHDOG_NOTIFY").strip()
 os.makedirs(OUT, exist_ok=True)
 STATE = os.path.join(OUT, "state.json")
 try:
@@ -821,7 +830,23 @@ with open(os.path.join(OUT, "status.md"), "w") as f:
         f.write(text + "\n")
         for cmd in d["commands"]:
             f.write("  - `%s`\n" % cmd)
+notified = state.get("notified")
+if not isinstance(notified, dict):
+    notified = {}
+notify_cmd = notify_command()
+if notify_cmd:
+    for l in alerts:
+        alert_text = "[watchdog] %s %s: %s" % (l["level"], l["check"], l["msg"])
+        if alert_text in notified:
+            continue
+        try:
+            subprocess.run(notify_cmd, shell=True, input=alert_text + "\n", text=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        except Exception:
+            pass
+        notified[alert_text] = NOW
 state["last_pass"] = NOW
+state["notified"] = notified
 json.dump(state, open(STATE, "w"))
 for l in lines:
     if l["level"] != "OK":
@@ -900,6 +925,7 @@ JSON
         SDB_WATCHDOG_NOW="$now" SDB_WATCHDOG_AUDIT_JSON="$dir/audit.json" SDB_WATCHDOG_CREDITS=5 \
         SDB_WATCHDOG_CI=failure SDB_WATCHDOG_DISK=95 SDB_WATCHDOG_GRIDS="3 1 60" \
         SDB_WATCHDOG_GENERATIONS="$dir/generations.json" \
+        SDB_WATCHDOG_NOTIFY="" \
         SDB_TRIAGE_URL="http://127.0.0.1:$port/v1/chat/completions"
     # The repo's own files (tracked and untracked, git-ignored runs/ aside)
     # must be the same before and after: a live grid writes runs/ meanwhile.
@@ -981,6 +1007,63 @@ PY
     run_py pass >/dev/null 2>&1 || true
     grep -q "UNRELIABLE" "$dir/out/status.md" || { echo "[self-test] drafts not marked unreliable after a failed check" >&2; return 1; }
     echo "[self-test] the triage check passes the right stub, fails the all-MODEL one, and marks drafts unreliable"
+
+    # R126 W1: a new ALERT calls the hook once; the same ALERT on the next
+    # pass does not; unset/empty hook is off and never errors.
+    local w1="$dir/w1"
+    mkdir -p "$w1/runs" "$w1/portal"
+    echo '<html>fresh</html>' > "$w1/portal/index.html"
+    echo '{"findings":[]}' > "$w1/audit.json"
+    echo "hold: career 0 phase 1: 0 points on an ok phase" > "$w1/runs/.grid-hold-w1"
+    cat > "$w1/hook.sh" <<EOF
+#!/usr/bin/env bash
+cat >> "$w1/hook.log"
+printf 'HOOK-OUTPUT\n'
+EOF
+    chmod +x "$w1/hook.sh"
+    # run_py is a shell function, so invoke it directly with assignments.
+    rc=0
+    SDB_WATCHDOG_RUNS="$w1/runs" SDB_WATCHDOG_OUT="$w1/out" SDB_WATCHDOG_PORTAL="$w1/portal" \
+        SDB_WATCHDOG_NOW="$now" SDB_WATCHDOG_AUDIT_JSON="$w1/audit.json" \
+        SDB_WATCHDOG_CREDITS=100 SDB_WATCHDOG_CI=success SDB_WATCHDOG_DISK=10 \
+        SDB_WATCHDOG_GRIDS= SDB_TRIAGE=0 SDB_WATCHDOG_NOTIFY="$w1/hook.sh" \
+        run_py pass >/dev/null 2>&1 || rc=$?
+    [[ "$rc" -eq 1 ]] || { echo "[self-test] W1 hook pass exit $rc" >&2; return 1; }
+    [[ "$(wc -l < "$w1/hook.log" 2>/dev/null || echo 0)" -eq 1 ]] || {
+        echo "[self-test] W1 new ALERT did not call the hook once" >&2; cat "$w1/hook.log" 2>/dev/null >&2; return 1; }
+    grep -qF 'ALERT grids: .grid-hold-w1' "$w1/hook.log" || {
+        echo "[self-test] W1 hook did not receive the alert line" >&2; cat "$w1/hook.log" >&2; return 1; }
+    if grep -qE 'HOOK-OUTPUT|hook\.sh' "$w1/out/status.md"; then
+        echo "[self-test] W1 status.md printed the hook command or output" >&2; return 1; fi
+    grep -q 'ALERT grids: .grid-hold-w1' "$w1/out/state.json" || {
+        echo "[self-test] W1 state.json lacks the notified alert text" >&2; return 1; }
+    rc=0
+    SDB_WATCHDOG_RUNS="$w1/runs" SDB_WATCHDOG_OUT="$w1/out" SDB_WATCHDOG_PORTAL="$w1/portal" \
+        SDB_WATCHDOG_NOW="$now" SDB_WATCHDOG_AUDIT_JSON="$w1/audit.json" \
+        SDB_WATCHDOG_CREDITS=100 SDB_WATCHDOG_CI=success SDB_WATCHDOG_DISK=10 \
+        SDB_WATCHDOG_GRIDS= SDB_TRIAGE=0 SDB_WATCHDOG_NOTIFY="$w1/hook.sh" \
+        run_py pass >/dev/null 2>&1 || rc=$?
+    [[ "$rc" -eq 1 ]] || { echo "[self-test] W1 second pass exit $rc" >&2; return 1; }
+    [[ "$(wc -l < "$w1/hook.log" 2>/dev/null || echo 0)" -eq 1 ]] || {
+        echo "[self-test] W1 the same ALERT called the hook again on the next pass" >&2; return 1; }
+    echo "[self-test] W1 a new ALERT calls the hook once; the same ALERT next pass does not; status.md hides it"
+    mkdir -p "$w1/runs-unset" "$w1/portal-unset" "$w1/out-unset"
+    echo '<html>fresh</html>' > "$w1/portal-unset/index.html"
+    echo "hold: career 0 phase 1: 0 points on an ok phase" > "$w1/runs-unset/.grid-hold-w1"
+    rc=0
+    (
+        unset SDB_WATCHDOG_NOTIFY
+        SDB_WATCHDOG_RUNS="$w1/runs-unset" SDB_WATCHDOG_OUT="$w1/out-unset" \
+            SDB_WATCHDOG_PORTAL="$w1/portal-unset" SDB_WATCHDOG_NOW="$now" \
+            SDB_WATCHDOG_AUDIT_JSON="$w1/audit.json" SDB_WATCHDOG_CREDITS=100 \
+            SDB_WATCHDOG_CI=success SDB_WATCHDOG_DISK=10 SDB_WATCHDOG_GRIDS= SDB_TRIAGE=0 \
+            run_py pass >/dev/null 2>&1
+    ) || rc=$?
+    [[ "$rc" -eq 1 ]] || { echo "[self-test] W1 unset hook pass exit $rc (want the ALERT's 1)" >&2; return 1; }
+    [[ "$(wc -l < "$w1/hook.log" 2>/dev/null || echo 0)" -eq 1 ]] || {
+        echo "[self-test] W1 unset hook called the fake hook" >&2; return 1; }
+    [[ -f "$w1/out-unset/status.md" ]] || { echo "[self-test] W1 unset hook did not write status" >&2; return 1; }
+    echo "[self-test] W1 unset hook runs no command and does not error"
 
     # R126 W3: the lanes line says why: off-peak INFO with its window's
     # start, no careers left INFO, an idle lane beside a runnable career ALERT.
