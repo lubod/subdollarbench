@@ -9,7 +9,9 @@
 //! Rules (calibrated on the real 2026-11-08 minimax and luna-pro logs):
 //! - `turns`: one per `[BENCH-POLICY] turn=` line.
 //! - `tool_errors`: one per `provider stream ended with an error` /
-//!   `Upstream error from` line.
+//!   `Upstream error from` line from the provider/harness (never candidate
+//!   prose); a local egress-proxy error counts as `infra_errors`, not a
+//!   provider tool error (R126 P5 / R102-8).
 //! - `ref_queries`: one per tool call whose command names `ref-sql`.
 //!   `ref_refused`: one per such call whose output contains
 //!   `Connection refused`. A candidate's own `127.0.0.1` check is not a
@@ -28,6 +30,10 @@ use std::path::Path;
 pub struct PhaseHealth {
     pub turns: u64,
     pub tool_errors: u64,
+    /// R126 P5 (R102-8): local egress-proxy failures are infrastructure,
+    /// never provider tool errors.
+    #[serde(default)]
+    pub infra_errors: u64,
     pub ref_queries: u64,
     pub ref_refused: u64,
     pub turn_secs_p50: f64,
@@ -90,9 +96,10 @@ impl PhaseHealth {
             None => "—".to_string(),
         };
         format!(
-            "{} turns · {} tool errors · ref {}/{} · turn p50 {:.0}s max {:.0}s · {} empty · {} rate limited · billed/list {}",
+            "{} turns · {} tool errors · {} infra errors · ref {}/{} · turn p50 {:.0}s max {:.0}s · {} empty · {} rate limited · billed/list {}",
             self.turns,
             self.tool_errors,
+            self.infra_errors,
             self.ref_refused,
             self.ref_queries,
             self.turn_secs_p50,
@@ -313,29 +320,51 @@ pub fn health_from_live_log(text: &str) -> PhaseHealth {
             continue;
         }
         let lower_line = line.to_ascii_lowercase();
+        let b = body(line);
+        // R126 P5 (R102-8): candidate prose is never scanned for provider
+        // error words; the old omp harness's tool-error line ("> Tool call
+        // was not executed...") is a harness line and stays counted.
+        let candidate_prose = b.starts_with("[RESPONSE]")
+            || b.starts_with("[THOUGHT]")
+            || b.starts_with("[ACTION]")
+            || b.starts_with("[OMP]")
+            || b.starts_with("$ ")
+            || (b.starts_with("> ") && !b.starts_with("> Tool call was not executed"));
         let json_error =
             line.contains("\"type\":\"error\"") || line.contains("\"type\": \"error\"");
-        if line.contains("provider stream ended with an error")
-            || line.contains("Upstream error from")
-            // R100 B1: a transport failure is a provider tool error too.
-            || lower_line.contains("transport:")
-            || lower_line.contains("socket connection was closed")
-            // R102 D5: a structured error event names its class even when
-            // the message has no "transport:" text (getaddrinfo, a dead
-            // egress proxy). One line is one error, whatever else it says.
-            || (json_error
-                && (line.contains("provider.stream")
-                    || line.contains("stream broke")
-                    || line.contains("stream ended")
-                    || line.contains("\"provider.transport\"")
-                    || line.contains("\"provider.internal\"")))
+        if !candidate_prose
+            && (line.contains("provider stream ended with an error")
+                || line.contains("Upstream error from")
+                // R100 B1: a transport failure is a provider tool error too.
+                || lower_line.contains("transport:")
+                || lower_line.contains("socket connection was closed")
+                // R102 D5: a structured error event names its class even when
+                // the message has no "transport:" text (getaddrinfo, a dead
+                // egress proxy). One line is one error, whatever else it says.
+                || (json_error
+                    && (line.contains("provider.stream")
+                        || line.contains("stream broke")
+                        || line.contains("stream ended")
+                        || line.contains("\"provider.transport\"")
+                        || line.contains("\"provider.internal\""))))
         {
-            h.tool_errors += 1;
+            // R102-8: our own egress allowlist proxy failing is infra, not
+            // a provider tool error.
+            if lower_line.contains("egress-proxy")
+                || lower_line.contains("egress_proxy")
+                || lower_line.contains("subdollar-egress")
+                || lower_line.contains("local egress proxy")
+            {
+                h.infra_errors += 1;
+            } else {
+                h.tool_errors += 1;
+            }
         }
-        if line.contains("\"status\":429") || line.contains("provider.rate-limit") {
+        if !candidate_prose
+            && (line.contains("\"status\":429") || line.contains("provider.rate-limit"))
+        {
             session_saw_429 = true;
         }
-        let b = body(line);
         // R77 F2: a transient 429 (omp's retry line with n < m) is
         // counted; the classifier is the one rule F1 uses. Only lines
         // with a retry marker can be transient, so the JSON parse in the
