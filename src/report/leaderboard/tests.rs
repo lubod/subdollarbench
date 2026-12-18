@@ -2593,3 +2593,36 @@ fn test_consolidate_without_save_merges_and_stamps_protocol() {
     assert_eq!(merged.protocol.as_deref(), Some("fixed_n"));
     assert_eq!(merged.ref_drift, Some(true));
 }
+
+/// R110 P5: a single-trial throughput score is tagged as single-trial, not
+/// shown with the multi-trial Fair Expected Score tag.
+#[test]
+fn r110_p5_single_trial_score_tag() {
+    let mut one = cov_run("tag_one");
+    one.total_trials = Some(1);
+    assert_eq!(
+        BenchmarkRunResult::trial_score_tag(&one).as_deref(),
+        Some("[1 trial · single-trial throughput]")
+    );
+    let mut three = cov_run("tag_three");
+    three.total_trials = Some(3);
+    three.subruns = vec![cov_run("tag_three_trial1")];
+    assert_eq!(
+        BenchmarkRunResult::trial_score_tag(&three).as_deref(),
+        Some("[1 trial · single-trial throughput]"),
+        "a single subrun is tagged single-trial too"
+    );
+    three.subruns = vec![
+        cov_run("tag_three_trial1"),
+        cov_run("tag_three_trial2"),
+        cov_run("tag_three_trial3"),
+    ];
+    assert_eq!(
+        BenchmarkRunResult::trial_score_tag(&three).as_deref(),
+        Some("[3 trials · Fair E[Score]]")
+    );
+    let mut legacy = cov_run("tag_legacy");
+    legacy.total_trials = None;
+    legacy.subruns.clear();
+    assert_eq!(BenchmarkRunResult::trial_score_tag(&legacy), None);
+}
