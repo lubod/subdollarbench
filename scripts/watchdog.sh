@@ -668,14 +668,159 @@ if ci is None:
         ci = "unknown"
 add("host", "ALERT" if ci == "failure" else "OK" if ci == "success" else "INFO", "CI on master: %s" % ci)
 
+# ---- Decisions: every hold with its age, cause, grid-decide commands and
+# an off-peak window's closing time (R126 W4).
+def display_path(path):
+    if not path:
+        return "<ledger>"
+    try:
+        rel = os.path.relpath(path, ROOT)
+        if not rel.startswith(".."):
+            return rel
+    except Exception:
+        pass
+    return path
+
+def age_text(seconds):
+    mins = int(max(0, seconds) // 60)
+    if mins < 60:
+        return "%d min" % mins
+    hours, rem = divmod(mins, 60)
+    if hours < 48:
+        return "%d h%s" % (hours, " %d min" % rem if rem else "")
+    return "%d d" % (hours // 24)
+
+def ledger_rows_for(ledgers, career, phase):
+    for led in sorted(ledgers, key=lambda p: os.path.getmtime(p), reverse=True):
+        try:
+            raw = open(led, errors="replace").read().splitlines()[1:]
+        except OSError:
+            continue
+        hit = None
+        for row in raw:
+            p = row.split("\t")
+            if len(p) >= 8 and p[0] == str(career) and p[2] == str(phase):
+                hit = (led, p)
+                if p[7] != "ok":
+                    break
+        if hit:
+            return hit
+    return None, None
+
+def prior_ok(ledger, career, phase):
+    try:
+        raw = open(ledger, errors="replace").read().splitlines()[1:]
+    except OSError:
+        return False
+    for row in raw:
+        p = row.split("\t")
+        if len(p) >= 8 and p[0] == str(career) and p[7] == "ok":
+            try:
+                if int(p[2]) < int(phase):
+                    return True
+            except ValueError:
+                pass
+    return False
+
+def parse_decision_hold(line):
+    m = re.match(r"^hold:\s+career\s+(\d+)\s+phase\s+(\d+)\s+stopped:\s*(.*)$", line)
+    if m:
+        return int(m.group(1)), int(m.group(2)), m.group(3).strip(), True
+    m = re.match(r"^hold:\s+career\s+(\d+)\s+phase\s+(\d+)\s*:\s*(.*)$", line)
+    if m:
+        return int(m.group(1)), int(m.group(2)), m.group(3).strip(), False
+    return None
+
+def build_decisions():
+    ledgers = sorted(set(glob.glob(os.path.join(RUNS, ".grid-*-ledger.tsv"))
+                         + glob.glob(os.path.join(RUNS, ".grid-ledger.tsv"))))
+    decisions = []
+    for f in sorted(glob.glob(os.path.join(RUNS, ".grid-hold*"))):
+        if re.search(r"\.\d{8}T\d{6}Z$", f):
+            continue
+        try:
+            raw_lines = open(f, errors="replace").read().splitlines()
+            mtime = os.path.getmtime(f)
+        except OSError:
+            continue
+        if not raw_lines:
+            raw_lines = [""]
+        for line in raw_lines:
+            if not line.strip() and len(raw_lines) > 1:
+                continue
+            age = age_text(NOW - mtime)
+            parsed = parse_decision_hold(line.strip())
+            if not parsed:
+                text = line.strip() or "(empty hold file)"
+                if text.startswith("hold: "):
+                    text = text[6:]
+                kind = "operator hold" if not text.startswith(("provider fault", "infra:", "balance", "billed")) else "shared hold"
+                decisions.append({
+                    "file": os.path.basename(f), "kind": kind, "age": age,
+                    "career": None, "phase": None, "cause": text[:200],
+                    "model": "", "offpeak": "", "commands": [],
+                })
+                continue
+            career, phase, cause, stopped = parsed
+            led, fields = ledger_rows_for(ledgers, career, phase)
+            model = ""
+            campaign_id = ""
+            if fields:
+                model = fields[1]
+                campaign_id = fields[4] if len(fields) > 4 else ""
+            fault = None
+            if campaign_id and campaign_id not in ("—", "-"):
+                try:
+                    cj = json.load(open(os.path.join(RUNS, campaign_id, "campaign.json")))
+                    fault = cj.get("harness_fault")
+                    if not model:
+                        model = cj.get("model") or ""
+                except Exception:
+                    pass
+            harness = (bool(fault) or stopped
+                       or cause.lower().startswith("harness fault")
+                       or (fields and len(fields) > 7 and fields[7] == "harness fault"))
+            kind = "harness-fault hold" if harness else "guard hold"
+            actions = (["skip", "rerun"] if harness else ["confirm", "rerun"])
+            if led and prior_ok(led, career, phase):
+                actions.append("end")
+            cmds = [f"scripts/grid-decide.sh {display_path(led or (ledgers[0] if len(ledgers) == 1 else None))} "
+                    f"{career} {phase} {a}" for a in actions]
+            offpeak = offpeak_window_text(model, NOW) if model_family(model) else ""
+            decisions.append({
+                "file": os.path.basename(f), "kind": kind, "age": age,
+                "career": career, "phase": phase, "cause": cause[:200],
+                "model": model, "offpeak": offpeak, "commands": cmds,
+            })
+    return decisions
+
+decisions = build_decisions()
 alerts = [l for l in lines if l["level"] == "ALERT"]
 stamp = datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-json.dump({"time": stamp, "alerts": len(alerts), "lines": lines, "triage": drafts},
+json.dump({"time": stamp, "alerts": len(alerts), "lines": lines, "triage": drafts,
+           "decisions": decisions},
           open(os.path.join(OUT, "status.json"), "w"), indent=1)
 with open(os.path.join(OUT, "status.md"), "w") as f:
     f.write("# Watchdog %s: %s\n\n" % (stamp, "%d alert(s)" % len(alerts) if alerts else "all clear"))
     for l in lines:
         f.write("- %s %s: %s\n" % (l["level"], l["check"], l["msg"]))
+    f.write("\n## Decisions\n\n")
+    if not decisions:
+        f.write("No pending decisions.\n")
+    for d in decisions:
+        if d["career"] is not None:
+            text = "- %s: career %d phase %d, age %s, cause: %s" % (
+                d["kind"], d["career"], d["phase"], d["age"], d["cause"])
+        else:
+            text = "- %s: %s, age %s, cause: %s" % (
+                d["kind"], d["file"], d["age"], d["cause"])
+        if d.get("model"):
+            text += ", model: %s" % d["model"]
+        if d.get("offpeak"):
+            text += ", %s" % d["offpeak"]
+        f.write(text + "\n")
+        for cmd in d["commands"]:
+            f.write("  - `%s`\n" % cmd)
 state["last_pass"] = NOW
 json.dump(state, open(STATE, "w"))
 for l in lines:
@@ -720,9 +865,14 @@ PY
     # Fixtures: a hold, a STOP, a non-ok row, a stale running cell, a slow
     # running cell (against a finished one), a clean running cell, a board.
     echo "hold: career 4 phase 2: health: billed ratio 2.70" > "$runs/.grid-hold-x"
+    touch -d "@$((now - 1800))" "$runs/.grid-hold-x"
+    echo "hold: career 0 phase 2 stopped: harness fault" > "$runs/.grid-hold-hf"
+    touch -d "@$((now - 120))" "$runs/.grid-hold-hf"
     echo "STOP: career 1 phase 4 faulted twice" > "$runs/.grid-stop.grid-x-ledger"
     printf 'career\tmodel\tphase\tworker\tcampaign_id\tpoints\tcost_usd\tstop\tts\tharness\tbilled_usd\n0\tm\t2\t1\tc\t0\t0\tharness fault\t%s\topencode\t0\n' \
         "$(date -u -d @"$now" +%FT%TZ)" > "$runs/.grid-x-ledger.tsv"
+    printf '4\topenrouter/minimax/minimax-m3.1-flash\t1\t1\tc\t10\t0.1\tok\t2026-12-16T00:00:00Z\topencode\t0.1\n4\topenrouter/minimax/minimax-m3.1-flash\t2\t1\tc\t0\t0\tguard: health: billed ratio 2.70\t%s\topencode\t0\n' \
+        "$(date -u -d @"$now" +%FT%TZ)" >> "$runs/.grid-x-ledger.tsv"
     mk() { mkdir -p "$runs/$1"; echo "$2" > "$runs/$1/status.json"; [[ -n "${3:-}" ]] && echo "$3" > "$runs/$1/health.json"; : > "$runs/$1/live.log"; }
     mk campaign_sdb-sql_m_slow_20261213_010101_w1 '{"state":"running"}' '{"turns":40,"turn_secs_p50":100}'
     mk campaign_sdb-sql_m_slow_20261212_010101_w1 '{"state":"done"}' '{"turns":40,"turn_secs_p50":20}'
@@ -772,6 +922,26 @@ JSON
     grep -q '"verdict": "possible harness cap"' "$dir/out/status.json" || {
         echo "[self-test] status.json lacks the possible harness cap draft" >&2; return 1; }
     echo "[self-test] every fixture problem is an ALERT; the clean cell and the waived verdict are not; the draft is in both files; a length stop reaches the prompt and is possible harness cap"
+    # R126 W4: the Decisions block lists each hold with age, cause,
+    # grid-decide commands (no confirm for a harness-fault hold), and an
+    # off-peak model's window.
+    for want in "## Decisions" \
+        "guard hold: career 4 phase 2, age 30 min, cause: health: billed ratio 2.70" \
+        "harness-fault hold: career 0 phase 2, age 2 min, cause: harness fault" \
+        "grid-decide.sh $runs/.grid-x-ledger.tsv 4 2 confirm" \
+        "grid-decide.sh $runs/.grid-x-ledger.tsv 4 2 rerun" \
+        "grid-decide.sh $runs/.grid-x-ledger.tsv 4 2 end" \
+        "grid-decide.sh $runs/.grid-x-ledger.tsv 0 2 skip" \
+        "grid-decide.sh $runs/.grid-x-ledger.tsv 0 2 rerun" \
+        "off-peak window" "closes"; do
+        grep -qF -- "$want" "$dir/out/status.md" || {
+            echo "[self-test] Decisions missing: $want" >&2; cat "$dir/out/status.md" >&2; return 1; }
+    done
+    if grep -qF "grid-decide.sh $runs/.grid-x-ledger.tsv 0 2 confirm" "$dir/out/status.md"; then
+        echo "[self-test] a harness-fault hold listed confirm" >&2; cat "$dir/out/status.md" >&2; return 1; fi
+    grep -q '"decisions"' "$dir/out/status.json" || {
+        echo "[self-test] status.json lacks decisions" >&2; return 1; }
+    echo "[self-test] Decisions lists the guard and harness-fault holds with ages, causes, right commands and off-peak window"
     # Unreachable endpoint: the checks still run, the draft says unavailable.
     rm -f "$dir/out/triage-cache.json"
     SDB_TRIAGE_URL="http://127.0.0.1:9/none" run_py pass >/dev/null 2>&1 || true
