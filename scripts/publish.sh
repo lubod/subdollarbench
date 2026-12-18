@@ -11,6 +11,8 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
+# R130 S1: the size cap on each public page, in KB (raw bytes).
+PAGE_CAP_KB=256
 mode=dry
 self_test=0
 key_only=0
@@ -88,17 +90,21 @@ validate_export() {
     [[ -s "$dir/index.html" ]] || { echo "[publish] refusal: index.html missing" >&2; return 1; }
     [[ -s "$dir/results.html" ]] || { echo "[publish] refusal: results.html missing" >&2; return 1; }
     [[ -s "$dir/grid.json" ]] || { echo "[publish] refusal: grid.json missing" >&2; return 1; }
-    # R71 F1 (R70-2): the public pages stay under 150 KB each.
-    # R76 F2/F3: the archived .45 report is a page too.
-    local page bytes
+    # R71 F1 (R70-2): a size cap on each public page; R76 F2/F3: the
+    # archived .45 report is a page too. R130 S1: the cap is 256 KB raw
+    # (sized at 60 careers across 15 models; round 71's 150 KB held 30
+    # careers across 10), and each page's gzip size is printed beside it.
+    local page bytes gz
     local pages=(index.html results.html)
     [[ -f "$dir/results-45.html" ]] && pages+=(results-45.html)
     for page in "${pages[@]}"; do
         bytes=$(wc -c < "$dir/$page")
-        if (( bytes > 150 * 1024 )); then
-            echo "[publish] refusal: $page is $bytes bytes, over the 150 KB cap" >&2
+        if (( bytes > PAGE_CAP_KB * 1024 )); then
+            echo "[publish] refusal: $page is $bytes bytes, over the $PAGE_CAP_KB KB cap" >&2
             return 1
         fi
+        gz=$(gzip -9c "$dir/$page" | wc -c)
+        echo "[publish] $page: $bytes bytes (gzip $gz), cap $PAGE_CAP_KB KB"
     done
     [[ -z "$(find "$dir" -type d -name runs -print -quit)" ]] || {
         echo "[publish] refusal: export contains runs/ logs or workspaces" >&2
@@ -270,21 +276,36 @@ PY
         echo "[self-test] the short-career refusal did not say why: $out" >&2; exit 1; }
     echo '[self-test] a 2-career model is refused'
 
-    # R71 F1: a 151 KB page is refused, naming the page and its size.
+    # R71 F1 / R130 S1: a page over the cap is refused, naming the page
+    # and its size; a 200 KB page passes the size check.
     big="$root/big"
     cp -a "$good" "$big"
     python3 - "$big/index.html" <<'PY'
 import sys
-open(sys.argv[1], "w").write("x" * (151 * 1024))
+open(sys.argv[1], "w").write("x" * (257 * 1024))
 PY
     rc=0
     out="$(validate_export "$big" "$bar" 2>&1)" || rc=$?
-    [[ "$rc" -ne 0 ]] || { echo '[self-test] 151 KB index.html accepted' >&2; exit 1; }
-    grep -q 'index.html' <<<"$out" && grep -q '154624' <<<"$out" || {
+    [[ "$rc" -ne 0 ]] || { echo '[self-test] 257 KB index.html accepted' >&2; exit 1; }
+    grep -q 'index.html' <<<"$out" && grep -q '263168' <<<"$out" || {
         echo "[self-test] the size refusal did not name the page and size: $out" >&2
         exit 1
     }
-    echo '[self-test] 151 KB index.html refused'
+    echo '[self-test] 257 KB index.html refused'
+    mid="$root/mid"
+    cp -a "$good" "$mid"
+    python3 - "$mid/index.html" <<'PY'
+import sys
+open(sys.argv[1], "w").write("x" * (200 * 1024))
+PY
+    rc=0
+    out="$(validate_export "$mid" "$bar" 2>&1)" || rc=$?
+    if grep -q 'over the' <<<"$out"; then
+        echo "[self-test] a 200 KB page was refused for its size: $out" >&2; exit 1
+    fi
+    grep -q 'index.html: 204800 bytes (gzip' <<<"$out" || {
+        echo "[self-test] the size line did not print raw and gzip: $out" >&2; exit 1; }
+    echo '[self-test] 200 KB index.html passes the size check, with its gzip size'
 
     mixed="$root/mixed"
     cp -a "$good" "$mixed"
