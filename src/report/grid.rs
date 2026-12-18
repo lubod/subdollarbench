@@ -1029,7 +1029,7 @@ pub fn careers(runs_dir: &str) -> Vec<CareerCell> {
         let newest = inds
             .iter()
             .copied()
-            .max_by(|&a, &b| newest_by(&&candidates[a], &&candidates[b]))
+            .max_by(|&a, &b| newest_by(&candidates[a], &candidates[b]))
             .unwrap();
         for &i in inds {
             if i != newest {
@@ -2309,6 +2309,7 @@ fn unranked_section(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn model_row(
     cells: &[CareerCell],
     g: &ModelGroup,
