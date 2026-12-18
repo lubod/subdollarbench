@@ -62,8 +62,11 @@ try:
 except Exception:
     state = {}
 lines = []  # (check, level, message)
-def add(check, level, msg):
-    lines.append({"check": check, "level": level, "msg": msg})
+def add(check, level, msg, alert_id=None):
+    item = {"check": check, "level": level, "msg": msg}
+    if alert_id:
+        item["id"] = alert_id
+    lines.append(item)
 
 # R126 W3/W4: the off-peak windows match scripts/peak-window.sh.
 def model_family(model):
@@ -317,7 +320,9 @@ for f in sorted(glob.glob(os.path.join(RUNS, ".grid-hold*")) + glob.glob(os.path
     grid_hold = os.path.basename(f).startswith(".grid-hold") and first.startswith("hold:") \
         and "operator" not in first
     level = "ALERT" if (grid_hold or os.path.getmtime(f) > last) else "INFO"
-    add("grids", level, "%s: %s" % (os.path.basename(f), first))
+    kind = "stop" if ".grid-stop." in os.path.basename(f) else "hold"
+    add("grids", level, "%s: %s" % (os.path.basename(f), first),
+        alert_id="grids:%s:%s" % (kind, os.path.basename(f)))
 for led in sorted(glob.glob(os.path.join(RUNS, ".grid-*-ledger.tsv"))):
     for row in open(led).read().splitlines()[1:]:
         p = row.split("\t")
@@ -328,7 +333,8 @@ for led in sorted(glob.glob(os.path.join(RUNS, ".grid-*-ledger.tsv"))):
         except Exception:
             continue
         if ts > last:
-            add("grids", "ALERT", "%s: %s phase %s stopped '%s'" % (os.path.basename(led), p[1], p[2], p[7]))
+            add("grids", "ALERT", "%s: %s phase %s stopped '%s'" % (os.path.basename(led), p[1], p[2], p[7]),
+                alert_id="grids:ledger:%s:%s:%s" % (os.path.basename(led), p[0], p[2]))
 
 # ---- Cells: running ones, their life and pace.
 def status(d):
@@ -351,7 +357,8 @@ for d in cells:
     log = os.path.join(d, "live.log")
     idle = NOW - os.path.getmtime(log) if os.path.exists(log) else 1e9
     if idle > 20 * 60:
-        add("cells", "ALERT", "%s: no log activity for %d min" % (os.path.basename(d), idle // 60))
+        add("cells", "ALERT", "%s: no log activity for %d min" % (os.path.basename(d), idle // 60),
+            alert_id="cells:quiet:%s" % os.path.basename(d))
     else:
         running.append(d)
 def model_of(d):
@@ -370,7 +377,8 @@ for d in running:
         med = statistics.median(base)
         if float(h["turn_secs_p50"]) > 2.5 * med:
             add("cells", "ALERT", "%s: %.0f s a turn, %.1fx its finished median %.0f s" % (
-                os.path.basename(d), h["turn_secs_p50"], h["turn_secs_p50"] / med, med))
+                os.path.basename(d), h["turn_secs_p50"], h["turn_secs_p50"] / med, med),
+                alert_id="cells:slow:%s" % os.path.basename(d))
 add("cells", "INFO", "%d running" % len(running))
 
 # ---- Lanes: why an idle lane is idle (R125 G1 shared queue).
@@ -545,7 +553,8 @@ for item in grid_items:
         if runnable:
             idx, model = runnable[0]
             add("lanes", "ALERT", "%s: %d lane(s) idle while career %d (%s) could run" % (
-                head, idle, idx, model))
+                head, idle, idx, model),
+                alert_id="lanes:runnable:%s:%s" % (os.path.basename(item["ledger"]), idx))
         elif offpeak:
             idx, model, opens = min(offpeak, key=lambda x: x[2] or datetime.datetime.max.replace(tzinfo=datetime.timezone.utc))
             add("lanes", "INFO", "%s: %d lane(s) idle; career %d (%s) waits for an off-peak window (starts %s)" % (
@@ -555,7 +564,8 @@ for item in grid_items:
         else:
             add("lanes", "INFO", "%s: %d lane(s) idle, no careers left" % (head, idle))
     elif lanes > 1 and live <= 1 and age > 45:
-        add("lanes", "ALERT", "%s: a canary that never opened the lanes, a lane ended by a guard, or an off-peak wait (see its journal)" % head)
+        add("lanes", "ALERT", "%s: a canary that never opened the lanes, a lane ended by a guard, or an off-peak wait (see its journal)" % head,
+            alert_id="lanes:fallback:%d:%d" % (lanes, wb))
     else:
         add("lanes", "INFO", head)
 
@@ -576,7 +586,7 @@ try:
               if f.get("verdict") in ("harness", "unclear") and not f.get("waived") and f.get("stage") is not None]
 except Exception as e:
     open_f = []
-    add("verdicts", "ALERT", "the audit did not run: %s" % e)
+    add("verdicts", "ALERT", "the audit did not run: %s" % e, alert_id="verdicts:audit")
 cache_p = os.path.join(OUT, "triage-cache.json")
 try:
     cache = json.load(open(cache_p))
@@ -616,7 +626,8 @@ for f in open_f:
     lnote = length_note(calls)
     if lnote and not reason:
         note += "; length stop: %s" % lnote
-    add("verdicts", "ALERT", "%s ticket %s: %s (%s)" % (f["campaign"], f["stage"], f["verdict"], note))
+    add("verdicts", "ALERT", "%s ticket %s: %s (%s)" % (f["campaign"], f["stage"], f["verdict"], note),
+        alert_id="verdicts:%s:%s" % (f["campaign"], f["stage"]))
     drafts.append({"campaign": f["campaign"], "stage": f["stage"], "audit": f["verdict"],
                    "draft": draft, "note": note, "length_stops": lnote})
 json.dump(cache, open(cache_p, "w"))
@@ -632,13 +643,14 @@ if os.path.exists(idx):
     html = open(idx, errors="replace").read()
     newest = max(fin) if fin else 0
     if newest - os.path.getmtime(idx) > 2 * 3600:
-        add("board", "ALERT", "portal/index.html is %d h older than the newest finished cell" % ((newest - os.path.getmtime(idx)) // 3600))
+        add("board", "ALERT", "portal/index.html is %d h older than the newest finished cell" % ((newest - os.path.getmtime(idx)) // 3600),
+            alert_id="board:stale")
     elif re.search(r"Careers\s*(<[^>]*>\s*)*0\s*(<[^>]*>\s*)*across", html) and fin:
-        add("board", "ALERT", "the board lists 0 careers while finished cells exist")
+        add("board", "ALERT", "the board lists 0 careers while finished cells exist", alert_id="board:zero")
     else:
         add("board", "OK", "fresh")
 else:
-    add("board", "ALERT", "no portal/index.html")
+    add("board", "ALERT", "no portal/index.html", alert_id="board:missing")
 
 # ---- Money and quota (no key value is ever printed).
 def api(path):
@@ -651,21 +663,21 @@ try:
         d = api("credits")
         left = float(d["total_credits"]) - float(d["total_usage"])
     left = float(left)
-    add("money", "ALERT" if left < 10 else "OK", "credit left $%.2f" % left)
+    add("money", "ALERT" if left < 10 else "OK", "credit left $%.2f" % left, alert_id="money:credit")
 except Exception as e:
     add("money", "INFO", "credit not read (%s)" % e.__class__.__name__)
 if any(":free" in os.path.basename(d) or "_free_" in os.path.basename(d) for d in running):
     try:
         fl = os.environ.get("SDB_WATCHDOG_FREE_LEFT")
         fl = int(fl) if fl is not None else int(api("key")["free_model_daily_requests"]["remaining"])
-        add("money", "ALERT" if fl < 100 else "OK", "free requests left today: %d" % fl)
+        add("money", "ALERT" if fl < 100 else "OK", "free requests left today: %d" % fl, alert_id="money:free")
     except Exception as e:
         add("money", "INFO", "free quota not read (%s)" % e.__class__.__name__)
 
 # ---- Host.
 disk = os.environ.get("SDB_WATCHDOG_DISK")
 pct = float(disk) if disk else 100.0 * (lambda u: u.used / u.total)(shutil.disk_usage(ROOT))
-add("host", "ALERT" if pct > 90 else "OK", "disk %.0f%% used" % pct)
+add("host", "ALERT" if pct > 90 else "OK", "disk %.0f%% used" % pct, alert_id="host:disk")
 ci = os.environ.get("SDB_WATCHDOG_CI")
 if ci is None:
     try:
@@ -675,7 +687,7 @@ if ci is None:
         ci = run.get("conclusion") or run.get("status") or "unknown"
     except Exception:
         ci = "unknown"
-add("host", "ALERT" if ci == "failure" else "OK" if ci == "success" else "INFO", "CI on master: %s" % ci)
+add("host", "ALERT" if ci == "failure" else "OK" if ci == "success" else "INFO", "CI on master: %s" % ci, alert_id="host:ci")
 
 # ---- Decisions: every hold with its age, cause, grid-decide commands and
 # an off-peak window's closing time (R126 W4).
@@ -835,21 +847,29 @@ with open(os.path.join(OUT, "status.md"), "w") as f:
         f.write(text + "\n")
         for cmd in d["commands"]:
             f.write("  - `%s`\n" % cmd)
-notified = state.get("notified")
-if not isinstance(notified, dict):
-    notified = {}
+# R126-1: deduplicate on each alert's stable id, prune ids that are no
+# longer alerting (so a recurrence pushes again), and push the full current
+# alert text.
+raw_notified = state.get("notified")
+if not isinstance(raw_notified, dict):
+    raw_notified = {}
+current = {}
+for l in alerts:
+    aid = l.get("id") or ("%s:%s" % (l["check"], l["msg"]))
+    if aid not in current:
+        current[aid] = "[watchdog] %s %s: %s" % (l["level"], l["check"], l["msg"])
+notified = {k: v for k, v in raw_notified.items() if k in current}
 notify_cmd = notify_command()
 if notify_cmd:
-    for l in alerts:
-        alert_text = "[watchdog] %s %s: %s" % (l["level"], l["check"], l["msg"])
-        if alert_text in notified:
+    for aid, alert_text in current.items():
+        if aid in notified:
             continue
         try:
             subprocess.run(notify_cmd, shell=True, input=alert_text + "\n", text=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
         except Exception:
             pass
-        notified[alert_text] = NOW
+        notified[aid] = {"text": alert_text, "since": NOW}
 state["last_pass"] = NOW
 state["notified"] = notified
 json.dump(state, open(STATE, "w"))
@@ -1069,6 +1089,58 @@ EOF
         echo "[self-test] W1 unset hook called the fake hook" >&2; return 1; }
     [[ -f "$w1/out-unset/status.md" ]] || { echo "[self-test] W1 unset hook did not write status" >&2; return 1; }
     echo "[self-test] W1 unset hook runs no command and does not error"
+
+    # R126-1: a changing number in an ALERT (a slow cell's turn time) does
+    # not re-push; clearing then returning pushes again with the new text.
+    mkdir -p "$w1/slow-runs/campaign_sdb-sql_m_slow_20261213_010101_w1" \
+        "$w1/slow-runs/campaign_sdb-sql_m_slow_20261212_010101_w1" "$w1/slow-portal"
+    echo '<html>fresh</html>' > "$w1/slow-portal/index.html"
+    slow_run="$w1/slow-runs/campaign_sdb-sql_m_slow_20261213_010101_w1"
+    slow_fin="$w1/slow-runs/campaign_sdb-sql_m_slow_20261212_010101_w1"
+    echo '{"state":"running"}' > "$slow_run/status.json"
+    echo '{"turns":40,"turn_secs_p50":100}' > "$slow_run/health.json"
+    : > "$slow_run/live.log"
+    echo '{"state":"done"}' > "$slow_fin/status.json"
+    echo '{"stages":[]}' > "$slow_fin/campaign.json"
+    echo '{"turns":40,"turn_secs_p50":20}' > "$slow_fin/health.json"
+    cat > "$w1/slow-hook.sh" <<EOF
+#!/usr/bin/env bash
+cat >> "$w1/slow.log"
+EOF
+    chmod +x "$w1/slow-hook.sh"
+    w1_slow_pass() {
+        SDB_WATCHDOG_RUNS="$w1/slow-runs" SDB_WATCHDOG_OUT="$w1/slow-out" \
+            SDB_WATCHDOG_PORTAL="$w1/slow-portal" SDB_WATCHDOG_NOW="$now" \
+            SDB_WATCHDOG_AUDIT_JSON="$w1/audit.json" SDB_WATCHDOG_CREDITS=100 \
+            SDB_WATCHDOG_CI=success SDB_WATCHDOG_DISK=10 SDB_WATCHDOG_GRIDS= SDB_TRIAGE=0 \
+            SDB_WATCHDOG_NOTIFY="$w1/slow-hook.sh" run_py pass >/dev/null 2>&1
+    }
+    rc=0; w1_slow_pass || rc=$?
+    [[ "$rc" -eq 1 ]] || { echo "[self-test] R126-1 slow first pass exit $rc" >&2; return 1; }
+    [[ "$(wc -l < "$w1/slow.log" 2>/dev/null || echo 0)" -eq 1 ]] && \
+        grep -q '100 s a turn' "$w1/slow.log" || {
+        echo "[self-test] R126-1 slow ALERT did not push once with 100 s" >&2; return 1; }
+    echo '{"turns":40,"turn_secs_p50":120}' > "$slow_run/health.json"
+    rc=0; w1_slow_pass || rc=$?
+    [[ "$rc" -eq 1 ]] || { echo "[self-test] R126-1 slow second pass exit $rc" >&2; return 1; }
+    [[ "$(wc -l < "$w1/slow.log")" -eq 1 ]] || {
+        echo "[self-test] R126-1 a changed turn time pushed again" >&2; cat "$w1/slow.log" >&2; return 1; }
+    grep -q '120 s a turn' "$w1/slow-out/status.md" || {
+        echo "[self-test] R126-1 status.md lacks the new turn time" >&2; return 1; }
+    echo '{"turns":40,"turn_secs_p50":20}' > "$slow_run/health.json"
+    rc=0; w1_slow_pass || rc=$?
+    [[ "$rc" -eq 0 ]] || { echo "[self-test] R126-1 slow clear pass exit $rc" >&2; return 1; }
+    [[ "$(wc -l < "$w1/slow.log")" -eq 1 ]] || {
+        echo "[self-test] R126-1 clearing pushed" >&2; return 1; }
+    if grep -q 'cells:slow:campaign_sdb-sql_m_slow_20261213_010101_w1' "$w1/slow-out/state.json"; then
+        echo "[self-test] R126-1 a cleared ALERT stayed in notified" >&2; cat "$w1/slow-out/state.json" >&2; return 1; fi
+    echo '{"turns":40,"turn_secs_p50":130}' > "$slow_run/health.json"
+    rc=0; w1_slow_pass || rc=$?
+    [[ "$rc" -eq 1 ]] || { echo "[self-test] R126-1 slow return pass exit $rc" >&2; return 1; }
+    [[ "$(wc -l < "$w1/slow.log")" -eq 2 ]] && grep -q '130 s a turn' <<<"$(sed -n 2p "$w1/slow.log")" || {
+        echo "[self-test] R126-1 a returning ALERT did not push again with the current text" >&2
+        cat "$w1/slow.log" >&2; return 1; }
+    echo "[self-test] R126-1 a changed turn time pushes once; clearing and returning pushes again"
 
     # R126 W3: the lanes line says why: off-peak INFO with its window's
     # start, no careers left INFO, an idle lane beside a runnable career ALERT.
