@@ -5399,6 +5399,49 @@ fn r123_w5_override_ratio() {
     r90_grid_case("r123_w5_override_ratio");
 }
 
+/// R125 G1: any free lane takes the next runnable career; B, C and D run
+/// while off-peak A waits, and no (career, phase) row repeats.
+#[test]
+fn r125_g1_shared_queue() {
+    r90_grid_case("r125_g1_shared_queue");
+}
+
+/// R125 G2: a guard hold released with the row marked ok continues the
+/// career's next phase in the same grid run; unchanged, the lane skips it.
+#[test]
+fn r125_g2_hold_ok_resumes() {
+    r90_grid_case("r125_g2_hold_ok_resumes");
+}
+
+#[test]
+fn r125_g2_hold_skip() {
+    r90_grid_case("r125_g2_hold_skip");
+}
+
+/// R125 G3: grid-decide refuses confirm on a harness fault, and each
+/// action leaves the ledger, hold and .portal_hidden as specified with
+/// backups of every changed file.
+#[test]
+fn r125_g3_grid_decide_self_test() {
+    let root = crate::config::get_repo_root();
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/grid-decide.sh"))
+        .arg("--self-test")
+        .output()
+        .expect("run scripts/grid-decide.sh --self-test");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("confirm on a harness-fault phase is refused")
+            && text.contains("RESULT: PASS (grid-decide self-test)"),
+        "{text}"
+    );
+}
+
 /// R118 G1: `grid.sh --worker-base` moves every lane, the canary and the
 /// dry run, and refuses a base that leaves workers 1-7.
 #[test]
@@ -5643,6 +5686,28 @@ fn r103_e4_audit_flags_known_cases() {
 #[test]
 fn r103_e4_grid_refuses_open_verdict() {
     r90_grid_case("r103_e4_open_verdict_blocks_grid");
+}
+
+/// R125 G4: run-audit labels a 0-point phase by its real phase number and
+/// marks inkling-mini's phases 2-4 (catch-up from empty) phase-zero.
+#[test]
+fn r125_g4_run_audit_phase_zero_labels() {
+    let root = crate::config::get_repo_root();
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/run-audit.sh"))
+        .arg("--self-test")
+        .output()
+        .expect("run scripts/run-audit.sh --self-test");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("RESULT: PASS (run-audit self-test)"),
+        "{text}"
+    );
 }
 
 /// R103 E3: the free pilot's quota self-test stops and resumes a phase.

@@ -4,7 +4,8 @@
 # Reads the runs the export would publish and reports, per model:
 #   - phases over F2's health thresholds (tool errors > 2 % of turns and
 #     at least 5; empty responses > 5 % and at least 5; billed/list > 1.25);
-#   - every phase 1 of a model at 0 points;
+#   - every phase of a model at 0 points (phase-zero; a later phase that
+#     started from an empty workspace says catch-up from empty);
 #   - a rerun much worse than an earlier attempt of the same model
 #     (median career points under half of the earlier attempt's);
 # and checks `docs/audit-waivers.txt` for a line closing each finding.
@@ -100,6 +101,19 @@ def add(findings, model, career, phase, kind, detail):
         "kind": kind, "detail": detail,
     })
 
+def started_from_empty(cell_dir, r):
+    """R125 G4: a later phase started from an empty workspace when its own
+    workspace has no start.sh or the chained parent workspace has none."""
+    ws = os.path.join(cell_dir, "workspace")
+    if not os.path.isfile(os.path.join(ws, "start.sh")):
+        return True
+    parent = r.get("chain_from")
+    if parent:
+        pws = os.path.join(runs_dir, parent, "workspace")
+        if os.path.isdir(pws) and not os.path.isfile(os.path.join(pws, "start.sh")):
+            return True
+    return False
+
 def audit():
     findings = []
     if not os.path.isdir(runs_dir):
@@ -121,6 +135,7 @@ def audit():
                 continue
             published.append(name)
 
+    seen_cells = set()
     for cid in published:
         rollup = load(os.path.join(runs_dir, cid, "campaign.json"))
         if not rollup:
@@ -128,6 +143,9 @@ def audit():
         model = rollup.get("model", "?")
         cells = (rollup.get("career") or {}).get("cells") or [cid]
         for cell in cells:
+            if cell in seen_cells:
+                continue
+            seen_cells.add(cell)
             d = os.path.join(runs_dir, cell)
             if not os.path.isdir(d):
                 continue
@@ -146,8 +164,12 @@ def audit():
             if ratio is not None and float(ratio) > 1.25:
                 add(findings, model, cid, r.get("phase"), "billed-ratio",
                     f"{ratio:.3f}")
-            if r.get("phase") == 1 and float(r.get("points") or 0.0) == 0.0:
-                add(findings, model, cid, 1, "phase1-zero", "0 points")
+            phase = r.get("phase")
+            if phase and float(r.get("points") or 0.0) == 0.0:
+                detail = "0 points"
+                if int(phase) > 1 and started_from_empty(d, r):
+                    detail += " (catch-up from empty)"
+                add(findings, model, cid, int(phase), "phase-zero", detail)
 
     # A rerun much worse than an earlier attempt: group the careers by
     # model + start date; the latest group's median career points under
@@ -232,16 +254,26 @@ def run_self_test():
     exp = os.path.join(root, "export")
     os.makedirs(runs)
     os.makedirs(exp)
-    def write(cid, model, phase, points, health, career_points, hidden=False):
+    def write(cid, model, phase, points, health, career_points, hidden=False,
+              chain_from=None, workspace=None):
         d = os.path.join(runs, cid)
         os.makedirs(d, exist_ok=True)
         r = {"campaign_id": cid, "model": model, "phase": phase,
              "points": points, "total_cost_usd": 1.0, "billed_usd": 1.0,
              "health": health,
              "career": {"cells": [cid], "points": career_points}}
+        if chain_from:
+            r["chain_from"] = chain_from
         json.dump(r, open(os.path.join(d, "campaign.json"), "w"))
         if hidden:
             open(os.path.join(d, ".portal_hidden"), "w").write("hidden\n")
+        if workspace is not None:
+            ws = os.path.join(d, "workspace")
+            os.makedirs(ws, exist_ok=True)
+            for rel, text in workspace.items():
+                path = os.path.join(ws, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                open(path, "w").write(text)
     clean = {"turns": 100, "tool_errors": 0, "ref_queries": 10,
              "ref_refused": 0, "empty_responses": 0, "billed_ratio": 1.0}
     bad = {"turns": 73, "tool_errors": 25, "ref_queries": 0,
@@ -262,22 +294,48 @@ def run_self_test():
         cid = f"campaign_sdb-sql_{model}_20261108_10000{n}_w1"
         write(cid, model, 1, 8.0, clean, 8.0)
         ids.append(cid)
+    # R125 G4: inkling-mini's phase 1 zero leaves phases 2-4 catch-ups from
+    # empty workspaces; each is reported by its real phase number.
+    ink_base = "campaign_sdb-sql_openrouter_thinkingmachines_inkling-2-mini"
+    ink_model = "openrouter/thinkingmachines/inkling-2-mini"
+    ink1 = ink_base + "_20261214_114216_w1"
+    ink2 = ink_base + "_20261215_070653_w1"
+    ink3 = ink_base + "_20261215_071754_w1"
+    ink4 = ink_base + "_20261215_072357_w1"
+    write(ink1, ink_model, 1, 0.0, clean, 0.0,
+          workspace={"start.sh": "#!/bin/sh\nexit 0\n"})
+    write(ink2, ink_model, 2, 0.0, clean, 0.0, chain_from=ink1,
+          workspace={"SPEC.md": "spec\n"})
+    write(ink3, ink_model, 3, 0.0, clean, 0.0, chain_from=ink2,
+          workspace={"SPEC.md": "spec\n"})
+    write(ink4, ink_model, 4, 0.0, clean, 0.0, chain_from=ink3,
+          workspace={"start.sh": "#!/bin/sh\nexit 0\n"})
+    ids.extend([ink1, ink2, ink3, ink4])
     open(os.path.join(exp, "index.html"), "w").write(
         "".join(f'<a href="results.html#{cid}">x</a>' for cid in ids))
     waiver = os.path.join(root, "waivers.txt")
     open(waiver, "w").write(
         "minimax | tool-errors | operator | provider fault\n"
-        "minimax | phase1-zero | operator | provider fault\n"
-        "minimax | worse-rerun | operator | provider fault\n")
+        "minimax | phase-zero | operator | provider fault\n"
+        "minimax | worse-rerun | operator | provider fault\n"
+        f"{ink_model} | phase-zero | operator | catch-up from empty zeros\n")
     global export, runs_dir, waivers
     export, runs_dir, waivers = exp, runs, os.path.join(root, "none.txt")
     findings, open_f, _ = audit()
     kinds = {(f["model"], f["kind"]) for f in open_f}
-    want = {("minimax", "tool-errors"), ("minimax", "phase1-zero")}
+    want = {("minimax", "tool-errors"), ("minimax", "phase-zero")}
     assert want <= kinds, f"missing minimax findings: {kinds}"
     assert ("minimax", "worse-rerun") not in kinds, (
         f"a hidden earlier run produced a worse-rerun: {kinds}")
-    assert not any(m != "minimax" for m, _ in kinds), f"clean model flagged: {kinds}"
+    assert not any(m not in ("minimax", ink_model) for m, _ in kinds), f"clean model flagged: {kinds}"
+    ink_f = [f for f in findings if f["model"] == ink_model]
+    ink_pairs = [(f["phase"], f["kind"], f["detail"]) for f in ink_f]
+    assert not any(k == "phase1-zero" for _, k, _ in ink_pairs), ink_pairs
+    for ph in (2, 3, 4):
+        assert any(p == ph and k == "phase-zero" and "catch-up from empty" in d
+                   for p, k, d in ink_pairs), f"inkling phase {ph}: {ink_pairs}"
+    assert any(p == 1 and k == "phase-zero" and "catch-up from empty" not in d
+               for p, k, d in ink_pairs), ink_pairs
     waivers = waiver
     findings, open_f, waived = audit()
     assert not open_f, f"waivers did not close: {open_f}"

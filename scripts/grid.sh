@@ -1165,43 +1165,116 @@ elif cost > 0.01 and billed < 0.5 * cost:
 PY
 }
 
-run_lane() {
-    local lane="$1"
-    local worker=$((WORKER_BASE + lane))
-    local idx model phase chain result id rc token last_phase last_id last_stop start_phase
-    local failed=0 provider_turns=0 provider_errors=0 fault_kind="" faults=0 first_fault=""
-    local infra_faults=0
-    local cell_pid=""
-    # R93 G5: a TERM to the grid kills the lanes it started; a lane kills
-    # the cell's process group (run_cell execs setsid) before it exits.
-    trap 'if [[ -n "${cell_pid:-}" ]]; then kill -- -"$cell_pid" 2>/dev/null || kill "$cell_pid" 2>/dev/null || true; fi; exit 143' TERM
-    for idx in "${!CAREERS[@]}"; do
-        model="${CAREERS[$idx]}"
-        if (( idx % LANES != lane )); then
-            continue
-        fi
-        last_phase=""
-        last_id=""
-        last_stop=""
-        if ! read -r last_phase last_id last_stop < <(career_state "$idx"); then
+# R125 G1: the shared lane queue. Under the ledger lock, print the first
+# career a free lane can take now and claim it with a file in RUNNING_DIR
+# (named career-*, not res-*: reserve_phase counts res-*); if none can
+# start, name the first wait left (a held career or an off-peak model at
+# peak), or done when only finished, blocked or already-claimed careers
+# remain. Careers keep their ledger index.
+claim_career() {
+    (
+        flock 200
+        local idx model state last_phase last_id last_stop start_phase chain
+        local hold_idx="" peak_idx="" peak_start="" peak_model=""
+        for idx in "${!CAREERS[@]}"; do
+            [[ -f "$RUNNING_DIR/career-$idx" ]] && continue
+            model="${CAREERS[$idx]}"
+            state="$(awk -F'\t' -v c="$idx" '
+                NR > 1 && $1 == c {
+                    p = $3 + 0
+                    if (p >= best) { best = p; id = $5; stop = $8 }
+                }
+                END { if (best > 0) printf "%s\t%s\t%s\n", best, id, stop }
+            ' "$LEDGER" 2>/dev/null || true)"
             last_phase=""
             last_id=""
             last_stop=""
-        fi
-        if [[ -n "${last_phase:-}" && "${last_stop:-}" != "ok" ]]; then
-            log "lane $lane career $idx ($model): phase $last_phase ended '${last_stop:-?}'; skipped until its row is removed"
-            continue
-        fi
-        if [[ -n "${last_phase:-}" ]]; then
-            start_phase=$((last_phase + 1))
-            chain="$last_id"
+            if [[ -n "$state" ]]; then
+                IFS=$'\t' read -r last_phase last_id last_stop <<<"$state"
+            fi
+            if [[ -n "$last_phase" && "$last_stop" != "ok" ]]; then
+                continue
+            fi
+            if [[ -n "$last_phase" ]]; then
+                start_phase=$((last_phase + 1))
+                chain="$last_id"
+            else
+                start_phase="${CAREER_START[$idx]:-1}"
+                chain=""
+            fi
+            (( start_phase > MAX_PHASE )) && continue
+            if active_hold "$idx" >/dev/null 2>&1; then
+                [[ -z "$hold_idx" ]] && hold_idx="$idx"
+                continue
+            fi
+            if [[ "$(grid_peak_state "$model")" != "off-peak" ]]; then
+                if [[ -z "$peak_idx" ]]; then
+                    peak_idx="$idx"
+                    peak_start="$start_phase"
+                    peak_model="$model"
+                fi
+                continue
+            fi
+            : > "$RUNNING_DIR/career-$idx"
+            # `-` stands for an empty chain: a tab-IFS read collapses two
+            # adjacent tabs, which would shift model.
+            printf 'claim\t%s\t%s\t%s\t%s\n' \
+                "$idx" "$start_phase" "${chain:--}" "$model"
+            exit 0
+        done
+        if [[ -n "$hold_idx" ]]; then
+            printf 'hold\t%s\n' "$hold_idx"
+        elif [[ -n "$peak_idx" ]]; then
+            printf 'peak\t%s\t%s\t-\t%s\n' "$peak_idx" "$peak_start" "$peak_model"
         else
-            start_phase="${CAREER_START[$idx]:-1}"
-            chain=""
+            printf 'done\n'
         fi
-        if (( start_phase > MAX_PHASE )); then
-            continue
+    ) 200>>"$LEDGER.lock"
+}
+
+run_lane() {
+    local lane="$1"
+    local worker=$((WORKER_BASE + lane))
+    local idx model phase chain result id rc token start_phase
+    local failed=0 provider_turns=0 provider_errors=0 fault_kind="" faults=0 first_fault=""
+    local infra_faults=0
+    local cell_pid="" claim_file="" ticket kind after_stop career_state_line
+    # R93 G5: a TERM to the grid kills the lanes it started; a lane kills
+    # the cell's process group (run_cell execs setsid) before it exits.
+    trap 'if [[ -n "${cell_pid:-}" ]]; then kill -- -"$cell_pid" 2>/dev/null || kill "$cell_pid" 2>/dev/null || true; fi; exit 143' TERM
+    trap '[[ -n "${claim_file:-}" ]] && rm -f "$claim_file"' EXIT
+    # R125 G1: any free lane takes the next runnable career from the
+    # shared queue; the queue state is the claim files, guarded by the
+    # ledger's flock in claim_career.
+    while true; do
+        if [[ -f "$STOP" ]]; then
+            return "$failed"
         fi
+        ticket="$(claim_career "$lane")" || ticket="done"
+        kind=""
+        idx=""
+        start_phase=""
+        chain=""
+        model=""
+        IFS=$'\t' read -r kind idx start_phase chain model <<<"$ticket"
+        [[ "$chain" == "-" ]] && chain=""
+        case "$kind" in
+            claim) ;;
+            hold)
+                wait_hold "$idx"
+                continue
+                ;;
+            peak)
+                if ! wait_off_peak "$model" "$start_phase"; then
+                    return "$failed"
+                fi
+                continue
+                ;;
+            *)
+                return "$failed"
+                ;;
+        esac
+        claim_file="$RUNNING_DIR/career-$idx"
         for ((phase = start_phase; phase <= MAX_PHASE; phase++)); do
             if [[ -f "$STOP" ]]; then
                 log "lane $lane worker $worker: STOP before $model phase $phase"
@@ -1427,7 +1500,24 @@ run_lane() {
                 hold_add "career $idx phase $phase: ${stop#guard: }"
                 log "lane $lane: career $idx $model phase $phase held: ${stop#guard: }"
                 wait_hold "$idx"
-                return "$failed"
+                # R125 G2: the operator's confirm marks the row ok and
+                # removes the hold; continue this career's next phase in
+                # the same grid run. A row still not ok means skip/rerun:
+                # drop this career and give the lane the next in the queue.
+                career_state_line="$(career_state "$idx")"
+                after_stop=""
+                if [[ -n "$career_state_line" ]]; then
+                    after_stop="${career_state_line##*$'\t'}"
+                fi
+                if [[ "$after_stop" == "ok" ]]; then
+                    log "lane $lane: career $idx $model phase $phase hold released with row ok; continuing"
+                    chain="$id"
+                    faults=0
+                    first_fault=""
+                    continue
+                fi
+                log "lane $lane: career $idx $model: hold released with phase $phase ended '${after_stop:-?}'; skipping career"
+                break
             fi
             # R67 F2: a bill above 1.25x list means the pin did not hold
             # (R123 W5: 3.5x for a row with a price override).
@@ -1465,6 +1555,29 @@ run_lane() {
                 return 1
             }
         done
+        # The career finished or was skipped: release its claim so another
+        # lane (or this one) can read it fresh.
+        rm -f "$claim_file"
+        claim_file=""
+        # R125 G1: the canary lane starts alone. If it finishes a career
+        # before the parent opens the other lanes, let the parent open
+        # them and start the next career after them instead of swallowing
+        # the queue on the fast path.
+        if [[ "$lane" == "0" && -f "$RUNNING_DIR/canary-mode" \
+            && ! -f "$RUNNING_DIR/lanes-open" && ! -f "$(canary_failed_path)" \
+            && ! -f "$STOP" ]]; then
+            : > "$RUNNING_DIR/canary-ready"
+            while [[ ! -f "$RUNNING_DIR/lanes-open" && ! -f "$STOP" ]]; do
+                [[ -f "$(canary_failed_path)" ]] && break
+                sleep 0.05
+            done
+            if [[ -f "$STOP" ]]; then
+                return "$failed"
+            fi
+            if [[ -f "$RUNNING_DIR/lanes-open" ]]; then
+                sleep "${SDB_GRID_CANARY_YIELD:-0.2}"
+            fi
+        fi
     done
     return "$failed"
 }
@@ -1570,21 +1683,31 @@ run_grid() {
         # R74 F2: lane 1 starts alone; the other lanes start only after
         # its live check passed 30 turns cleanly. A stopped canary leaves
         # .canary_failed and the other lanes never start.
+        # R125 G1: if the dynamic queue's lane 0 finishes a career before
+        # the lanes open, it marks canary-ready and waits here, so the
+        # opened lanes get the next careers first.
+        : > "$RUNNING_DIR/canary-mode"
         run_lane 0 &
         local canary_pid=$!
         pids+=("$canary_pid")
         while kill -0 "$canary_pid" 2>/dev/null; do
             [[ -f "$(canary_ok_path)" ]] && break
+            if [[ -f "$RUNNING_DIR/canary-ready" && ! -f "$(canary_failed_path)" \
+                && ! -f "$STOP" ]]; then
+                break
+            fi
             sleep 0.2
         done
         local canary_done=0
         kill -0 "$canary_pid" 2>/dev/null || canary_done=1
         if [[ -f "$(canary_ok_path)" ]] \
+            || [[ -f "$RUNNING_DIR/canary-ready" && ! -f "$(canary_failed_path)" && ! -f "$STOP" ]] \
             || [[ "$canary_done" -eq 1 && ! -f "$(canary_failed_path)" && ! -f "$STOP" ]]; then
             for ((lane = 1; lane < LANES; lane++)); do
                 run_lane "$lane" &
                 pids+=("$!")
             done
+            : > "$RUNNING_DIR/lanes-open"
             lanes_opened=1
         fi
     else
@@ -1683,7 +1806,9 @@ if [[ -n "${SDB_R90_BILLED:-}" ]]; then
     printf '{"id":"call-1","model":"m","cost":%s,"status":200}\n' \
         "$SDB_R90_BILLED" > "$runs/$id/billed.jsonl"
 fi
-if [[ -n "${SDB_R90_ROLLUP:-}" ]]; then
+if [[ -n "${SDB_R90_ROLLUP:-}" ]] \
+    && [[ -z "${SDB_R90_ROLLUP_PHASE:-}" || "${SDB_R90_ROLLUP_PHASE}" == "$phase" ]] \
+    && [[ -z "${SDB_R90_ROLLUP_CAREER:-}" || "${SDB_R90_ROLLUP_CAREER}" == "$career" ]]; then
     printf '%s\n' "$SDB_R90_ROLLUP" > "$runs/$id/campaign.json"
 fi
 if [[ -n "${SDB_R90_HEALTH:-}" ]]; then
@@ -1996,6 +2121,182 @@ JSON
     done
     unset SDB_GRID_REGISTRY SDB_R90_COST SDB_R90_BILLED
     r90_case_done r123_w5_override_ratio
+}
+
+# R125 G1: the shared lane queue. Lanes 3, careers [A (off-peak, at peak
+# now), B, C, D]: B, C and D run phases 1-2 while A waits; the ledger has
+# one row per (career, phase). Off-peak, the same grid resumes A.
+r125_g1_shared_queue() {
+    r90_case_setup r125_g1_shared_queue
+    cat > "$CAREERS_FILE" <<'CAREERS'
+openrouter/deepseek/deepseek-v4.1-flash-1017
+c1
+c2
+c3
+CAREERS
+    LANES=3
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R90_BILLED=0.1
+    export SDB_MODEL_CHECK_NOW="2026-11-16T07:00:00Z" SDB_GRID_PEAK_POLL=0.1
+    load_careers "$CAREERS_FILE"
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    local pid=$!
+    local n dup got c rc=0
+    for _ in $(seq 1 150); do
+        n="$(awk -F'\t' 'NR > 1 && $1 >= 1 && $3 == 2 { n++ } END { print n + 0 }' "$LEDGER")"
+        if [[ "$n" -eq 3 ]] && grep -q 'waits: peak' "$R90_DIR/out" 2>/dev/null; then
+            break
+        fi
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [[ "$n" -ne 3 ]] || ! grep -q 'waits: peak' "$R90_DIR/out" 2>/dev/null; then
+        r90_stop_grid "$pid"
+        echo "shared queue: B,C,D did not run while A (career 0) waits: phase-2 rows $n; $(tail -5 "$R90_DIR/out")"
+        return 1
+    fi
+    n="$(awk -F'\t' 'NR > 1 && $1 == 0 { n++ } END { print n + 0 }' "$LEDGER")"
+    if [[ "$n" -ne 0 ]]; then
+        r90_stop_grid "$pid"
+        echo "shared queue: off-peak career 0 started at peak ($n rows)"
+        return 1
+    fi
+    for c in 1 2 3; do
+        got="$(awk -F'\t' -v c="$c" 'NR > 1 && $1 == c { printf "%s ", $3 }' "$LEDGER")"
+        [[ "$got" == "1 2 " ]] || {
+            r90_stop_grid "$pid"
+            echo "shared queue: career $c phases '$got'"; return 1; }
+    done
+    dup="$(awk -F'\t' 'NR > 1 { k = $1 SUBSEP $3; n[k]++ } END { for (k in n) if (n[k] > 1) print k }' "$LEDGER")"
+    if [[ -n "$dup" ]]; then
+        r90_stop_grid "$pid"
+        echo "shared queue: duplicate (career, phase) rows: $dup"; return 1
+    fi
+    r90_stop_grid "$pid"
+    # Off-peak the same ledger resumes only A (B, C and D are complete).
+    rm -f "$STOP"
+    export SDB_MODEL_CHECK_NOW="2026-11-16T12:00:00Z"
+    run_grid >"$R90_DIR/out2" 2>&1 || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        echo "shared queue: the off-peak start failed (rc=$rc): $(tail -5 "$R90_DIR/out2")"
+        return 1
+    fi
+    for c in 0 1 2 3; do
+        got="$(awk -F'\t' -v c="$c" 'NR > 1 && $1 == c { printf "%s ", $3 }' "$LEDGER")"
+        [[ "$got" == "1 2 " ]] || {
+            echo "shared queue: after off-peak career $c phases '$got'"; return 1; }
+    done
+    dup="$(awk -F'\t' 'NR > 1 { k = $1 SUBSEP $3; n[k]++ } END { for (k in n) if (n[k] > 1) print k }' "$LEDGER")"
+    if [[ -n "$dup" ]]; then
+        echo "shared queue: duplicate (career, phase) rows after resume: $dup"
+        return 1
+    fi
+    unset SDB_R90_BILLED SDB_MODEL_CHECK_NOW SDB_GRID_PEAK_POLL
+    r90_case_done r125_g1_shared_queue
+}
+
+# R125 G2: a guard hold released with the row marked ok continues the
+# career's next phase in the same grid run.
+r125_g2_hold_ok_resumes() {
+    r90_case_setup r125_g2_hold_ok_resumes
+    printf 'c1\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R90_BILLED=0.1
+    export SDB_R90_ROLLUP='{"points":10.0,"stages":[{"id":1,"passed":false,"failure":{"kind":"own_stage","line":"ticket 15: coverage measurement failed","detail":"coverage measurement failed: the measurement did not finish"}}]}'
+    export SDB_R90_ROLLUP_PHASE=1
+    load_careers "$CAREERS_FILE"
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    local pid=$!
+    local rows got stops rc=0
+    for _ in $(seq 1 100); do
+        [[ -f "$HOLD" ]] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [[ ! -f "$HOLD" ]]; then
+        r90_stop_grid "$pid"
+        echo "hold resume: the guard did not hold: $(tail -5 "$R90_DIR/out")"
+        return 1
+    fi
+    rows=$(($(wc -l < "$LEDGER") - 1))
+    [[ "$rows" -eq 1 ]] || {
+        r90_stop_grid "$pid"
+        echo "hold resume: expected one guarded row, got $rows"; return 1; }
+    # The operator's confirm: row ok, hold removed.
+    (
+        flock 200
+        awk -F'\t' -v OFS='\t' 'NR > 1 && $1 == 0 && $3 == 1 { $8 = "ok" } { print }' \
+            "$LEDGER" > "$LEDGER.tmp" && mv "$LEDGER.tmp" "$LEDGER"
+    ) 200>>"$LEDGER.lock"
+    rm -f "$HOLD"
+    wait "$pid" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        echo "hold resume: the grid failed after the ok release (rc=$rc): $(tail -5 "$R90_DIR/out")"
+        return 1
+    fi
+    rows=$(($(wc -l < "$LEDGER") - 1))
+    [[ "$rows" -eq 2 ]] || {
+        echo "hold resume: the next phase did not start in the same run ($rows rows)"
+        return 1; }
+    got="$(awk -F'\t' 'NR > 1 { printf "%s ", $3 }' "$LEDGER")"
+    stops="$(awk -F'\t' 'NR > 1 { printf "%s ", $8 }' "$LEDGER")"
+    [[ "$got" == "1 2 " && "$stops" == "ok ok " ]] || {
+        echo "hold resume: ledger phases '$got' stops '$stops'"; return 1; }
+    unset SDB_R90_BILLED SDB_R90_ROLLUP SDB_R90_ROLLUP_PHASE
+    r90_case_done r125_g2_hold_ok_resumes
+}
+
+# R125 G2: a guard hold released with the row still not ok skips that
+# career; the lane goes on to the next career without a restart.
+r125_g2_hold_skip() {
+    r90_case_setup r125_g2_hold_skip
+    printf 'c1\nc2\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R90_BILLED=0.1
+    export SDB_R90_ROLLUP='{"points":10.0,"stages":[{"id":1,"passed":false,"failure":{"kind":"own_stage","line":"ticket 15: coverage measurement failed","detail":"coverage measurement failed: the measurement did not finish"}}]}'
+    export SDB_R90_ROLLUP_PHASE=1 SDB_R90_ROLLUP_CAREER=0
+    load_careers "$CAREERS_FILE"
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    local pid=$!
+    local rows got stops rc=0
+    for _ in $(seq 1 100); do
+        [[ -f "$HOLD" ]] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [[ ! -f "$HOLD" ]]; then
+        r90_stop_grid "$pid"
+        echo "hold skip: the guard did not hold: $(tail -5 "$R90_DIR/out")"
+        return 1
+    fi
+    rm -f "$HOLD"
+    wait "$pid" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        echo "hold skip: the grid failed after the unchanged release (rc=$rc): $(tail -5 "$R90_DIR/out")"
+        return 1
+    fi
+    rows=$(($(wc -l < "$LEDGER") - 1))
+    [[ "$rows" -eq 3 ]] || {
+        echo "hold skip: expected the guarded row and career 1's two phases, got $rows"
+        return 1; }
+    got="$(awk -F'\t' 'NR > 1 && $1 == 0 { printf "%s ", $3 }' "$LEDGER")"
+    stops="$(awk -F'\t' 'NR > 1 && $1 == 0 { printf "%s ", $8 }' "$LEDGER")"
+    [[ "$got" == "1 " && "$stops" == guard:* ]] || {
+        echo "hold skip: career 0 phases '$got' stops '$stops'"; return 1; }
+    got="$(awk -F'\t' 'NR > 1 && $1 == 1 { printf "%s ", $3 }' "$LEDGER")"
+    stops="$(awk -F'\t' 'NR > 1 && $1 == 1 { printf "%s ", $8 }' "$LEDGER")"
+    [[ "$got" == "1 2 " && "$stops" == "ok ok " ]] || {
+        echo "hold skip: career 1 phases '$got' stops '$stops'"; return 1; }
+    unset SDB_R90_BILLED SDB_R90_ROLLUP SDB_R90_ROLLUP_PHASE SDB_R90_ROLLUP_CAREER
+    r90_case_done r125_g2_hold_skip
 }
 
 # R118 G1: a grid on --worker-base 3 with 2 lanes uses workers 3 and 4, its
@@ -3423,7 +3724,7 @@ EOF
     export SDB_GRID_BALANCE_CMD
     if [[ -n "${SELF_TEST_CASE:-}" ]]; then
         case "$SELF_TEST_CASE" in
-            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*|r103_*|r118_*|r123_*) "$SELF_TEST_CASE" ;;
+            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*|r103_*|r118_*|r123_*|r125_*) "$SELF_TEST_CASE" ;;
             *) echo "unknown self-test case: $SELF_TEST_CASE" >&2; return 2 ;;
         esac
         return 0
@@ -4533,6 +4834,9 @@ SH
     unset SDB_FAKE_HEALTH SDB_FAKE_LIVE_SLEEP SDB_GRID_HEALTH_POLL SDB_GRID_CANARY
     unset SDB_FAKE_PREFIX SDB_RUNS_DIR
 
+    r125_g1_shared_queue
+    r125_g2_hold_ok_resumes
+    r125_g2_hold_skip
     r96_z1_zoo_mismatch_fails_the_rehearsal
     r96_z3_rehearsal_waits_at_peak
     r96_z4_paid_grid_needs_a_canary
@@ -4647,10 +4951,12 @@ fi
 load_careers "$CAREERS_FILE"
 zoo_add_careers
 if [[ "$DRY_RUN" -eq 1 ]]; then
+    # R125 G1: lanes share one queue; the dry run names the queue and
+    # each lane's worker instead of a fixed career assignment.
     for ((lane = 0; lane < LANES; lane++)); do
-        echo "lane $lane worker $((WORKER_BASE + lane)):" \
-            "$(for i in "${!CAREERS[@]}"; do (( i % LANES == lane )) && printf '%s#%s ' "${CAREERS[$i]}" "$i"; done)"
+        echo "lane $lane worker $((WORKER_BASE + lane)): shared queue (${#CAREERS[@]} careers)"
     done
+    echo "queue: $(for i in "${!CAREERS[@]}"; do printf '%s#%s ' "${CAREERS[$i]}" "$i"; done)"
     echo "ledger: $LEDGER"
     echo "hold:   $HOLD"
     echo "stop:   $STOP"

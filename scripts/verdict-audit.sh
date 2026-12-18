@@ -603,7 +603,7 @@ def verdict_for(name, st, passed):
         # compile error or a coverage number below the gate is model.
         # R122 A1 (R121-1): a Cargo.toml that does not parse is the
         # candidate's build too.
-        if re.search(r"error\[E\d+\]|error: could not compile|--locked|failed to parse manifest", text):
+        if re.search(r"error\[E\d+\]|error: could not compile|--locked|failed to parse manifest|\[BUILD\] the release build failed", text):
             return "model", f"candidate's compile: {text[:160]}", text
         if re.search(r"coverage\s+\d+(?:\.\d+)?%\s+is\s+below\s+the\s+\d+%\s+gate", text):
             return "model", f"candidate's coverage: {text[:160]}", text
@@ -1040,6 +1040,10 @@ def self_test():
     json.dump(st_stale, open(os.path.join(runs, "campaign_fixture_killed_stale", "status.json"), "w"))
     cell("campaign_fixture_manifest", [stage(
         0, "Genesis", "own stage: [BUILD] the release build failed: error: failed to parse manifest at `/workspace/Cargo.toml`")])
+    # R125 G4 (R123-1): a release build failure without an error code is
+    # still the candidate's own build (deepseek phase 4 ticket 11).
+    cell("campaign_fixture_build_parse", [stage(
+        11, "Transactions", "own stage: [BUILD] the release build failed: error: unexpected closing delimiter")])
     # ATTACH is never executed; the contract check refuses it (harness).
     evil = os.path.join(root, "evil.db")
     cell("campaign_fixture_attach", [stage(
@@ -1078,6 +1082,7 @@ def self_test():
                        ("campaign_fixture_status", "unclear"),
                        ("campaign_fixture_killed_stale", "unclear"),
                        ("campaign_fixture_manifest", "model"),
+                       ("campaign_fixture_build_parse", "model"),
                        ("campaign_fixture_attach", "harness"),
                        ("campaign_fixture_pragma", "harness"),
                        ("campaign_fixture_norepro", "unclear"),
