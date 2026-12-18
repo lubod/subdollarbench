@@ -5682,6 +5682,33 @@ fn r103_e4_audit_flags_known_cases() {
     );
 }
 
+/// R126: the watchdog's second-pass self-test (notify hook, length stops,
+/// lane reasons and Decisions).
+#[test]
+fn r126_watchdog_self_test() {
+    let root = crate::config::get_repo_root();
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/watchdog.sh"))
+        .arg("--self-test")
+        .output()
+        .expect("run scripts/watchdog.sh --self-test");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    for want in [
+        "W1 a new ALERT calls the hook once",
+        "possible harness cap",
+        "W3 off-peak lane is INFO",
+        "Decisions lists the guard and harness-fault holds",
+        "RESULT: PASS (watchdog self-test)",
+    ] {
+        assert!(text.contains(want), "missing {want}: {text}");
+    }
+}
+
 /// R103 E4: an open verdict refuses a paid grid.
 #[test]
 fn r103_e4_grid_refuses_open_verdict() {

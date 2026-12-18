@@ -4,5 +4,6 @@
  {"campaign": "campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261210_081132_w3", "stage": 0, "verdict": "MODEL", "note": "an empty line instead of OK/ROWS/ERR (shrunk repro)"},
  {"campaign": "campaign_sdb-sql_openrouter_baidu_ernie-5.5-flash-preview_20261209_143455_w3", "stage": 5, "verdict": "MODEL", "note": "the zz_nocol probe answered with rows"},
  {"campaign": "campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_060005_w2", "stage": 18, "verdict": "HARNESS", "note": "Argument list too long (the prompt argument)"},
- {"campaign": "campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261213_005551_w2", "stage": 16, "verdict": "HARNESS", "note": "the billing sidecar exited mid-run"}
+ {"campaign": "campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261213_005551_w2", "stage": 16, "verdict": "HARNESS", "note": "the billing sidecar exited mid-run"},
+ {"campaign": "campaign_sdb-sql_openrouter_nvidia_nemotron-3.5-super-vl_20261214_165213_w3", "stage": 0, "verdict": "possible harness cap", "note": "both round-end calls ended finish_reason length at 8192 tokens (R123-4)", "generations": {"gen-1797267326-pKIk2CJsb5NDu8e0sjPp": {"id": "gen-1797267326-pKIk2CJsb5NDu8e0sjPp", "finish_reason": "length", "native_finish_reason": "length", "tokens_completion": 8070, "native_tokens_completion": 8192}, "gen-1797267356-cahbSSCGoeI3LsOe0gED": {"id": "gen-1797267356-cahbSSCGoeI3LsOe0gED", "finish_reason": "length", "native_finish_reason": "length", "tokens_completion": 8542, "native_tokens_completion": 8192}}}
 ]
