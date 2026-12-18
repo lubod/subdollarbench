@@ -108,8 +108,8 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [107](107.md) | The test tools, second pass | merged |
 | [108](108.md) | Host safety | merged |
 | [109](109.md) | The web UI | merged |
-| [110](110.md) | Reporting and statistics | draft |
-| [111](111.md) | Anti-cheat and verifier rigour (rules .57, after the line-up) | draft |
+| [110](110.md) | Reporting and statistics (before `.56` is published) | open |
+| [111](111.md) | Budgets and requests (rules `.57`, first of four; merges after `.56` is published) | open |
 | [112](112.md) | omp gets its own home per run (R102-18) | dropped (omp retired, round 124) |
 | [113](113.md) | The regrade replays each ticket on its own code (R104-3) | draft |
 | [114](114.md) | Split the large modules | draft |
@@ -125,3 +125,6 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [124](124.md) | Retire omp; the harness is opencode only | merged |
 | [125](125.md) | The grid's lanes and the operator's decisions | merged |
 | [126](126.md) | The watchdog, second pass | merged |
+| [127](127.md) | Anti-cheat (rules `.57`, second of four) | draft |
+| [128](128.md) | Ticket rigour (rules `.57`, third of four) | draft |
+| [129](129.md) | The proxy and grader hardening (rules `.57`, last of four) | draft |

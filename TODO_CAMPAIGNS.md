@@ -865,3 +865,10 @@ not planned.
   and **muse-ember-1.1 70.0** (10/12/22/26). Muse's ticket 16 (a server that
   never answered under the memory limit) waived as the model's. Board
   rebuilt locally on 12-17 (minimax's ended career is missing: round 110).
+- **2026-12-18 (operator "merge" x2, "round 110 and 111"):** rounds 125 (grid
+  lanes, `grid-decide.sh`) and 126 (the watchdog's push, Decisions block)
+  merged. Round 110 (reporting, before `.56` is published) and round 111
+  (budgets and requests, the `.57` bump) opened; the `.57` season is split
+  into 111, 127 (anti-cheat), 128 (ticket rigour) and 129 (proxy and grader
+  hardening). Order: 110 -> publish `.56` -> merge 111 -> 127-129 -> the
+  `.57` gate, bar, rehearsal, canary and grid.
