@@ -690,22 +690,23 @@ pub fn careers(runs_dir: &str) -> Vec<CareerCell> {
                 .push(leaf);
         }
     }
+    fn newest_by(a: &&RawCell, b: &&RawCell) -> std::cmp::Ordering {
+        let key = |c: &RawCell| {
+            c.rollup["started_at"]
+                .as_str()
+                .or(c.updated.as_deref())
+                .unwrap_or("")
+                .to_string()
+        };
+        key(a).cmp(&key(b))
+    }
     for group in by_parent.values() {
         if group.len() < 2 {
             continue;
         }
         let newest = group
             .iter()
-            .max_by(|a, b| {
-                let key = |c: &RawCell| {
-                    c.rollup["started_at"]
-                        .as_str()
-                        .or(c.updated.as_deref())
-                        .unwrap_or("")
-                        .to_string()
-                };
-                key(a).cmp(&key(b))
-            })
+            .max_by(|a, b| newest_by(a, b))
             .copied()
             .unwrap();
         for leaf in group {
@@ -713,6 +714,66 @@ pub fn careers(runs_dir: &str) -> Vec<CareerCell> {
                 eprintln!(
                     "[grid] career {} superseded by {} for the same parent",
                     leaf.name, newest.name
+                );
+                superseded.insert(leaf.name.clone());
+            }
+        }
+    }
+    // R101-7 / R110 P2: two visible branches that split deeper in one
+    // career (two phase-3 cells from one phase-2, each with its own phase
+    // 4) still share ancestors and count once; keep the newest branch.
+    let mut candidates: Vec<&RawCell> = Vec::new();
+    let mut chains: Vec<HashSet<String>> = Vec::new();
+    for leaf in raw
+        .iter()
+        .filter(|c| !referenced.contains(&c.name) && !superseded.contains(&c.name))
+    {
+        let chain = chain_for(leaf, &by_name);
+        if chain.iter().any(|c| dropped.contains(&c.name)) {
+            continue;
+        }
+        chains.push(chain.iter().map(|c| c.name.clone()).collect());
+        candidates.push(leaf);
+    }
+    fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let mut parent: Vec<usize> = (0..candidates.len()).collect();
+    for i in 0..candidates.len() {
+        for j in (i + 1)..candidates.len() {
+            if !chains[i].is_disjoint(&chains[j]) {
+                let a = uf_find(&mut parent, i);
+                let b = uf_find(&mut parent, j);
+                if a != b {
+                    parent[b] = a;
+                }
+            }
+        }
+    }
+    let mut clusters: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..candidates.len() {
+        let root = uf_find(&mut parent, i);
+        clusters.entry(root).or_default().push(i);
+    }
+    for inds in clusters.values() {
+        if inds.len() < 2 {
+            continue;
+        }
+        let newest = inds
+            .iter()
+            .copied()
+            .max_by(|&a, &b| newest_by(&&candidates[a], &&candidates[b]))
+            .unwrap();
+        for &i in inds {
+            if i != newest {
+                let leaf = candidates[i];
+                eprintln!(
+                    "[grid] career {} superseded by {} for the same ancestor",
+                    leaf.name, candidates[newest].name
                 );
                 superseded.insert(leaf.name.clone());
             }
@@ -799,6 +860,56 @@ impl ModelGroup {
             (self.group_start + 1).to_string()
         }
     }
+}
+
+/// R110 P2: the results page keys a row by model, harness and effort (the
+/// same key the board's model groups use), never by the model id alone.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ResultKey {
+    model: String,
+    harness: String,
+    effort: String,
+}
+
+fn result_key(c: &CareerCell) -> ResultKey {
+    ResultKey {
+        model: c.model.clone(),
+        harness: c.harness.clone(),
+        effort: c.effort.clone(),
+    }
+}
+
+fn result_key_note(k: &ResultKey) -> String {
+    let mut parts = Vec::new();
+    if !k.harness.is_empty() {
+        parts.push(format!("harness {}", esc(&k.harness)));
+    }
+    if !k.effort.is_empty() {
+        parts.push(format!("effort {}", esc(&k.effort)));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" <span class=\"mut key-note\">{}</span>", parts.join(" · "))
+    }
+}
+
+fn harness_note(harness: &str) -> String {
+    if harness.is_empty() {
+        String::new()
+    } else {
+        format!("<span class=\"b harness\">harness {}</span>", esc(harness))
+    }
+}
+
+fn result_model_cell(k: &ResultKey, colours: &HashMap<String, &'static str>) -> String {
+    format!(
+        "<td title=\"{}\">{}<span class=\"mname\">{}</span>{}</td>",
+        esc(&k.model),
+        swatch(&k.model, colours),
+        model_name_html(&k.model),
+        result_key_note(k)
+    )
 }
 
 pub fn model_groups(cells: &[CareerCell]) -> Vec<ModelGroup> {
@@ -1300,7 +1411,11 @@ fn rank_badge(g: &ModelGroup, stability: Option<&RankStability>) -> String {
             format!(
                 "<div class=\"rank\">#{}{}</div><span class=\"share\" title=\"{}\">{:.0}%</span>",
                 s.most_likely + 1,
-                if s.tie_with_above { "=" } else { "" },
+                if s.tie_with_above || s.tie_with_below {
+                    "="
+                } else {
+                    ""
+                },
                 esc(&distribution.join(" · ")),
                 s.share * 100.0
             )
@@ -1898,7 +2013,7 @@ fn model_row(
         swatch(&g.model, colours),
         esc(&g.model),
         model_name_html(&g.model),
-        [mark_badge(med), effort_note(&g.effort)]
+        [mark_badge(med), harness_note(&g.harness), effort_note(&g.effort)]
             .into_iter()
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
@@ -1966,7 +2081,12 @@ fn render_board(cells: &[CareerCell]) -> String {
         let stab = stability.as_ref().and_then(|s| {
             ranked_groups
                 .iter()
-                .position(|rg| rg.model == g.model)
+                .position(|rg| {
+                    rg.model == g.model
+                        && rg.harness == g.harness
+                        && rg.effort == g.effort
+                        && rg.rules == g.rules
+                })
                 .map(|i| &s[i])
         });
         model_row(cells, g, &labels, stab, &scales, &colours, &mut rows);
@@ -2082,10 +2202,12 @@ pub struct RankStability {
     pub most_likely: usize,
     pub share: f64,
     pub tie_with_above: bool,
+    pub tie_with_below: bool,
 }
 
 fn rank_stability(cells: &[CareerCell], groups: &[ModelGroup]) -> Option<Vec<RankStability>> {
-    let current: Vec<&ModelGroup> = groups.iter().filter(|g| g.current).collect();
+    // R101-6 / R110 P2: only complete current models rank.
+    let current: Vec<&ModelGroup> = groups.iter().filter(|g| g.current && g.complete).collect();
     let n = current.len();
     if n == 0 {
         return None;
@@ -2145,15 +2267,20 @@ fn rank_stability(cells: &[CareerCell], groups: &[ModelGroup]) -> Option<Vec<Ran
                 most_likely: most,
                 share: c[most] as f64 / total as f64,
                 tie_with_above: false,
+                tie_with_below: false,
             }
         })
         .collect();
     for i in 1..n {
-        // D1: tied with the row above only when both most likely hold the
-        // same rank and neither does so in more than half the combinations.
+        // D1: tied when both most likely hold the same rank and neither
+        // does so in more than half the combinations; exact equal shares
+        // (including identical/tied medians at 100%) are also tied.
         let same = out[i].most_likely == out[i - 1].most_likely;
         let both = out[i].share <= 0.5 && out[i - 1].share <= 0.5;
-        out[i].tie_with_above = same && both;
+        let equal_share = (out[i].share - out[i - 1].share).abs() < 1e-9;
+        let tie = same && (both || equal_share);
+        out[i].tie_with_above = tie;
+        out[i - 1].tie_with_below = tie;
     }
     Some(out)
 }
@@ -2621,26 +2748,30 @@ fn pareto<'a>(cars: &'a [&'a CareerCell]) -> Vec<&'a CareerCell> {
 /// R65 F6 / R69 F3 / R71 F3: one legend above each chart. The shape
 /// legend shows the model's marker; the dash legend its survival line.
 fn chart_legend(
-    models: &[String],
+    models: &[ResultKey],
     colours: &HashMap<String, &'static str>,
     indices: &HashMap<String, usize>,
     mode: &str,
 ) -> String {
     let mut s = String::from("<div class=\"legend chart-legend\">");
-    for m in models {
-        let idx = indices.get(m).copied().unwrap_or(0);
-        let colour = colours.get(m).copied().unwrap_or(palette(idx));
+    for k in models {
+        let m = &k.model;
+        let idx = indices.get(m.as_str()).copied().unwrap_or(0);
+        let colour = colours.get(m.as_str()).copied().unwrap_or(palette(idx));
+        let note = result_key_note(k);
         if mode == "shape" {
             let shape = model_shape(idx);
             s.push_str(&format!(
-                "<span class=\"key\" data-model=\"{}\" data-shape=\"{}\" data-family=\"{}\" data-colour=\"{}\"><svg class=\"key-shape\" viewBox=\"0 0 14 14\" aria-hidden=\"true\">{}</svg><span title=\"{}\">{}</span></span>",
+                "<span class=\"key\" data-model=\"{}\" data-harness=\"{}\" data-effort=\"{}\" data-shape=\"{}\" data-family=\"{}\" data-colour=\"{}\"><svg class=\"key-shape\" viewBox=\"0 0 14 14\" aria-hidden=\"true\">{}</svg><span title=\"{}\">{}</span>{note}</span>",
                 esc(m),
+                esc(&k.harness),
+                esc(&k.effort),
                 shape,
                 palette_family(idx),
                 colour,
                 mark_svg(shape, colour, 7.0, 7.0, 4.0),
                 esc(m),
-                model_name_html(m)
+                model_name_html(m),
             ));
         } else {
             let dash = model_dash(idx);
@@ -2650,13 +2781,15 @@ fn chart_legend(
                 format!(" stroke-dasharray=\"{dash}\"")
             };
             s.push_str(&format!(
-                "<span class=\"key\" data-model=\"{}\" data-dash=\"{}\" data-colour=\"{}\"><svg class=\"key-dash\" viewBox=\"0 0 24 8\" aria-hidden=\"true\"><line x1=\"0\" y1=\"4\" x2=\"24\" y2=\"4\" stroke=\"{}\" stroke-width=\"2\"{dash_attr}/></svg><span title=\"{}\">{}</span></span>",
+                "<span class=\"key\" data-model=\"{}\" data-harness=\"{}\" data-effort=\"{}\" data-dash=\"{}\" data-colour=\"{}\"><svg class=\"key-dash\" viewBox=\"0 0 24 8\" aria-hidden=\"true\"><line x1=\"0\" y1=\"4\" x2=\"24\" y2=\"4\" stroke=\"{}\" stroke-width=\"2\"{dash_attr}/></svg><span title=\"{}\">{}</span>{note}</span>",
                 esc(m),
+                esc(&k.harness),
+                esc(&k.effort),
                 esc(dash),
                 colour,
                 colour,
                 esc(m),
-                model_name_html(m)
+                model_name_html(m),
             ));
         }
     }
@@ -2777,7 +2910,7 @@ fn svg_scatter(
 /// R69 F3: the survival chart has axis titles, gridlines every 25% and
 /// every five tickets, the shared palette and a 760x560 viewBox.
 fn svg_survival(
-    series: &[(String, Vec<f64>)],
+    series: &[(ResultKey, Vec<f64>)],
     colours: &HashMap<String, &'static str>,
     indices: &HashMap<String, usize>,
 ) -> String {
@@ -2845,7 +2978,8 @@ fn svg_survival(
         20.0,
         t + ph / 2.0
     ));
-    for (mi, (model, vals)) in series.iter().enumerate() {
+    for (mi, (key, vals)) in series.iter().enumerate() {
+        let model = &key.model;
         let pts: String = vals
             .iter()
             .enumerate()
@@ -2858,17 +2992,19 @@ fn svg_survival(
             })
             .collect::<Vec<_>>()
             .join(" ");
-        let idx = indices.get(model).copied().unwrap_or(mi);
+        let idx = indices.get(model.as_str()).copied().unwrap_or(mi);
         let dash = model_dash(idx);
         let dash_attr = if dash.is_empty() {
             String::new()
         } else {
             format!(" stroke-dasharray=\"{dash}\"")
         };
-        let colour = colours.get(model).copied().unwrap_or(palette(idx));
+        let colour = colours.get(model.as_str()).copied().unwrap_or(palette(idx));
         s.push_str(&format!(
-            "<polyline class=\"survival-line\" data-model=\"{}\" data-dash=\"{}\" points=\"{pts}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2\"{dash_attr}><title>{} · P(highest passed ticket ≥ i)</title></polyline>",
+            "<polyline class=\"survival-line\" data-model=\"{}\" data-harness=\"{}\" data-effort=\"{}\" data-dash=\"{}\" points=\"{pts}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2\"{dash_attr}><title>{} · P(highest passed ticket ≥ i)</title></polyline>",
             esc(model),
+            esc(&key.harness),
+            esc(&key.effort),
             esc(dash),
             colour,
             esc(short_model(model))
@@ -2898,15 +3034,21 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     let earlier = earlier_groups(cells, &groups);
     // R69 F1: the charts and tables follow the board's model order, so a
     // model keeps its colour and its place on both pages.
-    let mut models: Vec<String> = Vec::new();
+    let mut models: Vec<ResultKey> = Vec::new();
     for g in &current_groups {
-        if !models.iter().any(|m| m == &g.model) {
-            models.push(g.model.clone());
+        let k = ResultKey {
+            model: g.model.clone(),
+            harness: g.harness.clone(),
+            effort: g.effort.clone(),
+        };
+        if !models.iter().any(|m| m == &k) {
+            models.push(k);
         }
     }
     for c in &current {
-        if !models.iter().any(|m| m == &c.model) {
-            models.push(c.model.clone());
+        let k = result_key(c);
+        if !models.iter().any(|m| m == &k) {
+            models.push(k);
         }
     }
     let caps = current.len();
@@ -3054,13 +3196,13 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     let first = dates.first().copied().unwrap_or("—");
     let last = dates.last().copied().unwrap_or("—");
 
-    let mut by_model: HashMap<&str, Vec<&CareerCell>> = HashMap::new();
+    let mut by_model: HashMap<ResultKey, Vec<&CareerCell>> = HashMap::new();
     for c in &current {
-        by_model.entry(c.model.as_str()).or_default().push(c);
+        by_model.entry(result_key(c)).or_default().push(c);
     }
-    let mut series: Vec<(String, Vec<f64>)> = Vec::new();
-    for model in &models {
-        let cs = by_model.get(model.as_str()).cloned().unwrap_or_default();
+    let mut series: Vec<(ResultKey, Vec<f64>)> = Vec::new();
+    for key in &models {
+        let cs = by_model.get(key).cloned().unwrap_or_default();
         if cs.is_empty() {
             continue;
         }
@@ -3074,14 +3216,15 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
         for x in &mut v {
             *x /= cs.len() as f64;
         }
-        series.push((model.clone(), v));
+        series.push((key.clone(), v));
     }
 
     let mut metrics = String::new();
     let mut bill_items: Vec<String> = Vec::new();
     let mut unbilled_items: Vec<String> = Vec::new();
-    for model in &models {
-        let cs = by_model.get(model.as_str()).cloned().unwrap_or_default();
+    for key in &models {
+        let model = &key.model;
+        let cs = by_model.get(key).cloned().unwrap_or_default();
         let costs = sorted_unique(cs.iter().filter_map(|c| {
             let n = c.tickets_passed();
             (n > 0).then(|| c.cost / n as f64)
@@ -3093,7 +3236,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
         let spend = model_spend_text(&mc);
         metrics.push_str(&format!(
             "<tr>{}<td class=\"num\">${:.2} / ${:.2} / ${:.2}</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
-            model_cell(model, &colours),
+            result_model_cell(key, &colours),
             costs.first().copied().unwrap_or(0.0),
             median(&costs).unwrap_or(0.0),
             costs.last().copied().unwrap_or(0.0),
@@ -3151,11 +3294,14 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
         ));
     }
     let mut survival_rows = String::new();
-    for (model, vals) in &series {
+    for (key, vals) in &series {
         let cells = (0..=20)
             .map(|i| format!("<td class=\"num\">{:.0}%</td>", vals[i] * 100.0))
             .collect::<String>();
-        survival_rows.push_str(&format!("<tr>{}{cells}</tr>", model_cell(model, &colours)));
+        survival_rows.push_str(&format!(
+            "<tr>{}{cells}</tr>",
+            result_model_cell(key, &colours)
+        ));
     }
     let mut h = head_html(
         "SubDollarBench — results",
@@ -3187,7 +3333,10 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
         esc(&fmt_grid_time(last)),
         caps
     ));
-    let marked: Vec<&CareerCell> = cells.iter().filter(|c| c.rehearsal || c.smoke).collect();
+    let marked: Vec<&CareerCell> = cells
+        .iter()
+        .filter(|c| c.rules == page_rules && (c.rehearsal || c.smoke))
+        .collect();
     if let Some(note) = unranked_note(&marked) {
         h.push_str(&format!("<div class=\"mut note\">{note}</div>"));
     }
@@ -3201,8 +3350,8 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     ));
     // R65 F6: the per-ticket pass share, shaded like the board's agreement.
     let mut ticket_rows = String::new();
-    for model in &models {
-        let cs = by_model.get(model.as_str()).cloned().unwrap_or_default();
+    for key in &models {
+        let cs = by_model.get(key).cloned().unwrap_or_default();
         let n = cs.len();
         let mut passed = [0usize; 21];
         for c in &cs {
@@ -3230,13 +3379,16 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
                 )
             })
             .collect::<String>();
-        ticket_rows.push_str(&format!("<tr>{}{cells}</tr>", model_cell(model, &colours)));
+        ticket_rows.push_str(&format!(
+            "<tr>{}{cells}</tr>",
+            result_model_cell(key, &colours)
+        ));
     }
     // R101-3: compute over the page's careers (current rules, no
     // rehearsals), and say what the failed attempts did.
     let page_cells: Vec<&CareerCell> = cells
         .iter()
-        .filter(|c| c.key.current_rules && !c.rehearsal && !c.smoke)
+        .filter(|c| c.rules == page_rules && !c.rehearsal && !c.smoke)
         .collect();
     let broken = page_cells
         .iter()
@@ -3261,26 +3413,25 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     h.push_str(&format!(
         "<section id=\"tickets\"><h2>Per-ticket pass share</h2><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th><th>12</th><th>13</th><th>14</th><th>15</th><th>16</th><th>17</th><th>18</th><th>19</th><th>20</th></tr></thead><tbody>{ticket_rows}</tbody></table></div><h3>Cost and robustness</h3><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th class=\"num\">$ / ticket (min / median / max)</th><th class=\"num\">Regression-free rate</th><th class=\"num\">Spend (base / bill)</th></tr></thead><tbody>{metrics}</tbody></table></div><div class=\"mut\">{bill_note} The cap counts list price. Billed is the provider's own charge, recorded from round 67 on. {regression_note}</div></section>"
     ));
+    let ranked_groups: Vec<&ModelGroup> = current_groups
+        .iter()
+        .copied()
+        .filter(|g| g.complete)
+        .collect();
     let stability = rank_stability(cells, &groups);
     let mut h2h_rows = String::new();
     for i in 0..models.len() {
         for j in (i + 1)..models.len() {
-            let a = by_model
-                .get(models[i].as_str())
-                .cloned()
-                .unwrap_or_default();
-            let b = by_model
-                .get(models[j].as_str())
-                .cloned()
-                .unwrap_or_default();
+            let a = by_model.get(&models[i]).cloned().unwrap_or_default();
+            let b = by_model.get(&models[j]).cloned().unwrap_or_default();
             if a.is_empty() || b.is_empty() {
                 continue;
             }
             let (aw, bw, ties) = head_to_head(&a, &b);
             h2h_rows.push_str(&format!(
                 "<tr>{}{}<td class=\"num\">{:.0}%</td><td class=\"num\">{:.0}%</td><td class=\"num\">{:.0}%</td></tr>",
-                model_cell(&models[i], &colours),
-                model_cell(&models[j], &colours),
+                result_model_cell(&models[i], &colours),
+                result_model_cell(&models[j], &colours),
                 aw * 100.0,
                 bw * 100.0,
                 ties * 100.0
@@ -3307,12 +3458,29 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     h.push_str(&var_rows);
     h.push_str("</tbody></table></div></section>");
     h.push_str("<section id=\"ranks\"><h2>Model ranks</h2><div class=\"wrap table-scroll-y\"><table><thead><tr><th>#</th><th>Model</th><th class=\"num\">Best / median / worst points</th></tr></thead><tbody>");
-    for (i, g) in current_groups.iter().enumerate() {
-        let stab = stability.as_ref().map(|s| &s[i]);
+    for g in current_groups.iter() {
+        let stab = if g.complete {
+            ranked_groups
+                .iter()
+                .position(|rg| {
+                    rg.model == g.model
+                        && rg.harness == g.harness
+                        && rg.effort == g.effort
+                        && rg.rules == g.rules
+                })
+                .and_then(|i| stability.as_ref().map(|s| &s[i]))
+        } else {
+            None
+        };
+        let key = ResultKey {
+            model: g.model.clone(),
+            harness: g.harness.clone(),
+            effort: g.effort.clone(),
+        };
         h.push_str(&format!(
             "<tr><td>{}</td>{}<td class=\"num\">{:.1} / {:.1} / {:.1}</td></tr>",
             rank_badge(g, stab),
-            model_cell(&g.model, &colours),
+            result_model_cell(&key, &colours),
             cells[g.best].points,
             cells[g.median].points,
             cells[g.worst].points
@@ -6211,6 +6379,254 @@ mod tests {
         assert_eq!(m["billed_base_cost_usd"], 0.1);
         assert!((m["billed_ratio"].as_f64().unwrap() - 2.7).abs() < 1e-9);
         assert_eq!(m["unbilled_careers"], serde_json::json!(["campaign_b2_p4"]));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R110 P2: two models tied on the median show the tie marker and the
+    /// same rank on the board and the results page.
+    #[test]
+    fn r110_p2_tie_marker_and_same_rank() {
+        let (base, runs, out) = fixture("r110p2tie");
+        for model in ["X", "Y"] {
+            for c in 0..3 {
+                career(&runs, &format!("{model}{c}"), model, [12.5; 4], [0.01; 4]);
+            }
+        }
+        for c in 0..3 {
+            career(&runs, &format!("Z{c}"), "Z", [2.5; 4], [0.01; 4]);
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let board = read(&out.join("index.html"));
+        let x = model_row_html(&board, "X");
+        let y = model_row_html(&board, "Y");
+        assert!(x.contains("#1="), "X lacks tie marker: {x}");
+        assert!(y.contains("#1="), "Y lacks tie marker: {y}");
+        assert_eq!(
+            x.split("class=\"rank\">").nth(1).unwrap().split('<').next(),
+            y.split("class=\"rank\">").nth(1).unwrap().split('<').next(),
+            "tied models show different ranks"
+        );
+        let results = read(&out.join("results.html"));
+        let ranks = &results[pos(&results, "<section id=\"ranks\">")..];
+        let slice_row = |needle: &str| {
+            let at = ranks.find(needle).unwrap();
+            let start = ranks[..at].rfind("<tr>").unwrap();
+            &ranks[start..start + ranks[start..].find("</tr>").unwrap()]
+        };
+        let xr = slice_row("title=\"X\"");
+        let yr = slice_row("title=\"Y\"");
+        assert!(xr.contains("#1="), "results X lacks tie marker: {xr}");
+        assert!(yr.contains("#1="), "results Y lacks tie marker: {yr}");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R110 P2: a career with two visible phase-3 branches, each followed
+    /// by its own phase 4 (the R101-7 shape), counts once; the newest
+    /// branch wins.
+    #[test]
+    fn r110_p2_two_phase3_branches_count_once() {
+        let (base, runs, out) = fixture("r110p2branch");
+        career(&runs, "c1", "m", [10.0, 12.0, 17.0, 26.0], [0.01; 4]);
+        let cells = vec![
+            "campaign_c1_p1".to_string(),
+            "campaign_c1_p2".to_string(),
+            "campaign_c1b_p3".to_string(),
+            "campaign_c1b_p4".to_string(),
+        ];
+        write_phase(
+            &runs,
+            "c1b",
+            "m",
+            3,
+            Some("campaign_c1_p2"),
+            &cells,
+            &[11, 12, 13, 14, 15],
+            2.0,
+            0.01,
+            "done",
+            10.0,
+            0.08,
+        );
+        write_phase(
+            &runs,
+            "c1b",
+            "m",
+            4,
+            Some("campaign_c1b_p3"),
+            &cells,
+            &[16, 17, 18, 19, 20],
+            3.0,
+            0.01,
+            "done",
+            10.0,
+            0.08,
+        );
+        set_phase_times(
+            &runs,
+            "c1b",
+            3,
+            "2026-10-28T00:00:00Z",
+            "2026-10-28T01:00:00Z",
+        );
+        set_phase_times(
+            &runs,
+            "c1b",
+            4,
+            "2026-10-28T01:00:00Z",
+            "2026-10-28T02:00:00Z",
+        );
+        let cs = careers(runs.to_str().unwrap());
+        assert_eq!(cs.len(), 1, "two phase-3 branches counted twice: {cs:?}");
+        assert!(
+            cs[0].campaign_id.contains("c1b"),
+            "the older branch won: {cs:?}"
+        );
+        let groups = model_groups(&cs);
+        assert_eq!(groups[0].careers.len(), 1, "one career in the group");
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let results = read(&out.join("results.html"));
+        assert!(
+            results.contains("<th>Careers</th><td>1</td>"),
+            "results counts one career: {results}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R110 P2: the results page keys its rows by model, harness and effort;
+    /// two configurations of one model get separate metric, rank and
+    /// head-to-head rows rather than one merged row.
+    #[test]
+    fn r110_p2_model_key_harness_effort() {
+        let (base, runs, out) = fixture("r110p2key");
+        for c in 0..3 {
+            let prefix = format!("a{c}");
+            career(&runs, &prefix, "m", [2.5; 4], [0.01; 4]);
+            for phase in 1..=4 {
+                set_phase_harness(&runs, &prefix, phase, "omp");
+            }
+        }
+        for c in 0..3 {
+            let prefix = format!("b{c}");
+            career(&runs, &prefix, "m", [5.0; 4], [0.03; 4]);
+            for phase in 1..=4 {
+                set_phase_harness(&runs, &prefix, phase, "opencode");
+            }
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let results = read(&out.join("results.html"));
+        let metrics_at = pos(&results, "Cost and robustness");
+        let metrics = &results[metrics_at..];
+        let metrics = &metrics[..metrics.find("</table>").unwrap()];
+        assert_eq!(
+            metrics.matches("title=\"m\"").count(),
+            2,
+            "one metrics row per model/harness/effort key: {metrics}"
+        );
+        assert!(metrics.contains("harness omp"), "{metrics}");
+        assert!(metrics.contains("harness opencode"), "{metrics}");
+        let h2h = &results[pos(&results, "<section id=\"head-to-head\">")..];
+        let h2h = &h2h[..h2h.find("</section>").unwrap()];
+        assert_eq!(
+            h2h.matches("title=\"m\"").count(),
+            2,
+            "head-to-head compares the two keys: {h2h}"
+        );
+        let ranks = &results[pos(&results, "<section id=\"ranks\">")..];
+        let ranks = &ranks[..ranks.find("</section>").unwrap()];
+        assert_eq!(
+            ranks.matches("title=\"m\"").count(),
+            2,
+            "ranks lists the two keys: {ranks}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R110 P2: the archived .45 page carries its own version's career count
+    /// and regression count, never the current-version careers.
+    #[test]
+    fn r110_p2_archived_page_own_counts() {
+        let (base, runs, out) = fixture("r110p2archive");
+        for c in 0..2 {
+            let prefix = format!("old{c}");
+            career(&runs, &prefix, "oldmodel", [1.0; 4], [0.01; 4]);
+            for phase in 1..=4 {
+                set_phase_rules(&runs, &prefix, phase, "2026-10-19.45");
+            }
+        }
+        for c in 0..3 {
+            let prefix = format!("new{c}");
+            career(&runs, &prefix, "newmodel", [2.5; 4], [0.01; 4]);
+        }
+        // A current-version failed attempt that broke an earlier ticket.
+        let path = runs.join("campaign_new0_p2/campaign.json");
+        let mut v: Value = serde_json::from_str(&read(&path)).unwrap();
+        let mut failed = stage(9);
+        failed["passed"] = serde_json::json!(false);
+        failed["regressed"] = serde_json::json!([7]);
+        v["stages"].as_array_mut().unwrap().push(failed);
+        fs::write(&path, v.to_string()).unwrap();
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let archived = read(&out.join("results-45.html"));
+        assert!(
+            archived.contains("<th>Careers</th><td>2</td>"),
+            "archived page career count: {archived}"
+        );
+        assert!(
+            archived.contains("No ranked career recorded a regression"),
+            "archived page picked up current-version regressions: {archived}"
+        );
+        assert!(
+            !archived.contains("failed attempt(s) broke an earlier ticket"),
+            "archived page counted current-version regressions: {archived}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R110 P2: variance_rows reports one row per metric it can measure
+    /// from the page's groups.
+    #[test]
+    fn r110_p2_variance_rows_per_metric() {
+        let (base, runs, out) = fixture("r110p2variance");
+        for (mi, model) in ["A", "B"].iter().enumerate() {
+            for c in 0..3 {
+                let prefix = format!("{model}{c}");
+                let pts = 2.0 + mi as f64 + c as f64 * 0.5;
+                let cost = 0.01 + c as f64 * 0.01;
+                career(&runs, &prefix, model, [pts; 4], [cost; 4]);
+                let start = format!("2026-10-27T0{}:00:00Z", c);
+                let end = format!("2026-10-27T0{}:30:00Z", 1 + c);
+                for phase in 1..=4 {
+                    set_phase_times(&runs, &prefix, phase, &start, &end);
+                    set_turns(&runs, &prefix, phase, &[1, 2, 3, 4, 5, 6, 7]);
+                }
+                set_tokens(
+                    &runs,
+                    &prefix,
+                    1,
+                    0,
+                    100,
+                    0,
+                    10 + (mi * 3 + c) as u64 * 10,
+                    110 + (mi * 3 + c) as u64 * 10,
+                );
+                set_career_perf(
+                    &runs,
+                    &prefix,
+                    1.0 + mi as f64 * 0.1 + c as f64 * 0.02,
+                    serde_json::json!([]),
+                );
+            }
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let results = read(&out.join("results.html"));
+        let var = &results[pos(&results, "<section id=\"variance\">")..];
+        let var = &var[..var.find("</section>").unwrap()];
+        for metric in ["points", "perf", "$", "duration", "turns"] {
+            assert!(
+                var.contains(&format!("<td>{metric}</td>")),
+                "variance row for {metric}: {var}"
+            );
+        }
         let _ = fs::remove_dir_all(&base);
     }
 
