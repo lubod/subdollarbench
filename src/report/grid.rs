@@ -92,6 +92,12 @@ pub struct CareerCell {
     pub stage_records: Vec<StageRecord>,
     pub ladder: Vec<LadderEntry>,
     pub key: BoardSortKey,
+    /// R110 P3: a ledger `ended` marker (or a harness-fault hidden successor)
+    /// stopped this career after phase N; it is listed unranked with a note.
+    pub ended_after: Option<u32>,
+    pub unranked_note: Option<String>,
+    /// R110 P3: a career whose only phase is a hidden harness fault.
+    pub harness_fault_only: bool,
 }
 
 impl CareerCell {
@@ -662,6 +668,263 @@ fn career_from_leaf(leaf: &RawCell, cells: &[&RawCell]) -> CareerCell {
         stage_records,
         ladder,
         key,
+        ended_after: None,
+        unranked_note: None,
+        harness_fault_only: false,
+    }
+}
+
+/// R110 P3: a cell hidden as a non-result. Its marker text and
+/// `harness_fault` say whether it was a harness fault.
+#[derive(Debug, Clone)]
+struct HiddenCell {
+    name: String,
+    rollup: Value,
+    phase: Option<u32>,
+    chain_from: Option<String>,
+    career_cells: Vec<String>,
+    model: String,
+    harness: String,
+    effort: String,
+    rules: String,
+    harness_fault: Option<String>,
+    hidden_text: String,
+    rehearsal: bool,
+    smoke: bool,
+}
+
+impl HiddenCell {
+    fn is_harness_fault(&self) -> bool {
+        self.harness_fault.is_some() || self.hidden_text.to_lowercase().contains("harness fault")
+    }
+}
+
+fn hidden_cells(runs_dir: &str) -> Vec<HiddenCell> {
+    let runs = Path::new(runs_dir);
+    let Ok(rd) = fs::read_dir(runs) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !name.starts_with("campaign_") || !e.path().is_dir() {
+            continue;
+        }
+        let hidden_path = e.path().join(".portal_hidden");
+        if !hidden_path.is_file() {
+            continue;
+        }
+        let status = read_json(&e.path().join("status.json"));
+        let Some(rollup) = read_json(&e.path().join("campaign.json")).or_else(|| {
+            status
+                .as_ref()
+                .and_then(|s| s.get("rollup").cloned())
+                .filter(|v| !v.is_null())
+        }) else {
+            continue;
+        };
+        let hidden_text = fs::read_to_string(&hidden_path).unwrap_or_default();
+        let parsed: Option<CampaignRollup> = serde_json::from_value(rollup.clone()).ok();
+        let phase = rollup["phase"]
+            .as_u64()
+            .map(|p| p as u32)
+            .or_else(|| parsed.as_ref().and_then(|r| r.phase));
+        let chain_from = rollup["chain_from"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| parsed.as_ref().and_then(|r| r.chain_from.clone()));
+        let career_cells = rollup["career"]["cells"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let harness_fault = rollup["harness_fault"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                rollup["harness_fault"]
+                    .is_object()
+                    .then(|| "harness fault".to_string())
+            })
+            .or_else(|| {
+                status
+                    .as_ref()
+                    .and_then(|s| s.get("harness_fault"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            });
+        out.push(HiddenCell {
+            name,
+            model: rollup["model"].as_str().unwrap_or("?").to_string(),
+            harness: rollup["harness"].as_str().unwrap_or("?").to_string(),
+            effort: rollup["effort"].as_str().unwrap_or("").to_string(),
+            rules: rollup["rules_version"].as_str().unwrap_or("").to_string(),
+            rehearsal: rollup["rehearsal"].as_bool().unwrap_or(false),
+            smoke: rollup["smoke"].as_bool().unwrap_or(false),
+            phase,
+            chain_from,
+            career_cells,
+            harness_fault,
+            hidden_text,
+            rollup,
+        });
+    }
+    out
+}
+
+/// R110 P3: read the grid ledgers' `ended` rows. `grid-decide.sh end`
+/// writes `<career> <model> <last_ok+1> — 0 0 ended ...` and keeps the
+/// career's ok rows; map the ended career to its last ok phase cell.
+fn ledger_ended_markers(runs_dir: &str) -> Vec<(Option<String>, String, u32)> {
+    let runs = Path::new(runs_dir);
+    let Ok(rd) = fs::read_dir(runs) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let fname = e.file_name().to_string_lossy().to_string();
+        if !fname.starts_with(".grid") || !fname.ends_with(".tsv") || !e.path().is_file() {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(e.path()) else {
+            continue;
+        };
+        let mut lines = text.lines();
+        let Some(header) = lines.next() else {
+            continue;
+        };
+        let cols: Vec<&str> = header.split('\t').collect();
+        let idx = |name: &str, default: usize| {
+            cols.iter()
+                .position(|c| c.trim() == name)
+                .unwrap_or(default)
+        };
+        let (ci, mi, pi, cid_i, si) = (
+            idx("career", 0),
+            idx("model", 1),
+            idx("phase", 2),
+            idx("campaign_id", 4),
+            idx("stop", 7),
+        );
+        let rows: Vec<Vec<&str>> = lines
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.split('\t').collect())
+            .collect();
+        for (ri, row) in rows.iter().enumerate() {
+            let get = |i: usize| row.get(i).copied().unwrap_or("");
+            if get(si) != "ended" {
+                continue;
+            }
+            let career = get(ci);
+            let model = get(mi);
+            let ended_phase = get(pi).parse::<u32>().unwrap_or(0);
+            let mut best: Option<(u32, String)> = None;
+            for (rj, prev) in rows.iter().enumerate() {
+                if rj == ri {
+                    continue;
+                }
+                let pg = |i: usize| prev.get(i).copied().unwrap_or("");
+                if pg(ci) != career || pg(mi) != model || pg(si) != "ok" {
+                    continue;
+                }
+                let Some(p) = pg(pi).parse::<u32>().ok() else {
+                    continue;
+                };
+                if ended_phase > 0 && p >= ended_phase {
+                    continue;
+                }
+                let cid = pg(cid_i).to_string();
+                if cid.is_empty() || cid == "—" {
+                    continue;
+                }
+                if best.as_ref().is_none_or(|(bp, _)| p > *bp) {
+                    best = Some((p, cid));
+                }
+            }
+            let last_ok = best
+                .as_ref()
+                .map(|(p, _)| *p)
+                .unwrap_or_else(|| ended_phase.saturating_sub(1));
+            out.push((best.map(|(_, cid)| cid), model.to_string(), last_ok));
+        }
+    }
+    out
+}
+
+fn hidden_placeholder(h: &HiddenCell) -> CareerCell {
+    let spec_loaded = campaign::load_campaign(h.rollup["name"].as_str().unwrap_or("sdb-sql")).ok();
+    let spec = spec_loaded.as_ref().map(|l| &l.spec);
+    let phase_total = if h.phase.is_some() {
+        total_phases(spec)
+    } else {
+        0
+    };
+    let max_points = if phase_total > 0 {
+        spec.map(total_points).unwrap_or(CAREER_MAX_POINTS)
+    } else {
+        CAREER_MAX_POINTS
+    };
+    let finished_at = h.rollup["finished_at"].as_str().unwrap_or("").to_string();
+    let started = h.rollup["started_at"].as_str().unwrap_or("").to_string();
+    let cells = if h.career_cells.is_empty() {
+        vec![h.name.clone()]
+    } else {
+        h.career_cells.clone()
+    };
+    CareerCell {
+        campaign_id: h.name.clone(),
+        cells,
+        model: h.model.clone(),
+        harness: h.harness.clone(),
+        effort: h.effort.clone(),
+        phase: h.phase,
+        phase_total,
+        finished: false,
+        rehearsal: h.rehearsal,
+        smoke: h.smoke,
+        state: "harness fault".to_string(),
+        reached: None,
+        regression_free: 0,
+        points: 0.0,
+        max_points,
+        rules: h.rules.clone(),
+        sqlite_version: h.rollup["sqlite_version"].as_str().map(str::to_string),
+        cap_price_basis: h.rollup["cap_price_basis"].as_str().map(str::to_string),
+        sandbox_image: h.rollup["sandbox_image"].as_str().map(str::to_string),
+        price_row_sha: h.rollup["price_row_sha"].as_str().map(str::to_string),
+        fingerprints: Vec::new(),
+        perf: None,
+        cost: 0.0,
+        billed: None,
+        model_billed: None,
+        over_budget: false,
+        cap_reached: false,
+        over_wall: false,
+        updated: finished_at.clone(),
+        started,
+        finished_at,
+        wall_seconds: 0.0,
+        agent_seconds: 0.0,
+        turns: 0,
+        tokens: None,
+        stage_records: Vec::new(),
+        ladder: Vec::new(),
+        key: BoardSortKey {
+            live: false,
+            current_rules: campaign::is_current_rules(&h.rules),
+            points: 0.0,
+            perf: None,
+            per_dollar: None,
+            cost: 0.0,
+        },
+        ended_after: None,
+        unranked_note: Some("not scored: harness fault".to_string()),
+        harness_fault_only: true,
     }
 }
 
@@ -819,6 +1082,88 @@ pub fn careers(runs_dir: &str) -> Vec<CareerCell> {
         let cells = chain_for(leaf, &by_name);
         out.push(career_from_leaf(leaf, &cells));
     }
+    // R110 P3: mark ended careers from the ledger's `ended` rows and from
+    // a hidden harness-fault successor of a stopped visible career. The
+    // hidden phase stays out of the points (its parent leaf is shown).
+    let mut hidden = hidden_cells(runs_dir);
+    if !hidden.is_empty() {
+        for c in &mut out {
+            if c.finished || c.rehearsal || c.smoke || c.state == "running" {
+                continue;
+            }
+            let Some(phase) = c.phase else {
+                continue;
+            };
+            if hidden.iter().any(|h| {
+                h.is_harness_fault()
+                    && h.chain_from.as_deref() == Some(c.campaign_id.as_str())
+                    && h.phase.unwrap_or(0) > phase
+            }) {
+                c.ended_after = Some(phase);
+                c.unranked_note = Some(format!("ended after phase {phase} (operator)"));
+            }
+        }
+    }
+    for (leaf_cid, model, last_ok) in ledger_ended_markers(runs_dir) {
+        let mut matched = false;
+        for c in &mut out {
+            if c.finished || c.rehearsal || c.smoke || c.ended_after.is_some() {
+                continue;
+            }
+            let hit = match &leaf_cid {
+                Some(cid) => c.campaign_id == *cid || c.cells.iter().any(|x| x == cid),
+                None => c.model == model && c.phase == Some(last_ok) && c.state != "running",
+            };
+            if hit {
+                c.ended_after = Some(last_ok);
+                c.unranked_note = Some(format!("ended after phase {last_ok} (operator)"));
+                matched = true;
+            }
+        }
+        if !matched && leaf_cid.is_some() {
+            // The last ok cell may not be the leaf any more (a hidden
+            // successor was removed): match the model and phase instead.
+            for c in &mut out {
+                if c.finished || c.rehearsal || c.smoke || c.ended_after.is_some() {
+                    continue;
+                }
+                if c.model == model && c.phase == Some(last_ok) && c.state != "running" {
+                    c.ended_after = Some(last_ok);
+                    c.unranked_note = Some(format!("ended after phase {last_ok} (operator)"));
+                }
+            }
+        }
+    }
+    // A career whose only phase is hidden as a harness fault is listed as
+    // not scored, with no points. A hidden phase that belongs to a visible
+    // chain is not a separate career.
+    let raw_names: HashSet<&str> = raw.iter().map(|c| c.name.as_str()).collect();
+    let hidden_referenced: HashSet<String> =
+        hidden.iter().filter_map(|h| h.chain_from.clone()).collect();
+    let hidden_names: HashSet<String> = hidden.iter().map(|h| h.name.clone()).collect();
+    let mut hidden_only: Vec<CareerCell> = Vec::new();
+    hidden.retain(|h| !hidden_referenced.contains(&h.name));
+    for h in &hidden {
+        if !h.is_harness_fault() || h.rehearsal || h.smoke {
+            continue;
+        }
+        let mut chain_cells: HashSet<String> = h.career_cells.iter().cloned().collect();
+        chain_cells.insert(h.name.clone());
+        if let Some(p) = &h.chain_from {
+            chain_cells.insert(p.clone());
+        }
+        if chain_cells
+            .iter()
+            .any(|n| raw_names.contains(n.as_str()) || hidden_names.contains(n) && n != &h.name)
+        {
+            continue;
+        }
+        if hidden_only.iter().any(|c| c.campaign_id == h.name) {
+            continue;
+        }
+        hidden_only.push(hidden_placeholder(h));
+    }
+    out.extend(hidden_only);
     // R85 F2: attach the whole-model bills from runs/billed-models.json.
     let file = crate::report::billed::load(Path::new(runs_dir));
     let by_model: HashMap<String, f64> = file
@@ -1868,6 +2213,83 @@ fn bill_explanation(items: &[String], unbilled: &[String]) -> String {
     s
 }
 
+/// R110 P3: current-rule ended, incomplete and not-scored careers listed
+/// outside the ranking. Running careers stay a banner count only.
+fn unranked_entries<'a>(cells: &'a [CareerCell], page_rules: &str) -> Vec<&'a CareerCell> {
+    cells
+        .iter()
+        .filter(|c| {
+            c.rules == page_rules
+                && !c.finished
+                && !c.rehearsal
+                && !c.smoke
+                && (c.unranked_note.is_some() || c.harness_fault_only || c.ended_after.is_some())
+        })
+        .collect()
+}
+
+fn unranked_reason(c: &CareerCell) -> String {
+    if let Some(note) = &c.unranked_note {
+        return note.clone();
+    }
+    match (c.phase, c.phase_total) {
+        (Some(p), t) if t > 0 => format!("incomplete: phase {p} of {t}"),
+        (Some(p), _) => format!("incomplete: phase {p}"),
+        _ => "incomplete".to_string(),
+    }
+}
+
+fn unranked_phases(c: &CareerCell) -> String {
+    let total = if c.phase_total > 0 { c.phase_total } else { 4 };
+    if c.harness_fault_only {
+        return match c.phase {
+            Some(p) => format!("phase {p} hidden"),
+            None => "hidden".to_string(),
+        };
+    }
+    match (&c.ended_after, c.phase) {
+        (Some(p), _) if *p > 1 => format!("1-{p} of {total}"),
+        (Some(p), _) => format!("{p} of {total}"),
+        (None, Some(p)) => format!("{p} of {total}"),
+        (None, None) => "—".to_string(),
+    }
+}
+
+fn unranked_section(
+    cells: &[CareerCell],
+    page_rules: &str,
+    colours: &HashMap<String, &'static str>,
+) -> String {
+    let entries = unranked_entries(cells, page_rules);
+    if entries.is_empty() {
+        return String::new();
+    }
+    let mut rows = String::new();
+    for c in entries {
+        let points = if c.harness_fault_only {
+            "—".to_string()
+        } else {
+            fmt_pts(c.points)
+        };
+        let model = c.model.strip_prefix("openrouter/").unwrap_or(&c.model);
+        rows.push_str(&format!(
+            "<tr class=\"unranked-row\" data-model=\"{}\" data-campaign=\"{}\"><td title=\"{}\">{}<b title=\"{}\">{}</b></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
+            esc(&c.model),
+            esc(&c.campaign_id),
+            esc(&c.campaign_id),
+            swatch(&c.model, colours),
+            esc(&c.model),
+            esc(model),
+            esc(&unranked_phases(c)),
+            esc(&points),
+            esc(&unranked_reason(c))
+        ));
+    }
+    format!(
+        "<section id=\"unranked\" class=\"unranked\"><h2>Unranked careers</h2><div class=\"mut\">Ended, incomplete and not-scored careers are listed here with their phases and points; they are never ranked.</div><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th class=\"num\">Phases</th><th class=\"num\">Points</th><th>Note</th></tr></thead><tbody>{rows}</tbody></table></div></section>"
+    )
+}
+
 fn model_row(
     cells: &[CareerCell],
     g: &ModelGroup,
@@ -2052,7 +2474,14 @@ fn render_board(cells: &[CareerCell]) -> String {
     // cell is a footnote under the table, not a row.
     let unfinished_current: Vec<&CareerCell> = cells
         .iter()
-        .filter(|c| !c.finished && c.key.current_rules && !c.rehearsal && !c.smoke)
+        .filter(|c| {
+            !c.finished
+                && c.key.current_rules
+                && !c.rehearsal
+                && !c.smoke
+                && !c.harness_fault_only
+                && c.ended_after.is_none()
+        })
         .collect();
     let marked: Vec<&CareerCell> = cells
         .iter()
@@ -2136,6 +2565,11 @@ fn render_board(cells: &[CareerCell]) -> String {
         h.push_str(&format!("<div class=\"mut note\">{note}</div>"));
     }
     h.push_str(&earlier_section(cells, &groups, &colours));
+    h.push_str(&unranked_section(
+        cells,
+        crate::report::rules::RULES_VERSION,
+        &colours,
+    ));
     let model_costs: Vec<(ModelCost, Vec<&CareerCell>)> = groups
         .iter()
         .filter(|g| g.current)
@@ -2159,7 +2593,7 @@ fn render_board(cells: &[CareerCell]) -> String {
         }
     }
     let bill_note = bill_explanation(&bill_items, &unbilled_items);
-    h.push_str(&format!("<section class=\"methodology\"><h2>How this board is ranked</h2><ul><li><b>Careers</b>: a career is 4 phases and 21 tickets (0-20); one row per leaf phase cell of a chain. A model's row is its <b>median career</b> by the one shared board order; the best and worst careers are named next to it and the full set sits in <b>×N careers ▸</b>.</li><li><b>Points</b>: difficulty-weighted score. On equal points the <b>Perf</b> score decides (higher first; a career with no score ranks below one with a score), then <b>Pts / $</b> divides by effective spend. The perf contract is ticket 0's <a href=\"https://github.com/lubod/subdollarbench/blob/master/campaigns/sdb-sql/stages/0_genesis/prompt.md\">Performance section</a>; hover a Perf badge for each workload's reference, candidate, ratio and any floor.</li><li><b>Rank</b>: <code>#1</code> with a <code>70%</code> badge means the model holds rank 1 in 70% of all combinations of one career per model, ranked by the board order (points, then perf, then points per dollar); hover the badge for the full distribution. <code>=</code> marks two models that most likely share a rank.</li><li>Only the current rule set is shown. A career still running is counted in the in-progress banner, never shown as a row; a $0 rehearsal is a footnote.</li><li>Hidden, poisoned and harness-fault cells are never published. The ladder squares merge each phase cell's own tickets; the legend sits under the table.</li><li>{bill_note}</li></ul></section>"));
+    h.push_str(&format!("<section class=\"methodology\"><h2>How this board is ranked</h2><ul><li><b>Careers</b>: a career is 4 phases and 21 tickets (0-20); one row per leaf phase cell of a chain. A model's row is its <b>median career</b> by the one shared board order; the best and worst careers are named next to it and the full set sits in <b>×N careers ▸</b>.</li><li><b>Points</b>: difficulty-weighted score. On equal points the <b>Perf</b> score decides (higher first; a career with no score ranks below one with a score), then <b>Pts / $</b> divides by effective spend. The perf contract is ticket 0's <a href=\"https://github.com/lubod/subdollarbench/blob/master/campaigns/sdb-sql/stages/0_genesis/prompt.md\">Performance section</a>; hover a Perf badge for each workload's reference, candidate, ratio and any floor.</li><li><b>Rank</b>: <code>#1</code> with a <code>70%</code> badge means the model holds rank 1 in 70% of all combinations of one career per model, ranked by the board order (points, then perf, then points per dollar); hover the badge for the full distribution. <code>=</code> marks two models that most likely share a rank.</li><li>Only the current rule set is shown. A career still running is counted in the in-progress banner, never shown as a row; a $0 rehearsal is a footnote. An ended or incomplete career is listed under Unranked careers with its phases, points and note, never ranked.</li><li>Hidden, poisoned and harness-fault cells stay out of the points; a career whose only phase is a harness fault is listed as not scored, with no points. The ladder squares merge each phase cell's own tickets; the legend sits under the table.</li><li>{bill_note}</li></ul></section>"));
     h.push_str(&footer_html(&now, crate::report::rules::RULES_VERSION));
     h.push_str("</main></body></html>");
     h
@@ -3487,6 +3921,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
         ));
     }
     h.push_str("</tbody></table></div></section>");
+    h.push_str(&unranked_section(cells, page_rules, &colours));
     h.push_str(&footer_html(
         &chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string(),
         page_rules,
@@ -3623,9 +4058,28 @@ pub fn export(runs_dir: &str, out: &str) -> Result<PortalSummary> {
             })
         })
         .collect();
+    let unranked_json: Vec<Value> = unranked_entries(&cells, crate::report::rules::RULES_VERSION)
+        .into_iter()
+        .map(|c| {
+            serde_json::json!({
+                "model": c.model,
+                "harness": c.harness,
+                "effort": c.effort,
+                "campaign_id": c.campaign_id,
+                "phase": c.phase,
+                "phase_total": c.phase_total,
+                "phases": unranked_phases(c),
+                "points": if c.harness_fault_only { None } else { Some(c.points) },
+                "note": unranked_reason(c),
+                "ended": c.ended_after.is_some(),
+                "harness_fault": c.harness_fault_only,
+            })
+        })
+        .collect();
     let meta = serde_json::json!({
         "rules_version": ranked.iter().map(|c| c.rules.as_str()).find(|r| !r.is_empty()).unwrap_or(crate::report::rules::RULES_VERSION),
         "model_costs": model_costs_json,
+        "unranked_careers": unranked_json,
         "current_rules": crate::report::rules::RULES_VERSION,
         "ranked_rules": ranked_rules,
         "ranked_models": ranked_models,
@@ -6627,6 +7081,258 @@ mod tests {
                 "variance row for {metric}: {var}"
             );
         }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R110 P3: minimax's .56 career (phases 1-2, then the ledger's ended
+    /// marker) appears unranked with 13.2 points and the ended note.
+    #[test]
+    fn r110_p3_ended_career_listed() {
+        let (base, runs, out) = fixture("r110p3ended");
+        let model = "openrouter/minimax/minimax-m3.1-flash";
+        write_phase(
+            &runs,
+            "mini",
+            model,
+            1,
+            None,
+            &["campaign_mini_p1".into()],
+            &[0, 1, 2, 3, 4, 5, 6],
+            0.0,
+            0.09,
+            "done",
+            13.2,
+            1.02,
+        );
+        write_phase(
+            &runs,
+            "mini",
+            model,
+            2,
+            Some("campaign_mini_p1"),
+            &["campaign_mini_p1".into(), "campaign_mini_p2".into()],
+            &[7, 8, 9, 10],
+            13.2,
+            0.93,
+            "done",
+            13.2,
+            1.02,
+        );
+        let ledger = concat!(
+            "career\tmodel\tphase\tworker\tcampaign_id\tpoints\tcost_usd\tstop\tts\tharness\tbilled_usd\n",
+            "3\t", "openrouter/minimax/minimax-m3.1-flash", "\t1\t1\tcampaign_mini_p1\t0.0\t0.09\tok\t2026-12-13T15:16:40Z\topencode\t0.09\n",
+            "3\t", "openrouter/minimax/minimax-m3.1-flash", "\t2\t2\tcampaign_mini_p2\t13.2\t0.93\tok\t2026-12-14T18:01:47Z\topencode\t0.93\n",
+            "3\t", "openrouter/minimax/minimax-m3.1-flash", "\t3\t\t—\t0\t0.00000000\tended\t2026-12-16T06:07:30Z\topencode\t0.0\n"
+        );
+        fs::write(runs.join(".grid-v56-lineup-ledger.tsv"), ledger).unwrap();
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        for page in ["index.html", "results.html"] {
+            let html = read(&out.join(page));
+            let at = pos(&html, "class=\"unranked-row\"");
+            let row = &html[at..at + html[at..].find("</tr>").unwrap()];
+            assert!(row.contains("minimax-m3.1-flash"), "{page}: {row}");
+            assert!(row.contains("1-2 of 4"), "{page}: {row}");
+            assert!(row.contains(">13.2<"), "{page}: {row}");
+            assert!(
+                row.contains("ended after phase 2 (operator)"),
+                "{page}: {row}"
+            );
+            assert!(
+                !row.contains("class=\"rank\""),
+                "an unranked career got a rank: {row}"
+            );
+        }
+        let board = read(&out.join("index.html"));
+        assert!(
+            !board
+                .contains("class=\"model-row\"><td class=\"num col-rank\"><div class=\"rank\">#1"),
+            "minimax was ranked: {board}"
+        );
+        let meta: Value = serde_json::from_str(&read(&out.join("grid.json"))).unwrap();
+        assert!(
+            !meta["ranked_models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m == "openrouter/minimax/minimax-m3.1-flash"),
+            "{meta}"
+        );
+        let u = meta["unranked_careers"].as_array().unwrap();
+        let e = u
+            .iter()
+            .find(|v| v["campaign_id"] == "campaign_mini_p2")
+            .expect("ended career in grid.json");
+        assert_eq!(e["points"], 13.2, "{e}");
+        assert_eq!(e["note"], "ended after phase 2 (operator)", "{e}");
+        assert_eq!(e["ended"], true, "{e}");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R110 P3: the real minimax shape without a ledger ended row still
+    /// reports ended after phase 2 when its next phase is hidden as a
+    /// harness fault; the hidden phase's points are excluded.
+    #[test]
+    fn r110_p3_ended_via_hidden_successor() {
+        let (base, runs, out) = fixture("r110p3continued");
+        let model = "openrouter/minimax/minimax-m3.1-flash";
+        write_phase(
+            &runs,
+            "mini",
+            model,
+            1,
+            None,
+            &["campaign_mini_p1".into()],
+            &[0, 1, 2, 3, 4, 5, 6],
+            0.0,
+            0.09,
+            "done",
+            13.2,
+            1.02,
+        );
+        write_phase(
+            &runs,
+            "mini",
+            model,
+            2,
+            Some("campaign_mini_p1"),
+            &["campaign_mini_p1".into(), "campaign_mini_p2".into()],
+            &[7, 8, 9, 10],
+            13.2,
+            0.93,
+            "done",
+            13.2,
+            1.02,
+        );
+        write_phase(
+            &runs,
+            "mini",
+            model,
+            3,
+            Some("campaign_mini_p2"),
+            &[
+                "campaign_mini_p1".into(),
+                "campaign_mini_p2".into(),
+                "campaign_mini_p3".into(),
+            ],
+            &[11, 12, 13, 14, 15],
+            10.0,
+            0.5,
+            "done",
+            23.2,
+            1.52,
+        );
+        let p3 = runs.join("campaign_mini_p3");
+        fs::write(
+            p3.join(".portal_hidden"),
+            "stop: harness fault (ticket 15); rerun on the operator's word\n",
+        )
+        .unwrap();
+        for file in ["campaign.json", "status.json"] {
+            let path = p3.join(file);
+            let mut v: Value = serde_json::from_str(&read(&path)).unwrap();
+            let rollup = if file == "status.json" {
+                v.get_mut("rollup").unwrap()
+            } else {
+                &mut v
+            };
+            rollup["harness_fault"] = serde_json::json!("ticket 15: infrastructure error");
+            fs::write(path, v.to_string()).unwrap();
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let board = read(&out.join("index.html"));
+        let at = pos(&board, "class=\"unranked-row\"");
+        let row = &board[at..at + board[at..].find("</tr>").unwrap()];
+        assert!(row.contains(">13.2<"), "{row}");
+        assert!(row.contains("ended after phase 2 (operator)"), "{row}");
+        assert!(
+            !board.contains(">23.2<"),
+            "hidden phase points leaked: {board}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R110 P3: a career whose only phase is hidden as a harness fault
+    /// (qwen3.8, nemotron) is listed as not scored, with no points.
+    #[test]
+    fn r110_p3_hidden_fault_only_listed() {
+        let (base, runs, out) = fixture("r110p3hidden");
+        for (prefix, model) in [
+            ("qw", "openrouter/qwen/qwen3.8-flash"),
+            ("ne", "openrouter/nvidia/nemotron-3.5-super-vl"),
+        ] {
+            write_phase(
+                &runs,
+                prefix,
+                model,
+                1,
+                None,
+                &[format!("campaign_{prefix}_p1")],
+                &[0, 1, 2, 3, 4, 5, 6],
+                0.0,
+                0.05,
+                "done",
+                0.0,
+                0.05,
+            );
+            let dir = runs.join(format!("campaign_{prefix}_p1"));
+            fs::write(
+                dir.join(".portal_hidden"),
+                "stop: harness fault (R123-4, operator \"skip\")\n",
+            )
+            .unwrap();
+            for file in ["campaign.json", "status.json"] {
+                let path = dir.join(file);
+                let mut v: Value = serde_json::from_str(&read(&path)).unwrap();
+                let rollup = if file == "status.json" {
+                    v.get_mut("rollup").unwrap()
+                } else {
+                    &mut v
+                };
+                rollup["harness_fault"] = serde_json::json!("ticket 0: infrastructure error");
+                fs::write(path, v.to_string()).unwrap();
+            }
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        for page in ["index.html", "results.html"] {
+            let html = read(&out.join(page));
+            for model in [
+                "openrouter/qwen/qwen3.8-flash",
+                "openrouter/nvidia/nemotron-3.5-super-vl",
+            ] {
+                let needle = format!("data-model=\"{model}\"");
+                let at = pos(&html, &needle);
+                let start = html[..at].rfind("<tr").unwrap();
+                let row = &html[start..start + html[start..].find("</tr>").unwrap()];
+                assert!(row.contains("not scored: harness fault"), "{page}: {row}");
+                assert!(row.contains("<td class=\"num\">—</td>"), "{page}: {row}");
+                assert!(!row.contains("0.0"), "{page}: {row}");
+            }
+        }
+        let meta: Value = serde_json::from_str(&read(&out.join("grid.json"))).unwrap();
+        assert_eq!(meta["ranked"], 0, "{meta}");
+        let u = meta["unranked_careers"].as_array().unwrap();
+        assert_eq!(u.len(), 2, "{meta}");
+        for e in u {
+            assert_eq!(e["points"], Value::Null, "{e}");
+            assert_eq!(e["note"], "not scored: harness fault", "{e}");
+            assert_eq!(e["harness_fault"], true, "{e}");
+        }
+        let incomplete: Vec<&str> = meta["incomplete_models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(
+            incomplete.contains(&"openrouter/qwen/qwen3.8-flash"),
+            "{meta}"
+        );
+        assert!(
+            incomplete.contains(&"openrouter/nvidia/nemotron-3.5-super-vl"),
+            "{meta}"
+        );
+        let board = read(&out.join("index.html"));
+        assert!(!board.contains("10.0 / 76"), "{board}");
         let _ = fs::remove_dir_all(&base);
     }
 
