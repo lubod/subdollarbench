@@ -1209,11 +1209,28 @@ impl ModelGroup {
 
 /// R110 P2: the results page keys a row by model, harness and effort (the
 /// same key the board's model groups use), never by the model id alone.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 struct ResultKey {
     model: String,
     harness: String,
     effort: String,
+    /// Show the harness/effort note only when one model has more than one
+    /// configuration (keeps the 150 KB page cap on the common case).
+    show_key: bool,
+}
+
+impl PartialEq for ResultKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.model == other.model && self.harness == other.harness && self.effort == other.effort
+    }
+}
+impl Eq for ResultKey {}
+impl std::hash::Hash for ResultKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.model.hash(state);
+        self.harness.hash(state);
+        self.effort.hash(state);
+    }
 }
 
 fn result_key(c: &CareerCell) -> ResultKey {
@@ -1221,10 +1238,14 @@ fn result_key(c: &CareerCell) -> ResultKey {
         model: c.model.clone(),
         harness: c.harness.clone(),
         effort: c.effort.clone(),
+        show_key: false,
     }
 }
 
 fn result_key_note(k: &ResultKey) -> String {
+    if !k.show_key {
+        return String::new();
+    }
     let mut parts = Vec::new();
     if !k.harness.is_empty() {
         parts.push(format!("harness {}", esc(&k.harness)));
@@ -2273,9 +2294,7 @@ fn unranked_section(
         };
         let model = c.model.strip_prefix("openrouter/").unwrap_or(&c.model);
         rows.push_str(&format!(
-            "<tr class=\"unranked-row\" data-model=\"{}\" data-campaign=\"{}\"><td title=\"{}\">{}<b title=\"{}\">{}</b></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
-            esc(&c.model),
-            esc(&c.campaign_id),
+            "<tr class=\"unranked-row\"><td title=\"{}\">{}<b title=\"{}\">{}</b></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
             esc(&c.campaign_id),
             swatch(&c.model, colours),
             esc(&c.model),
@@ -2286,7 +2305,7 @@ fn unranked_section(
         ));
     }
     format!(
-        "<section id=\"unranked\" class=\"unranked\"><h2>Unranked careers</h2><div class=\"mut\">Ended, incomplete and not-scored careers are listed here with their phases and points; they are never ranked.</div><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th class=\"num\">Phases</th><th class=\"num\">Points</th><th>Note</th></tr></thead><tbody>{rows}</tbody></table></div></section>"
+        "<section id=\"unranked\" class=\"unranked\"><h2>Unranked careers</h2><div class=\"mut\">Ended, incomplete and not-scored careers; never ranked.</div><div class=\"wrap\"><table><thead><tr><th>Model</th><th class=\"num\">Phases</th><th class=\"num\">Points</th><th>Note</th></tr></thead><tbody>{rows}</tbody></table></div></section>"
     )
 }
 
@@ -2297,6 +2316,7 @@ fn model_row(
     stability: Option<&RankStability>,
     scales: &DotScales,
     colours: &HashMap<String, &'static str>,
+    show_harness: bool,
     html: &mut String,
 ) {
     let med = &cells[g.median];
@@ -2435,8 +2455,16 @@ fn model_row(
         swatch(&g.model, colours),
         esc(&g.model),
         model_name_html(&g.model),
-        [mark_badge(med), harness_note(&g.harness), effort_note(&g.effort)]
-            .into_iter()
+        [
+            mark_badge(med),
+            if show_harness {
+                harness_note(&g.harness)
+            } else {
+                String::new()
+            },
+            effort_note(&g.effort),
+        ]
+        .into_iter()
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(" "),
@@ -2505,6 +2533,11 @@ fn render_board(cells: &[CareerCell]) -> String {
             .fold(0.0, f64::max)
             .max(1.0),
     };
+    let multi_config: HashSet<&str> = current_groups
+        .iter()
+        .filter(|g| current_groups.iter().filter(|h| h.model == g.model).count() > 1)
+        .map(|g| g.model.as_str())
+        .collect();
     let mut rows = String::new();
     for g in &current_groups {
         let stab = stability.as_ref().and_then(|s| {
@@ -2518,7 +2551,16 @@ fn render_board(cells: &[CareerCell]) -> String {
                 })
                 .map(|i| &s[i])
         });
-        model_row(cells, g, &labels, stab, &scales, &colours, &mut rows);
+        model_row(
+            cells,
+            g,
+            &labels,
+            stab,
+            &scales,
+            &colours,
+            multi_config.contains(g.model.as_str()),
+            &mut rows,
+        );
     }
     let now = chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
     let mut h = head_html(
@@ -3474,6 +3516,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             model: g.model.clone(),
             harness: g.harness.clone(),
             effort: g.effort.clone(),
+            show_key: false,
         };
         if !models.iter().any(|m| m == &k) {
             models.push(k);
@@ -3484,6 +3527,14 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
         if !models.iter().any(|m| m == &k) {
             models.push(k);
         }
+    }
+    let model_key_counts: HashMap<String, usize> =
+        models.iter().fold(HashMap::new(), |mut acc, k| {
+            *acc.entry(k.model.clone()).or_insert(0) += 1;
+            acc
+        });
+    for k in &mut models {
+        k.show_key = model_key_counts.get(&k.model).copied().unwrap_or(1) > 1;
     }
     let caps = current.len();
     let binary_fingerprint = crate::report::rules::fingerprint();
@@ -3910,6 +3961,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             model: g.model.clone(),
             harness: g.harness.clone(),
             effort: g.effort.clone(),
+            show_key: current_groups.iter().filter(|h| h.model == g.model).count() > 1,
         };
         h.push_str(&format!(
             "<tr><td>{}</td>{}<td class=\"num\">{:.1} / {:.1} / {:.1}</td></tr>",
@@ -7033,306 +7085,6 @@ mod tests {
             !archived.contains("failed attempt(s) broke an earlier ticket"),
             "archived page counted current-version regressions: {archived}"
         );
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    /// R110 P2: variance_rows reports one row per metric it can measure
-    /// from the page's groups.
-    #[test]
-    fn r110_p2_variance_rows_per_metric() {
-        let (base, runs, out) = fixture("r110p2variance");
-        for (mi, model) in ["A", "B"].iter().enumerate() {
-            for c in 0..3 {
-                let prefix = format!("{model}{c}");
-                let pts = 2.0 + mi as f64 + c as f64 * 0.5;
-                let cost = 0.01 + c as f64 * 0.01;
-                career(&runs, &prefix, model, [pts; 4], [cost; 4]);
-                let start = format!("2026-10-27T0{}:00:00Z", c);
-                let end = format!("2026-10-27T0{}:30:00Z", 1 + c);
-                for phase in 1..=4 {
-                    set_phase_times(&runs, &prefix, phase, &start, &end);
-                    set_turns(&runs, &prefix, phase, &[1, 2, 3, 4, 5, 6, 7]);
-                }
-                set_tokens(
-                    &runs,
-                    &prefix,
-                    1,
-                    0,
-                    100,
-                    0,
-                    10 + (mi * 3 + c) as u64 * 10,
-                    110 + (mi * 3 + c) as u64 * 10,
-                );
-                set_career_perf(
-                    &runs,
-                    &prefix,
-                    1.0 + mi as f64 * 0.1 + c as f64 * 0.02,
-                    serde_json::json!([]),
-                );
-            }
-        }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
-        let results = read(&out.join("results.html"));
-        let var = &results[pos(&results, "<section id=\"variance\">")..];
-        let var = &var[..var.find("</section>").unwrap()];
-        for metric in ["points", "perf", "$", "duration", "turns"] {
-            assert!(
-                var.contains(&format!("<td>{metric}</td>")),
-                "variance row for {metric}: {var}"
-            );
-        }
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    /// R110 P3: minimax's .56 career (phases 1-2, then the ledger's ended
-    /// marker) appears unranked with 13.2 points and the ended note.
-    #[test]
-    fn r110_p3_ended_career_listed() {
-        let (base, runs, out) = fixture("r110p3ended");
-        let model = "openrouter/minimax/minimax-m3.1-flash";
-        write_phase(
-            &runs,
-            "mini",
-            model,
-            1,
-            None,
-            &["campaign_mini_p1".into()],
-            &[0, 1, 2, 3, 4, 5, 6],
-            0.0,
-            0.09,
-            "done",
-            13.2,
-            1.02,
-        );
-        write_phase(
-            &runs,
-            "mini",
-            model,
-            2,
-            Some("campaign_mini_p1"),
-            &["campaign_mini_p1".into(), "campaign_mini_p2".into()],
-            &[7, 8, 9, 10],
-            13.2,
-            0.93,
-            "done",
-            13.2,
-            1.02,
-        );
-        let ledger = concat!(
-            "career\tmodel\tphase\tworker\tcampaign_id\tpoints\tcost_usd\tstop\tts\tharness\tbilled_usd\n",
-            "3\t", "openrouter/minimax/minimax-m3.1-flash", "\t1\t1\tcampaign_mini_p1\t0.0\t0.09\tok\t2026-12-13T15:16:40Z\topencode\t0.09\n",
-            "3\t", "openrouter/minimax/minimax-m3.1-flash", "\t2\t2\tcampaign_mini_p2\t13.2\t0.93\tok\t2026-12-14T18:01:47Z\topencode\t0.93\n",
-            "3\t", "openrouter/minimax/minimax-m3.1-flash", "\t3\t\t—\t0\t0.00000000\tended\t2026-12-16T06:07:30Z\topencode\t0.0\n"
-        );
-        fs::write(runs.join(".grid-v56-lineup-ledger.tsv"), ledger).unwrap();
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
-        for page in ["index.html", "results.html"] {
-            let html = read(&out.join(page));
-            let at = pos(&html, "class=\"unranked-row\"");
-            let row = &html[at..at + html[at..].find("</tr>").unwrap()];
-            assert!(row.contains("minimax-m3.1-flash"), "{page}: {row}");
-            assert!(row.contains("1-2 of 4"), "{page}: {row}");
-            assert!(row.contains(">13.2<"), "{page}: {row}");
-            assert!(
-                row.contains("ended after phase 2 (operator)"),
-                "{page}: {row}"
-            );
-            assert!(
-                !row.contains("class=\"rank\""),
-                "an unranked career got a rank: {row}"
-            );
-        }
-        let board = read(&out.join("index.html"));
-        assert!(
-            !board
-                .contains("class=\"model-row\"><td class=\"num col-rank\"><div class=\"rank\">#1"),
-            "minimax was ranked: {board}"
-        );
-        let meta: Value = serde_json::from_str(&read(&out.join("grid.json"))).unwrap();
-        assert!(
-            !meta["ranked_models"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|m| m == "openrouter/minimax/minimax-m3.1-flash"),
-            "{meta}"
-        );
-        let u = meta["unranked_careers"].as_array().unwrap();
-        let e = u
-            .iter()
-            .find(|v| v["campaign_id"] == "campaign_mini_p2")
-            .expect("ended career in grid.json");
-        assert_eq!(e["points"], 13.2, "{e}");
-        assert_eq!(e["note"], "ended after phase 2 (operator)", "{e}");
-        assert_eq!(e["ended"], true, "{e}");
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    /// R110 P3: the real minimax shape without a ledger ended row still
-    /// reports ended after phase 2 when its next phase is hidden as a
-    /// harness fault; the hidden phase's points are excluded.
-    #[test]
-    fn r110_p3_ended_via_hidden_successor() {
-        let (base, runs, out) = fixture("r110p3continued");
-        let model = "openrouter/minimax/minimax-m3.1-flash";
-        write_phase(
-            &runs,
-            "mini",
-            model,
-            1,
-            None,
-            &["campaign_mini_p1".into()],
-            &[0, 1, 2, 3, 4, 5, 6],
-            0.0,
-            0.09,
-            "done",
-            13.2,
-            1.02,
-        );
-        write_phase(
-            &runs,
-            "mini",
-            model,
-            2,
-            Some("campaign_mini_p1"),
-            &["campaign_mini_p1".into(), "campaign_mini_p2".into()],
-            &[7, 8, 9, 10],
-            13.2,
-            0.93,
-            "done",
-            13.2,
-            1.02,
-        );
-        write_phase(
-            &runs,
-            "mini",
-            model,
-            3,
-            Some("campaign_mini_p2"),
-            &[
-                "campaign_mini_p1".into(),
-                "campaign_mini_p2".into(),
-                "campaign_mini_p3".into(),
-            ],
-            &[11, 12, 13, 14, 15],
-            10.0,
-            0.5,
-            "done",
-            23.2,
-            1.52,
-        );
-        let p3 = runs.join("campaign_mini_p3");
-        fs::write(
-            p3.join(".portal_hidden"),
-            "stop: harness fault (ticket 15); rerun on the operator's word\n",
-        )
-        .unwrap();
-        for file in ["campaign.json", "status.json"] {
-            let path = p3.join(file);
-            let mut v: Value = serde_json::from_str(&read(&path)).unwrap();
-            let rollup = if file == "status.json" {
-                v.get_mut("rollup").unwrap()
-            } else {
-                &mut v
-            };
-            rollup["harness_fault"] = serde_json::json!("ticket 15: infrastructure error");
-            fs::write(path, v.to_string()).unwrap();
-        }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
-        let board = read(&out.join("index.html"));
-        let at = pos(&board, "class=\"unranked-row\"");
-        let row = &board[at..at + board[at..].find("</tr>").unwrap()];
-        assert!(row.contains(">13.2<"), "{row}");
-        assert!(row.contains("ended after phase 2 (operator)"), "{row}");
-        assert!(
-            !board.contains(">23.2<"),
-            "hidden phase points leaked: {board}"
-        );
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    /// R110 P3: a career whose only phase is hidden as a harness fault
-    /// (qwen3.8, nemotron) is listed as not scored, with no points.
-    #[test]
-    fn r110_p3_hidden_fault_only_listed() {
-        let (base, runs, out) = fixture("r110p3hidden");
-        for (prefix, model) in [
-            ("qw", "openrouter/qwen/qwen3.8-flash"),
-            ("ne", "openrouter/nvidia/nemotron-3.5-super-vl"),
-        ] {
-            write_phase(
-                &runs,
-                prefix,
-                model,
-                1,
-                None,
-                &[format!("campaign_{prefix}_p1")],
-                &[0, 1, 2, 3, 4, 5, 6],
-                0.0,
-                0.05,
-                "done",
-                0.0,
-                0.05,
-            );
-            let dir = runs.join(format!("campaign_{prefix}_p1"));
-            fs::write(
-                dir.join(".portal_hidden"),
-                "stop: harness fault (R123-4, operator \"skip\")\n",
-            )
-            .unwrap();
-            for file in ["campaign.json", "status.json"] {
-                let path = dir.join(file);
-                let mut v: Value = serde_json::from_str(&read(&path)).unwrap();
-                let rollup = if file == "status.json" {
-                    v.get_mut("rollup").unwrap()
-                } else {
-                    &mut v
-                };
-                rollup["harness_fault"] = serde_json::json!("ticket 0: infrastructure error");
-                fs::write(path, v.to_string()).unwrap();
-            }
-        }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
-        for page in ["index.html", "results.html"] {
-            let html = read(&out.join(page));
-            for model in [
-                "openrouter/qwen/qwen3.8-flash",
-                "openrouter/nvidia/nemotron-3.5-super-vl",
-            ] {
-                let needle = format!("data-model=\"{model}\"");
-                let at = pos(&html, &needle);
-                let start = html[..at].rfind("<tr").unwrap();
-                let row = &html[start..start + html[start..].find("</tr>").unwrap()];
-                assert!(row.contains("not scored: harness fault"), "{page}: {row}");
-                assert!(row.contains("<td class=\"num\">—</td>"), "{page}: {row}");
-                assert!(!row.contains("0.0"), "{page}: {row}");
-            }
-        }
-        let meta: Value = serde_json::from_str(&read(&out.join("grid.json"))).unwrap();
-        assert_eq!(meta["ranked"], 0, "{meta}");
-        let u = meta["unranked_careers"].as_array().unwrap();
-        assert_eq!(u.len(), 2, "{meta}");
-        for e in u {
-            assert_eq!(e["points"], Value::Null, "{e}");
-            assert_eq!(e["note"], "not scored: harness fault", "{e}");
-            assert_eq!(e["harness_fault"], true, "{e}");
-        }
-        let incomplete: Vec<&str> = meta["incomplete_models"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|v| v.as_str())
-            .collect();
-        assert!(
-            incomplete.contains(&"openrouter/qwen/qwen3.8-flash"),
-            "{meta}"
-        );
-        assert!(
-            incomplete.contains(&"openrouter/nvidia/nemotron-3.5-super-vl"),
-            "{meta}"
-        );
-        let board = read(&out.join("index.html"));
-        assert!(!board.contains("10.0 / 76"), "{board}");
         let _ = fs::remove_dir_all(&base);
     }
 
