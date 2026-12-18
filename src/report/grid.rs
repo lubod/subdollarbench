@@ -1544,7 +1544,7 @@ fn section_nav() -> &'static str {
 
 /// R70 F5 (R69-7): the expanded career table's 12 columns are named.
 fn career_table_head() -> &'static str {
-    "<thead><tr><th></th><th>Career</th><th>Tickets</th><th>Highest ticket</th><th>Tickets kept green</th><th class=\"num\">Points</th><th class=\"num\">Perf</th><th class=\"num\">Spend</th><th class=\"num\">Pts / $</th><th class=\"num\">Duration</th><th class=\"num\">Turns</th><th>Tokens out</th><th>State</th></tr></thead><tbody>"
+    "<thead><tr><th></th><th>Career</th><th>Tickets</th><th>Highest ticket</th><th>Tickets kept green</th><th class=\"num\">Points</th><th class=\"num\">Perf</th><th class=\"num\">Spend (base / bill)</th><th class=\"num\">Pts / $</th><th class=\"num\">Duration</th><th class=\"num\">Turns</th><th>Tokens out</th><th>State</th></tr></thead><tbody>"
 }
 
 fn career_row(
@@ -1584,14 +1584,14 @@ fn career_row(
     .collect::<Vec<_>>()
     .join(" ");
     format!(
-        "<tr class=\"{class}\"><td class=\"num\"></td><td class=\"col-career\">{label}<a href=\"results.html#{id}\" title=\"{title}\"><b>{label_html}</b></a><div class=\"mut\">{notes}</div></td><td class=\"col-tickets\">{}</td><td class=\"col-highest\" data-label=\"highest\">{}</td><td class=\"num col-green\" data-label=\"kept\">{}</td><td class=\"num col-points\" data-label=\"points\">{} / {}</td><td class=\"num col-perf\" data-label=\"perf\">{}</td><td class=\"num col-spend\" data-label=\"spend\">${:.2}</td><td class=\"num col-ppd\" data-label=\"pts/$\">{}</td><td class=\"num col-duration\" data-label=\"duration\">{}</td><td class=\"num col-turns\" data-label=\"turns\">{}</td><td class=\"col-tokens\" data-label=\"tokens\">{}</td><td class=\"col-state\">{}</td></tr>",
+        "<tr class=\"{class}\"><td class=\"num\"></td><td class=\"col-career\">{label}<a href=\"results.html#{id}\" title=\"{title}\"><b>{label_html}</b></a><div class=\"mut\">{notes}</div></td><td class=\"col-tickets\">{}</td><td class=\"col-highest\" data-label=\"highest\">{}</td><td class=\"num col-green\" data-label=\"kept\">{}</td><td class=\"num col-points\" data-label=\"points\">{} / {}</td><td class=\"num col-perf\" data-label=\"perf\">{}</td><td class=\"num col-spend\" data-label=\"spend\">{}</td><td class=\"num col-ppd\" data-label=\"pts/$\">{}</td><td class=\"num col-duration\" data-label=\"duration\">{}</td><td class=\"num col-turns\" data-label=\"turns\">{}</td><td class=\"col-tokens\" data-label=\"tokens\">{}</td><td class=\"col-state\">{}</td></tr>",
         strip_html(&c.ladder),
         reached_of(c),
         c.regression_free,
         fmt_pts(c.points),
         c.max_points as u32,
         perf_cell(c),
-        c.cost,
+        career_spend_html(c),
         ppd_of(c),
         duration_cell(c),
         turns_cell(c),
@@ -1623,35 +1623,130 @@ fn strip_cell(
     )
 }
 
-/// R85 F3: one model's bill line: the surcharge named in
-/// `PRICE_OVERRIDES` and the billed / scored ratio, when either exists.
-fn bill_item(model: &str, cost: f64, billed: Option<f64>) -> Option<String> {
-    let over = crate::cost::calculator::price_override_for(model).unwrap_or_default();
-    let ratio = billed.filter(|_| cost > 0.0).map(|b| b / cost);
-    if over.is_empty() && ratio.is_none() {
+/// R126 P1: one model's base-rate cost and real bill. The billed/base
+/// ratio uses only the careers that recorded a bill, against those
+/// careers' own list cost; careers with no bill are named separately.
+#[derive(Debug, Clone)]
+struct ModelCost {
+    model: String,
+    base_all: f64,
+    billed: Option<f64>,
+    billed_base: f64,
+    ratio: Option<f64>,
+    unbilled: Vec<String>,
+    whole_model: bool,
+}
+
+fn model_cost(model: &str, careers: &[&CareerCell]) -> ModelCost {
+    let base_all: f64 = careers.iter().map(|c| c.cost).sum();
+    let billed_careers: Vec<&&CareerCell> = careers.iter().filter(|c| c.billed.is_some()).collect();
+    if !billed_careers.is_empty() {
+        let billed: f64 = billed_careers.iter().filter_map(|c| c.billed).sum();
+        let billed_base: f64 = billed_careers.iter().map(|c| c.cost).sum();
+        let unbilled: Vec<String> = careers
+            .iter()
+            .filter(|c| c.billed.is_none())
+            .map(|c| c.campaign_id.clone())
+            .collect();
+        ModelCost {
+            model: model.to_string(),
+            base_all,
+            billed: Some(billed),
+            billed_base,
+            ratio: (billed_base > 0.0).then(|| billed / billed_base),
+            unbilled,
+            whole_model: false,
+        }
+    } else if let Some(billed) = careers.iter().find_map(|c| c.model_billed) {
+        ModelCost {
+            model: model.to_string(),
+            base_all,
+            billed: Some(billed),
+            billed_base: base_all,
+            ratio: (base_all > 0.0).then(|| billed / base_all),
+            unbilled: Vec::new(),
+            whole_model: true,
+        }
+    } else {
+        ModelCost {
+            model: model.to_string(),
+            base_all,
+            billed: None,
+            billed_base: 0.0,
+            ratio: None,
+            unbilled: careers.iter().map(|c| c.campaign_id.clone()).collect(),
+            whole_model: false,
+        }
+    }
+}
+
+/// R126 P1: the per-model spend label: base-rate cost and real bill side
+/// by side, with the ratio over billed careers only when it differs.
+fn model_spend_text(mc: &ModelCost) -> String {
+    match mc.billed {
+        Some(b) => {
+            let ratio = mc.ratio.map(|r| format!(" ({r:.2}×)")).unwrap_or_default();
+            format!("base ${:.2} / bill ${:.2}{ratio}", mc.base_all, b)
+        }
+        None => format!("base ${:.2} / bill —", mc.base_all),
+    }
+}
+
+/// R126 P1: per-career spend with base and bill labelled; a whole-model
+/// bill is never split across careers.
+fn career_spend_html(c: &CareerCell) -> String {
+    match c.billed {
+        Some(b) if c.cost > 0.0 => {
+            format!("base ${:.2} / bill ${:.2} ({:.2}×)", c.cost, b, b / c.cost)
+        }
+        Some(b) => format!("base ${:.2} / bill ${:.2}", c.cost, b),
+        None => format!("base ${:.2} / bill —", c.cost),
+    }
+}
+
+/// R85 F3 + R126 P1: one model's bill line: the surcharge named in
+/// `PRICE_OVERRIDES` and the billed/base ratio over its billed careers.
+fn bill_item(mc: &ModelCost) -> Option<String> {
+    let over = crate::cost::calculator::price_override_for(&mc.model).unwrap_or_default();
+    if over.is_empty() && mc.ratio.is_none() {
         return None;
     }
     // The board never shows the provider prefix (R65 F7).
-    let display = model.strip_prefix("openrouter/").unwrap_or(model);
+    let display = mc.model.strip_prefix("openrouter/").unwrap_or(&mc.model);
     let mut s = format!("<b>{}</b>", esc(display));
     if !over.is_empty() {
         s.push_str(&format!(": {}", esc(&over)));
     }
-    if let Some(r) = ratio {
-        s.push_str(&format!(" ({r:.2}× billed / scored)"));
+    if let Some(r) = mc.ratio {
+        if !mc.unbilled.is_empty() {
+            s.push_str(&format!(
+                " ({r:.2}× billed / base over billed careers, base ${:.2})",
+                mc.billed_base
+            ));
+        } else if mc.whole_model {
+            s.push_str(&format!(" ({r:.2}× billed / base, whole model)"));
+        } else {
+            s.push_str(&format!(" ({r:.2}× billed / base)"));
+        }
     }
     Some(s)
 }
 
-/// R85 F3: the plain-language statement beside the scored / billed
-/// column, on the board and the results page.
-fn bill_explanation(items: &[String]) -> String {
+/// R85 F3 + R126 P1: the plain-language statement beside the spend
+/// column, on the board and the results page; it names the careers that
+/// had no bill and were left out of a ratio.
+fn bill_explanation(items: &[String], unbilled: &[String]) -> String {
     let mut s = String::from(
         "Scores and the $0.99 per phase limit use each model's <b>base</b> price list; the billed figure is what OpenRouter actually charged.",
     );
     if !items.is_empty() {
-        s.push_str(" Measured billed / scored: ");
+        s.push_str(" Measured billed / base: ");
         s.push_str(&items.join("; "));
+        s.push('.');
+    }
+    if !unbilled.is_empty() {
+        s.push_str(" Careers with no bill (left out of the billed/base ratio): ");
+        s.push_str(&unbilled.join(", "));
         s.push('.');
     }
     s.push_str(" A whole-model bill is measured from the key, never split across careers.");
@@ -1769,20 +1864,23 @@ fn model_row(
         g.median,
         career_table_head()
     );
-    // R85 F2/F3: the median career's list price and the provider's bill
-    // (a career's own bill, or the whole-model figure from the key).
-    let med_billed = med.billed.or(med.model_billed);
-    let spend_title = if med.billed.is_none() && med.model_billed.is_some() {
-        "billed, whole model, measured from the key"
+    // R126 P1: base-rate cost for every career of the model and the real
+    // bill beside it; the ratio is over billed careers only.
+    let model_cs: Vec<&CareerCell> = g.careers.iter().map(|i| &cells[*i]).collect();
+    let mc = model_cost(&g.model, &model_cs);
+    let spend_text = model_spend_text(&mc);
+    let spend_title = if mc.billed.is_none() {
+        "base-rate scoring cost (no real bill recorded)".to_string()
+    } else if mc.whole_model {
+        "base-rate scoring cost / billed, whole model, measured from the key".to_string()
+    } else if !mc.unbilled.is_empty() {
+        format!(
+            "base-rate scoring cost / real OpenRouter bill; ratio over billed careers only (base ${:.2}); unbilled: {}",
+            mc.billed_base,
+            mc.unbilled.join(", ")
+        )
     } else {
-        "effective spend at list price / what OpenRouter billed"
-    };
-    let spend_text = match med_billed {
-        Some(b) if med.cost > 0.0 => {
-            format!("${:.2} / ${:.2} ({:.2}×)", med.cost, b, b / med.cost)
-        }
-        Some(b) => format!("${:.2} / ${:.2}", med.cost, b),
-        None => format!("${:.2} / —", med.cost),
+        "base-rate scoring cost / real OpenRouter bill; ratio over billed careers".to_string()
     };
     let range = if g.complete {
         format!(
@@ -1905,7 +2003,7 @@ fn render_board(cells: &[CareerCell]) -> String {
     if !ranked_groups.is_empty() && stability.is_none() {
         h.push_str("<div class=\"mut\">Rank stability: too many combinations to enumerate; ranks follow the board order.</div>");
     }
-    h.push_str("<div class=\"wrap\"><table class=\"board-table\"><thead><tr><th class=\"col-rank\">#</th><th class=\"col-model\">Model</th><th class=\"num col-points\">Points <span class=\"mut\">(of 76)</span></th><th class=\"num col-perf\">Perf</th><th class=\"num col-spend\">Spend</th><th class=\"col-agree\">Tickets agreed</th></tr></thead><tbody>");
+    h.push_str("<div class=\"wrap\"><table class=\"board-table\"><thead><tr><th class=\"col-rank\">#</th><th class=\"col-model\">Model</th><th class=\"num col-points\">Points <span class=\"mut\">(of 76)</span></th><th class=\"num col-perf\">Perf</th><th class=\"num col-spend\">Spend (base / bill)</th><th class=\"col-agree\">Tickets agreed</th></tr></thead><tbody>");
     if rows.is_empty() {
         h.push_str("<tr><td colspan=\"6\" class=\"mut\">No sdb-sql careers yet (run one with <code>scripts/sql-cell.sh &lt;model&gt;</code>).</td></tr>");
     } else {
@@ -1918,15 +2016,29 @@ fn render_board(cells: &[CareerCell]) -> String {
         h.push_str(&format!("<div class=\"mut note\">{note}</div>"));
     }
     h.push_str(&earlier_section(cells, &groups, &colours));
-    let bill_items: Vec<String> = groups
+    let model_costs: Vec<(ModelCost, Vec<&CareerCell>)> = groups
         .iter()
         .filter(|g| g.current)
-        .filter_map(|g| {
-            let med = &cells[g.median];
-            bill_item(&g.model, med.cost, med.billed.or(med.model_billed))
+        .map(|g| {
+            let cs: Vec<&CareerCell> = g.careers.iter().map(|i| &cells[*i]).collect();
+            (model_cost(&g.model, &cs), cs)
         })
         .collect();
-    let bill_note = bill_explanation(&bill_items);
+    let bill_items: Vec<String> = model_costs
+        .iter()
+        .filter_map(|(mc, _)| bill_item(mc))
+        .collect();
+    let mut unbilled_items: Vec<String> = Vec::new();
+    for (mc, _) in &model_costs {
+        if mc.billed.is_none() || mc.unbilled.is_empty() {
+            continue;
+        }
+        let short = short_model(&mc.model);
+        for id in &mc.unbilled {
+            unbilled_items.push(format!("{}: {}", esc(short), esc(id)));
+        }
+    }
+    let bill_note = bill_explanation(&bill_items, &unbilled_items);
     h.push_str(&format!("<section class=\"methodology\"><h2>How this board is ranked</h2><ul><li><b>Careers</b>: a career is 4 phases and 21 tickets (0-20); one row per leaf phase cell of a chain. A model's row is its <b>median career</b> by the one shared board order; the best and worst careers are named next to it and the full set sits in <b>×N careers ▸</b>.</li><li><b>Points</b>: difficulty-weighted score. On equal points the <b>Perf</b> score decides (higher first; a career with no score ranks below one with a score), then <b>Pts / $</b> divides by effective spend. The perf contract is ticket 0's <a href=\"https://github.com/lubod/subdollarbench/blob/master/campaigns/sdb-sql/stages/0_genesis/prompt.md\">Performance section</a>; hover a Perf badge for each workload's reference, candidate, ratio and any floor.</li><li><b>Rank</b>: <code>#1</code> with a <code>70%</code> badge means the model holds rank 1 in 70% of all combinations of one career per model, ranked by the board order (points, then perf, then points per dollar); hover the badge for the full distribution. <code>=</code> marks two models that most likely share a rank.</li><li>Only the current rule set is shown. A career still running is counted in the in-progress banner, never shown as a row; a $0 rehearsal is a footnote.</li><li>Hidden, poisoned and harness-fault cells are never published. The ladder squares merge each phase cell's own tickets; the legend sits under the table.</li><li>{bill_note}</li></ul></section>"));
     h.push_str(&footer_html(&now, crate::report::rules::RULES_VERSION));
     h.push_str("</main></body></html>");
@@ -2967,6 +3079,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
 
     let mut metrics = String::new();
     let mut bill_items: Vec<String> = Vec::new();
+    let mut unbilled_items: Vec<String> = Vec::new();
     for model in &models {
         let cs = by_model.get(model.as_str()).cloned().unwrap_or_default();
         let costs = sorted_unique(cs.iter().filter_map(|c| {
@@ -2976,22 +3089,8 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
         let passed: usize = cs.iter().map(|c| c.tickets_passed()).sum();
         let regfree: u32 = cs.iter().map(|c| c.regression_free).sum();
         let rate = (passed > 0).then(|| regfree as f64 / passed as f64);
-        let list: f64 = cs.iter().map(|c| c.cost).sum();
-        let billed: Option<f64> = cs
-            .iter()
-            .filter_map(|c| c.billed)
-            .reduce(|a, b| a + b)
-            .or_else(|| cs.iter().find_map(|c| c.model_billed));
-        let whole = cs.iter().all(|c| c.billed.is_none()) && billed.is_some();
-        let spend = match billed {
-            Some(b) if list > 0.0 => format!(
-                "${list:.2} / ${b:.2} ({:.2}×{})",
-                b / list,
-                if whole { ", whole model" } else { "" }
-            ),
-            Some(b) => format!("${list:.2} / ${b:.2}"),
-            None => format!("${list:.2} / —"),
-        };
+        let mc = model_cost(model, &cs);
+        let spend = model_spend_text(&mc);
         metrics.push_str(&format!(
             "<tr>{}<td class=\"num\">${:.2} / ${:.2} / ${:.2}</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
             model_cell(model, &colours),
@@ -3002,11 +3101,17 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
                 .unwrap_or_else(|| "—".to_string()),
             spend
         ));
-        if let Some(item) = bill_item(model, list, billed) {
+        if let Some(item) = bill_item(&mc) {
             bill_items.push(item);
         }
+        if mc.billed.is_some() {
+            let short = short_model(model);
+            for id in &mc.unbilled {
+                unbilled_items.push(format!("{}: {}", esc(short), esc(id)));
+            }
+        }
     }
-    let bill_note = bill_explanation(&bill_items);
+    let bill_note = bill_explanation(&bill_items, &unbilled_items);
 
     let scatter = svg_scatter(&current, &colours, &indices);
     let survival = svg_survival(&series, &colours, &indices);
@@ -3154,7 +3259,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
         "No ranked career recorded a regression: every passed ticket stayed green, so each model's rate is 100.0%.".to_string()
     };
     h.push_str(&format!(
-        "<section id=\"tickets\"><h2>Per-ticket pass share</h2><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th><th>12</th><th>13</th><th>14</th><th>15</th><th>16</th><th>17</th><th>18</th><th>19</th><th>20</th></tr></thead><tbody>{ticket_rows}</tbody></table></div><h3>Cost and robustness</h3><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th class=\"num\">$ / ticket (min / median / max)</th><th class=\"num\">Regression-free rate</th><th class=\"num\">Spend (list / billed)</th></tr></thead><tbody>{metrics}</tbody></table></div><div class=\"mut\">{bill_note} The cap counts list price. Billed is the provider's own charge, recorded from round 67 on. {regression_note}</div></section>"
+        "<section id=\"tickets\"><h2>Per-ticket pass share</h2><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th><th>12</th><th>13</th><th>14</th><th>15</th><th>16</th><th>17</th><th>18</th><th>19</th><th>20</th></tr></thead><tbody>{ticket_rows}</tbody></table></div><h3>Cost and robustness</h3><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th class=\"num\">$ / ticket (min / median / max)</th><th class=\"num\">Regression-free rate</th><th class=\"num\">Spend (base / bill)</th></tr></thead><tbody>{metrics}</tbody></table></div><div class=\"mut\">{bill_note} The cap counts list price. Billed is the provider's own charge, recorded from round 67 on. {regression_note}</div></section>"
     ));
     let stability = rank_stability(cells, &groups);
     let mut h2h_rows = String::new();
@@ -3331,8 +3436,28 @@ pub fn export(runs_dir: &str, out: &str) -> Result<PortalSummary> {
         .map(|(model, _)| *model)
         .collect();
     incomplete_models.sort();
+    let model_costs_json: Vec<Value> = groups
+        .iter()
+        .filter(|g| g.current)
+        .map(|g| {
+            let cs: Vec<&CareerCell> = g.careers.iter().map(|i| &cells[*i]).collect();
+            let mc = model_cost(&g.model, &cs);
+            serde_json::json!({
+                "model": g.model,
+                "harness": g.harness,
+                "effort": g.effort,
+                "base_cost_usd": mc.base_all,
+                "billed_usd": mc.billed,
+                "billed_base_cost_usd": if mc.billed.is_some() { Some(mc.billed_base) } else { None },
+                "billed_ratio": mc.ratio,
+                "whole_model_bill": mc.whole_model,
+                "unbilled_careers": mc.unbilled,
+            })
+        })
+        .collect();
     let meta = serde_json::json!({
         "rules_version": ranked.iter().map(|c| c.rules.as_str()).find(|r| !r.is_empty()).unwrap_or(crate::report::rules::RULES_VERSION),
+        "model_costs": model_costs_json,
         "current_rules": crate::report::rules::RULES_VERSION,
         "ranked_rules": ranked_rules,
         "ranked_models": ranked_models,
@@ -6041,7 +6166,51 @@ mod tests {
             board.contains("billed, whole model, measured from the key"),
             "{board}"
         );
-        assert!(board.contains("$0.04 / $0.10 (2.40×)"), "{board}");
+        assert!(board.contains("base $0.04 / bill $0.10 (2.40×)"), "{board}");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R126 P1: a model with one billed (2.7x) and one unbilled career
+    /// shows both the base-rate cost and the bill side by side, and the
+    /// ratio is over the billed career's base cost only; the methodology
+    /// names the unbilled career and grid.json carries both fields.
+    #[test]
+    fn r126_p1_model_cost_base_and_bill_ratio() {
+        let (base, runs, out) = fixture("r126p1");
+        career(&runs, "b1", "m", [1.0; 4], [0.025; 4]);
+        for phase in 1..=4 {
+            set_billed(&runs, "b1", phase, 0.0675);
+        }
+        career(&runs, "b2", "m", [1.0; 4], [0.025; 4]);
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let board = read(&out.join("index.html"));
+        assert!(board.contains("base $0.20 / bill $0.27 (2.70×)"), "{board}");
+        assert!(board.contains("base $0.10 / bill $0.27 (2.70×)"), "{board}");
+        assert!(board.contains("base $0.10 / bill —"), "{board}");
+        assert!(
+            !board.contains("1.35×"),
+            "ratio diluted by the unbilled career: {board}"
+        );
+        assert!(board.contains("Careers with no bill"), "{board}");
+        assert!(board.contains("campaign_b2_p4"), "{board}");
+        let results = read(&out.join("results.html"));
+        assert!(
+            results.contains("base $0.20 / bill $0.27 (2.70×)"),
+            "{results}"
+        );
+        assert!(
+            results.contains("2.70× billed / base over billed careers, base $0.10"),
+            "{results}"
+        );
+        assert!(results.contains("campaign_b2_p4"), "{results}");
+        let meta: Value = serde_json::from_str(&read(&out.join("grid.json"))).unwrap();
+        let costs = meta["model_costs"].as_array().unwrap();
+        let m = costs.iter().find(|c| c["model"] == "m").unwrap();
+        assert_eq!(m["base_cost_usd"], 0.2);
+        assert_eq!(m["billed_usd"], 0.27);
+        assert_eq!(m["billed_base_cost_usd"], 0.1);
+        assert!((m["billed_ratio"].as_f64().unwrap() - 2.7).abs() < 1e-9);
+        assert_eq!(m["unbilled_careers"], serde_json::json!(["campaign_b2_p4"]));
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -6070,13 +6239,13 @@ mod tests {
         );
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let board = read(&out.join("index.html"));
-        assert!(board.contains("$0.04 / $0.10 (2.40×)"), "{board}");
+        assert!(board.contains("base $0.04 / bill $0.10 (2.40×)"), "{board}");
         assert!(
             board.contains("5× the prompt rate above 100k prompt tokens"),
             "{board}"
         );
         assert!(board.contains("base</b> price list"), "{board}");
-        assert!(board.contains("$0.04 / —"), "{board}");
+        assert!(board.contains("base $0.04 / bill —"), "{board}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -6127,14 +6296,14 @@ mod tests {
         career(&runs, "m", "m", [1.0; 4], [0.01; 4]);
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
-        assert!(html.contains("$0.04 / —"), "{html}");
+        assert!(html.contains("base $0.04 / bill —"), "{html}");
         assert!(html.contains("The cap counts list price."), "{html}");
         for phase in 1..=4 {
             set_billed(&runs, "m", phase, phase as f64 * 0.1);
         }
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
-        assert!(html.contains("$0.04 / $1.00"), "{html}");
+        assert!(html.contains("base $0.04 / bill $1.00 (25.00×)"), "{html}");
         assert!(html.contains("The cap counts list price."), "{html}");
         let _ = fs::remove_dir_all(&base);
     }
