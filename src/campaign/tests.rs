@@ -4880,7 +4880,9 @@ fn r68_f4_validate_spec_lite_and_needs_errors() {
 fn r74_f1_health_from_logs() {
     let minimax = health_from_live_log(include_str!("fixtures/health/minimax-20261108-w1.txt"));
     assert_eq!(minimax.turns, 73, "minimax turns");
-    assert_eq!(minimax.tool_errors, 25, "minimax provider tool errors");
+    // R110 P5: one of the old 25 text matches was a [THOUGHT] line
+    // (candidate prose), not a provider error; 24 real provider errors.
+    assert_eq!(minimax.tool_errors, 24, "minimax provider tool errors");
     assert_eq!(minimax.ref_queries, 11, "minimax ref-sql queries");
     assert_eq!(minimax.ref_refused, 0, "minimax ref-sql refusals");
     assert!(
@@ -5051,8 +5053,9 @@ fn r102_d5_turn_secs_excludes_grading() {
     );
 }
 
-/// R102 D5: a JSON transport error event is a tool error even when its
-/// message has no "transport:" text, and one line counts once.
+/// R102 D5 + R110 P5: a JSON transport error event is a tool error even
+/// when its message has no "transport:" text, and one line counts once; a
+/// local egress-proxy error is infra, and candidate prose is not an error.
 #[test]
 fn r102_d5_transport_errors_counted() {
     let log = "\
@@ -5063,7 +5066,42 @@ fn r102_d5_transport_errors_counted() {
 [09:00:04] [RESPONSE] provider.transport is the JSON class; this prose is not an error
 ";
     let h = health_from_live_log(log);
-    assert_eq!(h.tool_errors, 4, "{h:?}");
+    assert_eq!(h.tool_errors, 3, "{h:?}");
+    assert_eq!(h.infra_errors, 1, "the egress-proxy line is infra: {h:?}");
+}
+
+/// R110 P5: a candidate message containing "rate limit" (or the words of
+/// an error) is not a provider error; a local egress error is infra, not a
+/// provider error; a new turn resets the turn timer.
+#[test]
+fn r110_p5_health_prose_egress_and_turn_timer() {
+    let log = "\
+[10:00:00] [LIVE] Agent initialized (opencode 2.0.24). Max turns: 0, Budget: $0.00
+[10:00:00] [LIVE] Turn 1 started
+[10:00:01] [RESPONSE] the provider sent a rate limit and provider stream ended with an error before the tool could run
+[10:00:02] [ACTION] {\"part\":{\"state\":{\"input\":{\"command\":\"echo transport: socket connection was closed\"},\"output\":\"rate limit provider.rate-limit status 429\"}}}
+[10:00:03] [LIVE] Turn 2 started
+[10:00:04] [THOUGHT] rate limit rate-limit transport: egress-proxy
+[10:00:05] [TELEMETRY] turn=2 max_turns=0 spent=0.000000 tokens=0
+[10:00:06] [LOG] {\"type\":\"error\",\"error\":{\"type\":\"provider.transport\",\"message\":\"getaddrinfo ETIMEOUT egress-proxy\"}}
+[10:00:07] [RESPONSE] done
+";
+    let h = health_from_live_log(log);
+    assert_eq!(
+        h.tool_errors, 0,
+        "candidate prose is not a provider error: {h:?}"
+    );
+    assert_eq!(h.infra_errors, 1, "the local egress error is infra: {h:?}");
+    assert_eq!(
+        h.rate_limited, 0,
+        "a candidate's rate-limit prose is not a provider 429: {h:?}"
+    );
+    // The new turn timer: Turn 1 ran 0s? Turn 1 was open until Turn 2
+    // started at 10:00:03 (3s), Turn 2 until telemetry at 10:00:05 (2s).
+    assert!(
+        (h.turn_secs_max - 3.0).abs() < 1e-9,
+        "turn timer resets on the new turn: {h:?}"
+    );
 }
 
 /// R79-2: the local stub's captured opencode lines. The stub answered

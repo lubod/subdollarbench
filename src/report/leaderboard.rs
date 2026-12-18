@@ -382,6 +382,19 @@ impl BenchmarkRunResult {
         })
     }
 
+    /// R110 P5: a single-trial throughput score is shown as single-trial,
+    /// never as a multi-trial Fair Expected Score.
+    pub fn trial_score_tag(r: &BenchmarkRunResult) -> Option<String> {
+        let n = r.total_trials.unwrap_or(r.subruns.len() as u32);
+        if n == 1 || r.subruns.len() == 1 {
+            Some("[1 trial · single-trial throughput]".to_string())
+        } else if !r.subruns.is_empty() {
+            Some(format!("[{} trials · Fair E[Score]]", r.subruns.len()))
+        } else {
+            None
+        }
+    }
+
     pub fn merge_subruns(
         parent_id: &str,
         subruns: Vec<BenchmarkRunResult>,
@@ -1714,17 +1727,9 @@ impl LeaderboardManager {
                 Some(h) => format!(" [{h}]"),
                 None => String::new(),
             };
-            let model_display = if !r.subruns.is_empty() {
-                format!(
-                    "{} {}{}{} [{} trials · Fair E[Score]]",
-                    icon,
-                    short_model,
-                    badge,
-                    harness_tag,
-                    r.subruns.len()
-                )
-            } else {
-                format!("{} {}{}{}", icon, short_model, badge, harness_tag)
+            let model_display = match BenchmarkRunResult::trial_score_tag(r) {
+                Some(tag) => format!("{} {}{}{} {}", icon, short_model, badge, harness_tag, tag),
+                None => format!("{} {}{}{}", icon, short_model, badge, harness_tag),
             };
             let savings_str = format!("{:.0}%", r.savings_percent);
             let eff_str = r.effort.clone().unwrap_or_else(|| "auto".to_string());

@@ -194,7 +194,7 @@ pub struct ModelRollupRow {
 
 /// Static publish-hygiene note rendered into both portal indexes (full +
 /// rollup). Short, factual, no per-run data.
-const PORTAL_METHODOLOGY_HTML: &str = r#"<section class="methodology" style="margin-top:2rem;padding:1rem 1.2rem;border:1px solid var(--line);border-radius:8px;"><h2>Methodology &amp; limitations</h2><ul style="font-size:0.82rem;color:var(--mut);line-height:1.5;margin:0.4rem 0 0 1.1rem;"><li><strong>Ranking:</strong> runs rank by the Wilson 95% lower bound on the pass fraction (P@1), then the P@1 point estimate, then score — an n=3 1.00 never outranks an n=9 0.89 on thin evidence. The rollup sorts by average pass rate, ties broken by Wilson lower bound, then cost.</li><li><strong>Stability flags:</strong> any pass-rate spread across trials marks <em>unstable</em>; throughput CV &gt;25% marks <em>unstable</em> (&gt;50% flags a suspect measurement); CV 10–25% marks <em>watch</em>; otherwise <em>stable</em>. Throughput-free tasks (pdf/wal/proxy/pubsub/binproto) are judged on pass spread alone; single-trial runs default to <em>stable</em> (a 9x100% row can still read <em>unstable</em> on throughput CV alone).</li><li><strong>Non-results excluded at trial level:</strong> harness/agent faults (<code>infra_error</code>, <code>agent_failed</code>, <code>agent_killed</code>) are neutral &mdash; their stages were never meaningfully measured, so they never enter pass aggregates. Parents rank on measured trials with fault counts badged; a cell with no measurement stays visible but unranked. Repair attempts are recorded per trial and merged (<code>repair_attempted</code>); <code>repaired</code> reports a converted repair only.</li><li><strong>Cheats excluded at trial level:</strong> trials stamped <code>disqualified_cheat</code> never enter pass aggregates (a cheat is not a measurement); parents rank on the remaining valid trials with a DQ count badge. Cheat trials stay visible in run pages with their stamps and consoles. A parent whose every trial cheated stays fully excluded. False positives cured by repair re-enter.</li><li><strong>Harness:</strong> trials record <code>harness</code> (<code>omp</code> | <code>opencode</code>) + version; ranks never mix harnesses — compare within one harness, like effort.</li><li><strong>Costs:</strong> total cost is the effective cost (API spend plus compute for run duration and tokens). Rows on free/contrib keys record $0.00 API and rank on the compute floor only &mdash; do not compare $0 rows against paid rows on cost.</li><li><strong>Comparability:</strong> runs are only comparable within one <code>rules_version</code> fingerprint (<code>legacy-pre-cheat</code> for 2026-09-17 and earlier, <code>legacy-cheat</code> from 2026-09-18); cross-fingerprint ranks mix rule sets.</li><li><strong>DNS removed 2026-10-05:</strong> retired task; five archived rows (09-27&ndash;09-28) preserved offline, no live verifier. Only <strong>redis/http</strong> carry a live reference denominator and a Throughput Score; pdf/wal/proxy/pubsub/binproto report rates unscored (--).</li><li><strong>Budget and keys:</strong> <code>budget_usd</code> caps live agent spend only and never gates cost accounting; the API key travels as env/flag into the runner and is never persisted in manifests, results, or the database.</li><li><strong>Publish freeze:</strong> only runs graded at or after the 2026-09-26 anti-cheat fix are published (timestamp &ge; 2026-09-26T15:34:10Z); earlier rows were graded under a stricter rule that has since changed. Fingerprint allowlists alone are insufficient because graded content changed without a version bump.</li><li><strong>Integrity limits:</strong> egress/static anti-cheat blocklists are self-admitted; a DNS candidate forwarding to the reference is indistinguishable from a real resolver by design; binproto STREAM, proxy X-Forwarded-For, and pubsub 1,000-subscriber requirements are published as specified but verified at reduced scale; the LLM judge may review its own model family rows; the API key travels in the agent container env.</li></ul></section>"#;
+const PORTAL_METHODOLOGY_HTML: &str = r#"<section class="methodology" style="margin-top:2rem;padding:1rem 1.2rem;border:1px solid var(--line);border-radius:8px;"><h2>Methodology &amp; limitations</h2><ul style="font-size:0.82rem;color:var(--mut);line-height:1.5;margin:0.4rem 0 0 1.1rem;"><li><strong>Ranking:</strong> runs rank by the Wilson 95% lower bound on the pass fraction (P@1), then the P@1 point estimate, then score — an n=3 1.00 never outranks an n=9 0.89 on thin evidence. The rollup sorts by average pass rate, ties broken by Wilson lower bound, then cost.</li><li><strong>Stability flags:</strong> any pass-rate spread across trials marks <em>unstable</em>; throughput CV &gt;25% marks <em>unstable</em> (&gt;50% flags a suspect measurement); CV 10–25% marks <em>watch</em>; otherwise <em>stable</em>. Throughput-free tasks (pdf/wal/proxy/pubsub/binproto) are judged on pass spread alone; single-trial runs default to <em>stable</em> (a 9x100% row can still read <em>unstable</em> on throughput CV alone); a single-trial throughput score is labelled single-trial, not Fair Expected Score.</li><li><strong>Non-results excluded at trial level:</strong> harness/agent faults (<code>infra_error</code>, <code>agent_failed</code>, <code>agent_killed</code>) are neutral &mdash; their stages were never meaningfully measured, so they never enter pass aggregates. Parents rank on measured trials with fault counts badged; a cell with no measurement stays visible but unranked. Repair attempts are recorded per trial and merged (<code>repair_attempted</code>); <code>repaired</code> reports a converted repair only.</li><li><strong>Cheats excluded at trial level:</strong> trials stamped <code>disqualified_cheat</code> never enter pass aggregates (a cheat is not a measurement); parents rank on the remaining valid trials with a DQ count badge. Cheat trials stay visible in run pages with their stamps and consoles. A parent whose every trial cheated stays fully excluded. False positives cured by repair re-enter.</li><li><strong>Harness:</strong> trials record <code>harness</code> (<code>omp</code> | <code>opencode</code>) + version; ranks never mix harnesses — compare within one harness, like effort.</li><li><strong>Costs:</strong> total cost is the effective cost (API spend plus compute for run duration and tokens). Rows on free/contrib keys record $0.00 API and rank on the compute floor only &mdash; do not compare $0 rows against paid rows on cost.</li><li><strong>Comparability:</strong> runs are only comparable within one <code>rules_version</code> fingerprint (<code>legacy-pre-cheat</code> for 2026-09-17 and earlier, <code>legacy-cheat</code> from 2026-09-18); cross-fingerprint ranks mix rule sets.</li><li><strong>DNS removed 2026-10-05:</strong> retired task; five archived rows (09-27&ndash;09-28) preserved offline, no live verifier. Only <strong>redis/http</strong> carry a live reference denominator and a Throughput Score; pdf/wal/proxy/pubsub/binproto report rates unscored (--).</li><li><strong>Budget and keys:</strong> <code>budget_usd</code> caps live agent spend only and never gates cost accounting; the API key travels as env/flag into the runner and is never persisted in manifests, results, or the database.</li><li><strong>Publish freeze:</strong> only runs graded at or after the 2026-09-26 anti-cheat fix are published (timestamp &ge; 2026-09-26T15:34:10Z); earlier rows were graded under a stricter rule that has since changed. Fingerprint allowlists alone are insufficient because graded content changed without a version bump.</li><li><strong>Integrity limits:</strong> egress/static anti-cheat blocklists are self-admitted; a DNS candidate forwarding to the reference is indistinguishable from a real resolver by design; binproto STREAM, proxy X-Forwarded-For, and pubsub 1,000-subscriber requirements are published as specified but verified at reduced scale; the LLM judge may review its own model family rows; the API key travels in the agent container env.</li></ul></section>"#;
 
 /// Rollup page appends the coverage-floor note to the shared methodology.
 const ROLLUP_FLOOR_NOTE_HTML: &str = r#"<p style="font-size:0.82rem;color:var(--mut);">Rollup coverage floor: a model appears only with at least 6 of 7 active tasks and at least 18 total trials (avg 3/task); thinner coverage is excluded and logged at export.</p>"#;
@@ -770,9 +770,13 @@ const PORTAL_JS: &str = concat!(
         ? `<span class="badge" style="background: rgba(88, 166, 255, 0.15); color: var(--acc); font-weight: 600;">${(r.task || 'http').toUpperCase()}</span>`
         : '';
       const hasSubruns = Array.isArray(r.subruns) && r.subruns.length > 0;
-      const subrunsBadge = hasSubruns
-        ? `<span class="badge" style="background: rgba(163, 113, 247, 0.15); color: #d2a8ff; font-weight: 600;" title="Fair Expected Score: Median TP & Passing Mean Cost scaled by Pass@1">${r.subruns.length} trials (Fair)</span>`
-        : '';
+      const trialN = (r.total_trials !== undefined && r.total_trials !== null) ? r.total_trials : (hasSubruns ? r.subruns.length : 0);
+      const singleTrial = trialN === 1 || (hasSubruns && r.subruns.length === 1);
+      const subrunsBadge = singleTrial
+        ? `<span class="badge single-trial" style="background: rgba(163, 113, 247, 0.15); color: #d2a8ff; font-weight: 600;" title="Single-trial measurement: one trial's throughput score, not a multi-trial Fair Expected Score">1 trial · single-trial throughput</span>`
+        : (hasSubruns
+          ? `<span class="badge" style="background: rgba(163, 113, 247, 0.15); color: #d2a8ff; font-weight: 600;" title="Fair Expected Score: Median TP & Passing Mean Cost scaled by Pass@1">${r.subruns.length} trials (Fair)</span>`
+          : '');
       const passBadge = (r.pass_rate >= 100)
         ? `<span class="badge badge-pass">✔ 100% (${r.passed_stages}/${r.total_stages})</span>`
         : `<span class="badge badge-fail">✕ ${Math.round(r.pass_rate)}% (${r.passed_stages}/${r.total_stages})</span>`;
@@ -1757,6 +1761,23 @@ impl PortalExporter {
             .replace('"', "&quot;")
     }
 
+    /// R110 P4: JSON inside a <script> block must not close the element or
+    /// start an HTML comment, and must keep JS line separators escaped.
+    fn js_json_escape(json: &str) -> String {
+        let mut out = String::with_capacity(json.len());
+        for c in json.chars() {
+            match c {
+                '<' => out.push_str("\\u003c"),
+                '>' => out.push_str("\\u003e"),
+                '&' => out.push_str("\\u0026"),
+                '\u{2028}' => out.push_str("\\u2028"),
+                '\u{2029}' => out.push_str("\\u2029"),
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
     pub fn get_model_meta(
         model: &str,
     ) -> (
@@ -1961,7 +1982,9 @@ impl PortalExporter {
         let passed_n = results.iter().filter(|r| r.pass_rate >= 100.0).count();
         let now = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
 
-        let runs_json = serde_json::to_string(results).unwrap_or_else(|_| "[]".to_string());
+        let runs_json = serde_json::to_string(results)
+            .map(|j| Self::js_json_escape(&j))
+            .unwrap_or_else(|_| "[]".to_string());
 
         // Initial server-side fallback rows for crawlers and JS-disabled view
         let mut initial_rows = String::new();
@@ -2004,7 +2027,11 @@ impl PortalExporter {
                 .map(|t| t.to_string())
                 .unwrap_or_else(|| "-".to_string());
 
-            let subruns_badge = if !r.subruns.is_empty() {
+            let trial_n = r.total_trials.unwrap_or(r.subruns.len() as u32);
+            let single_trial = trial_n == 1 || r.subruns.len() == 1;
+            let subruns_badge = if single_trial {
+                " <span class=\"badge single-trial\" style=\"background:rgba(163,113,247,0.15);color:#d2a8ff;font-weight:600;\" title=\"Single-trial measurement: one trial's throughput score, not a multi-trial Fair Expected Score\">1 trial · single-trial throughput</span>".to_string()
+            } else if !r.subruns.is_empty() {
                 format!(" <span class=\"badge\" style=\"background:rgba(163,113,247,0.15);color:#d2a8ff;font-weight:600;\" title=\"Fair Expected Score: Median TP & Passing Mean Cost scaled by Pass@1\">{} trials (Fair)</span>", r.subruns.len())
             } else {
                 String::new()
@@ -2534,6 +2561,101 @@ mod tests {
         // Ordinary prose survives redaction.
         assert!(clean.contains("config"));
         assert!(clean.contains("here"));
+    }
+
+    #[test]
+    fn r110_p4_json_in_script_and_model_id_are_escaped() {
+        // The JSON embedded in the legacy index cannot close its <script>
+        // or open an HTML comment; U+2028/U+2029 stay escaped for JS.
+        let raw = "{\"model\":\"</script><script>alert(1)</script><!--x\u{2028}y\u{2029}\",\"x\":\"a&b\"}";
+        let escaped = PortalExporter::js_json_escape(raw);
+        assert!(!escaped.contains("</script><script>"), "{escaped}");
+        assert!(!escaped.contains("<!--"), "{escaped}");
+        assert!(
+            !escaped.contains('\u{2028}') && !escaped.contains('\u{2029}'),
+            "{escaped}"
+        );
+        assert!(
+            escaped.contains("\\u003c/script\\u003e\\u003cscript\\u003e"),
+            "{escaped}"
+        );
+        assert!(
+            escaped.contains("\\u2028") && escaped.contains("\\u2029"),
+            "{escaped}"
+        );
+        assert!(escaped.contains("\\u0026"), "{escaped}");
+        let back: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert!(back["model"].as_str().unwrap().contains("</script>"));
+
+        // The exported index renders the id as text and escapes the JSON in
+        // its <script> block.
+        let base = std::env::temp_dir().join(format!("r126p4portal-{}", std::process::id()));
+        let runs_dir = base.join("runs");
+        let results_dir = base.join("results");
+        let out_dir = base.join("portal");
+        let run_dir = runs_dir.join("evil_run_1");
+        fs::create_dir_all(run_dir.join("workspace")).unwrap();
+        let evil = "</script><script>alert(1)</script>";
+        fs::write(
+            run_dir.join("manifest.json"),
+            serde_json::json!({
+                "run_id": "evil_run_1", "model": evil, "task": "http", "status": "completed",
+                "language": "Python", "started_at": "t", "completed_at": "t",
+                "duration_seconds": 10.0, "pass_rate": 100.0, "passed_stages": 5, "total_stages": 5,
+                "stages": [], "tokens": {"prompt_tokens": 1, "cached_tokens": 0, "completion_tokens": 1, "total_tokens": 2},
+                "cost_usd": 0.01, "savings_percent": 0.0, "efficiency_score": 50.0, "files": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::create_dir_all(&results_dir).unwrap();
+        fs::write(
+            results_dir.join("evil_run_1.json"),
+            serde_json::json!({
+                "id": "evil_run_1", "model": evil, "task": "http", "language": "Python",
+                "status": "completed", "total_trials": 1,
+                "pass_rate": 100.0, "passed_stages": 5, "total_stages": 5,
+                "prompt_tokens": 1, "cached_tokens": 0, "completion_tokens": 1, "total_tokens": 2,
+                "total_cost_usd": 0.01, "savings_percent": 0.0, "efficiency_score": 50.0,
+                "timestamp": "t"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        PortalExporter::export(
+            runs_dir.to_str().unwrap(),
+            results_dir.to_str().unwrap(),
+            out_dir.to_str().unwrap(),
+            "",
+            200,
+        )
+        .unwrap();
+        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        assert!(!html.contains(evil), "raw model id in exported HTML");
+        assert!(
+            html.contains("\\u003c/script\\u003e\\u003cscript\\u003e"),
+            "JSON not escaped"
+        );
+        assert!(
+            html.contains("&lt;/script&gt;&lt;script&gt;"),
+            "model id not HTML-escaped"
+        );
+        // No inline onclick handler interpolates a template string.
+        let mut from = 0;
+        while let Some(i) = html[from..].find("onclick=\"") {
+            let start = from + i + "onclick=\"".len();
+            let end = html[start..]
+                .find('"')
+                .map(|x| start + x)
+                .unwrap_or(html.len());
+            assert!(
+                !html[start..end].contains("${"),
+                "interpolated onclick: {}",
+                &html[start..end]
+            );
+            from = end;
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -4008,7 +4130,8 @@ mod tests {
         let html = PortalExporter::render_index(&[parent, simple], "https://pub.example");
         assert!(html.contains("idx_parent_1"));
         assert!(html.contains("idx_simple"));
-        assert!(html.contains("1 trials (Fair)"));
+        assert!(html.contains("1 trial · single-trial throughput"), "{html}");
+        assert!(!html.contains("1 trials (Fair)"), "{html}");
         assert!(html.contains("Pass@1: 50%"));
         assert!(html.contains("View 1 subruns breakdown"));
         assert!(html.contains("Trial 1:"));
