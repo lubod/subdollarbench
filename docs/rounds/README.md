@@ -108,7 +108,7 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [107](107.md) | The test tools, second pass | merged |
 | [108](108.md) | Host safety | merged |
 | [109](109.md) | The web UI | merged |
-| [110](110.md) | Reporting and statistics (before `.56` is published) | open |
+| [110](110.md) | Reporting and statistics (before `.56` is published) | merged |
 | [111](111.md) | Budgets and requests (rules `.57`, first of four; merges after `.56` is published) | open |
 | [112](112.md) | omp gets its own home per run (R102-18) | dropped (omp retired, round 124) |
 | [113](113.md) | The regrade replays each ticket on its own code (R104-3) | draft |
