@@ -186,3 +186,10 @@ campaign_sdb-sql_openrouter_deepseek_deepseek-v4.1-flash-1214_20261219_075259_w1
 # ticket 15 by its own code: its ./test.sh exited non-zero ("error: test
 # failed, to rerun pass `--test limits`", live.log:1561).
 campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261219_074128_w3 19
+# 2026-12-19, hy4-flash .56 career 2 phase 4 tickets 16 and 18: model. Both are
+# regressions by its own code: ticket 16 broke ticket 12, its server answering
+# "busy" to every retry of a concurrent increment for 10 s (live.log:830; the
+# same at :1489 and :2864); ticket 18 broke ticket 15, its own ./test.sh
+# failing ("error: test failed, to rerun pass `--test hostile`", live.log:1812).
+campaign_sdb-sql_openrouter_tencent_hy4-flash_20261219_084011_w2 16
+campaign_sdb-sql_openrouter_tencent_hy4-flash_20261219_084011_w2 18
