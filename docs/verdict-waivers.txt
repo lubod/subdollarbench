@@ -182,3 +182,7 @@ campaign_sdb-sql_openrouter_meta_muse-ember-1.1_20261217_111942_w1 16
 # ./test.sh exited non-zero ("error: test failed, to rerun pass `--test
 # basic`", live.log:1099); the lite retry later passed (live.log:1276).
 campaign_sdb-sql_openrouter_deepseek_deepseek-v4.1-flash-1214_20261219_075259_w1 15
+# 2026-12-19, haiku .56 career 2 phase 4 ticket 19: model. A regression of
+# ticket 15 by its own code: its ./test.sh exited non-zero ("error: test
+# failed, to rerun pass `--test limits`", live.log:1561).
+campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261219_074128_w3 19
