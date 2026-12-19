@@ -128,4 +128,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [127](127.md) | Anti-cheat (rules `.57`, second of four) | draft |
 | [128](128.md) | Ticket rigour (rules `.57`, third of four) | draft |
 | [129](129.md) | The proxy and grader hardening (rules `.57`, last of four) | draft |
-| [130](130.md) | The board's size budget fits three careers a model (R110-1) | open |
+| [130](130.md) | The board's size budget fits three careers a model (R110-1) | merged |
