@@ -880,3 +880,9 @@ not planned.
   ~18 h on luna #2's phase-3 harness fault (ticket 15 sensitivity reverts timed
   out) plus haiku's ticket 16. Luna phase 3 rerun via `grid-decide.sh` (note:
   it needs `SDB_GRID_HOLD` for a grid's own hold file, R130-5).
+- **2026-12-20 (operator "add inkling-small", "max c"):** queued after `sdb-c23`:
+  `sdb-ink` (inkling-2-small careers 2-3 at high, ~$2.20), then `sdb-max6`
+  (deepseek-1214, muse-ember-1.1, gpt-6-luna, inkling-2-small, glm-5.3-flash
+  and haiku-5.5 at max, 3 careers each, ~$58; model checks at max first). Credit
+  $50.26 is short by ~$30: the grid's balance gate holds until a top-up.
+  qwen4-35b and ernie offer no max; hy4-flash lists no efforts (max = high).
