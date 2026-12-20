@@ -203,3 +203,12 @@ campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261219_074128_w3 16
 # every sensitivity revert timed out, so the check decided nothing
 # (live.log:1162-1166, "not a model failure"). The phase is hidden and rerun.
 campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261219_110320_w3 15
+# 2026-12-20, muse-ember-1.1 .56 career 3 phase 4 ticket 18: model. A regression
+# of ticket 15 by its own code: its ./test.sh failed ("error: test failed, to
+# rerun pass `--test integration`").
+campaign_sdb-sql_openrouter_meta_muse-ember-1.1_20261220_092535_w3 18
+# 2026-12-20, gpt-6-luna .56 career 2 phase 4 ticket 18: model. Its server
+# cancelled the scenario's 5.0 s statement after 18.16 s and then 17.70 s,
+# outside the 6.0 s budget (live.log:825, :1014): the statement timeout is
+# not enforced.
+campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261220_081305_w1 18
