@@ -872,3 +872,11 @@ not planned.
   into 111, 127 (anti-cheat), 128 (ticket rigour) and 129 (proxy and grader
   hardening). Order: 110 -> publish `.56` -> merge 111 -> 127-129 -> the
   `.57` gate, bar, rehearsal, canary and grid.
+- **2026-12-18/20 (operator "top 10, no deepseek-1017", "rerun haiku", "rerun luna
+  p3, waive haiku 16"):** rounds 110 and 130 merged. Careers 2-3 grid
+  (`sdb-c23`, ledger `.grid-v56-c23-ledger.tsv`): muse-ember-1.1 #2 76.0,
+  deepseek-1214 #2 73.0, haiku #2 65.8 (phase 3 rerun after a provider fault),
+  hy4-flash #2 64.0. It idled 10 h on a shared provider-fault hold (R130-4) and
+  ~18 h on luna #2's phase-3 harness fault (ticket 15 sensitivity reverts timed
+  out) plus haiku's ticket 16. Luna phase 3 rerun via `grid-decide.sh` (note:
+  it needs `SDB_GRID_HOLD` for a grid's own hold file, R130-5).
