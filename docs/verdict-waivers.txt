@@ -212,3 +212,9 @@ campaign_sdb-sql_openrouter_meta_muse-ember-1.1_20261220_092535_w3 18
 # outside the 6.0 s budget (live.log:825, :1014): the statement timeout is
 # not enforced.
 campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261220_081305_w1 18
+# 2026-12-20, hy4-flash .56 career 3 phase 4 ticket 15 (operator: "waive hy4
+# 15"): model. Its server twice failed to come back on its own store: after the
+# shrink step (live.log:2348) and after the perf gate's restart on the real
+# store ("restart_after_perf: ... never answered a probe", live.log:2675), with
+# no container output; it started normally at its other restarts.
+campaign_sdb-sql_openrouter_tencent_hy4-flash_20261220_121204_w1 15
