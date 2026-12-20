@@ -886,3 +886,8 @@ not planned.
   and haiku-5.5 at max, 3 careers each, ~$58; model checks at max first). Credit
   $50.26 is short by ~$30: the grid's balance gate holds until a top-up.
   qwen4-35b and ernie offer no max; hy4-flash lists no efforts (max = high).
+- **2026-12-20 09:35 CET (operator "stop hourly watchdog"):** the reviewer's hourly
+  check (automation `aut_2734050f3001nDPMoIhni31MH6`, 146 runs) is paused,
+  not deleted. The 15-minute `sdb-watchdog.timer` still writes
+  `runs/watchdog/status.md`; holds now wait until the operator looks (or the
+  ntfy push is set in `.env`).
