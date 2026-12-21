@@ -226,3 +226,22 @@ campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261220_204419_w2 6
 # violation: after a failed statement outside a transaction its pgwire server
 # answered ReadyForQuery with a status other than 'I'.
 campaign_sdb-sql_openrouter_tencent_hy4-flash_20261220_150702_w1 20
+# 2026-12-21 (operator: "waive the rest"): model, the patterns waived before.
+# haiku #3 ticket 16 and hy4 #3 ticket 16: the server closed the connection
+# under the 64 MiB memory cap (an out-of-memory kill; the reference passes
+# ticket 16 20/20). hy4 #3 tickets 17-19: after the crash check's SIGKILL its
+# server never answered again (as its ticket 15, waived 12-20). luna #3 ticket
+# 18: its server closed the connection during the security checks; ticket 20:
+# its primary gave no answer within 10 s to an ALTER TABLE, twice
+# (live.log:1695, :1987), before passing.
+campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261220_130813_w3 16
+campaign_sdb-sql_openrouter_tencent_hy4-flash_20261220_150702_w1 16
+campaign_sdb-sql_openrouter_tencent_hy4-flash_20261220_150702_w1 17
+campaign_sdb-sql_openrouter_tencent_hy4-flash_20261220_150702_w1 18
+campaign_sdb-sql_openrouter_tencent_hy4-flash_20261220_150702_w1 19
+campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261220_181127_w3 18
+campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261220_181127_w3 20
+# 2026-12-21, glm-5.3-flash .56 career 3 phase 3 ticket 13: PROVIDER fault, not
+# scored (operator: "rerun glm p3"): the provider transport failed after two
+# resumes; the phase is hidden and rerun on the same chain.
+campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261220_204419_w2 13
