@@ -900,5 +900,6 @@ not planned.
   cap 4 -> 8 (it spent nearly the full budget a phase). Added mistral-5-flash,
   mistral-5-nano (pin `mistral/zdr`: no training on our prompts; rows at base,
   the endpoint has a 50% launch discount) and muse-glimmer-1.5 (pin `inworld`;
-  no max). `sdb-new3` after `sdb-max6`: model checks, 9 careers at high, then
+  no max). `runs/chain-new3.sh` runs at the end of `sdb-max6` (its own unit
+  would block max C's model checks): model checks, 9 careers at high, then
   6 at max for the two mistrals.
