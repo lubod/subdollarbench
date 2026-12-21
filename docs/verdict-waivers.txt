@@ -245,3 +245,13 @@ campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261220_181127_w3 20
 # scored (operator: "rerun glm p3"): the provider transport failed after two
 # resumes; the phase is hidden and rerun on the same chain.
 campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261220_204419_w2 13
+# 2026-12-21, inkling-2-small .56 career 3 phase 4 tickets 18 and 20: model.
+# Regressions of ticket 15 by its own code: its ./test.sh failed ("test result:
+# FAILED. 13 passed; 1 failed", "error: test failed, to rerun pass `--bin
+# sdb-sql`" / "`--test cli`").
+campaign_sdb-sql_openrouter_thinkingmachines_inkling-2-small_20261221_120308_w5 18
+campaign_sdb-sql_openrouter_thinkingmachines_inkling-2-small_20261221_120308_w5 20
+# 2026-12-21, muse-ember (max) .56 career 3 phase 4 ticket 18: model. Its server
+# cancelled the scenario's 5.0 s statement after 0.24 s, before the guarded
+# workload ran: the statement timeout fires early.
+campaign_sdb-sql_openrouter_meta_muse-ember_20261221_134443_w1 18
