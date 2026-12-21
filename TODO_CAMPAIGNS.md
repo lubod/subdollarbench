@@ -891,3 +891,8 @@ not planned.
   not deleted. The 15-minute `sdb-watchdog.timer` still writes
   `runs/watchdog/status.md`; holds now wait until the operator looks (or the
   ntfy push is set in `.env`).
+- **2026-12-21 09:17 CET (operator "parallel"):** two lanes had idled behind glm's
+  last career. `sdb-ink` and `sdb-max6` (sleeping) were stopped; inkling-small's
+  model check ran beside glm's cell with `SDB_MODEL_CHECK_SKIP_BESIDE=1` (PASS,
+  $0.0013, operator's word); `sdb-ink2` runs its careers 2-3 on workers 4-5 now;
+  `sdb-max6` restarted to wait for `sdb-c23` and `sdb-ink2`. At most 3 lanes.
