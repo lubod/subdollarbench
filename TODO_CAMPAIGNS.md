@@ -896,3 +896,9 @@ not planned.
   model check ran beside glm's cell with `SDB_MODEL_CHECK_SKIP_BESIDE=1` (PASS,
   $0.0013, operator's word); `sdb-ink2` runs its careers 2-3 on workers 4-5 now;
   `sdb-max6` restarted to wait for `sdb-c23` and `sdb-ink2`. At most 3 lanes.
+- **2026-12-21 (operator "raise the cap"; "zdr, inworld, high + max"):** inkling's
+  cap 4 -> 8 (it spent nearly the full budget a phase). Added mistral-5-flash,
+  mistral-5-nano (pin `mistral/zdr`: no training on our prompts; rows at base,
+  the endpoint has a 50% launch discount) and muse-glimmer-1.5 (pin `inworld`;
+  no max). `sdb-new3` after `sdb-max6`: model checks, 9 careers at high, then
+  6 at max for the two mistrals.
