@@ -156,6 +156,11 @@ if [[ "$REHEARSAL" == "1" ]]; then
 fi
 LEDGER="${LEDGER:-$RUNS/.grid-ledger.tsv}"
 HOLD="${HOLD:-$RUNS/.grid-hold}"
+# R134 V5 (R130-1): a rehearsal's cells write their board beside its runs
+# directory, never over the real portal/.
+if [[ "$REHEARSAL" == "1" && -z "${SDB_PORTAL_DIR:-}" ]]; then
+    export SDB_PORTAL_DIR="$RUNS/.rehearsal-portal"
+fi
 if [[ "$STOP_SET" != "1" ]]; then
     if [[ "$REHEARSAL" == "1" ]]; then
         STOP="$RUNS/.grid-rehearsal-stop.$(ledger_slug)"
@@ -579,6 +584,17 @@ PY
     return 0
 }
 
+# R134 V5 (R130-2): a runs directory on tmpfs counts a cell's store against
+# its own memory cap (ticket 16's 64 MiB), so a grid refuses one.
+runs_dir_ok() {
+    local fs="${SDB_GRID_FSTYPE:-$(stat -f -c %T "$1" 2>/dev/null)}"
+    if [[ "$fs" == "tmpfs" || "$fs" == "ramfs" ]]; then
+        log "preflight: the runs directory $1 is on $fs; ticket 16's memory cap would count the store"
+        return 1
+    fi
+    return 0
+}
+
 preflight() {
     local worker="$1"
     if [[ "${SDB_GRID_SKIP_PREFLIGHT:-0}" == "1" ]]; then
@@ -598,6 +614,7 @@ preflight() {
         log "preflight: the tracked tree is dirty"
         return 1
     fi
+    runs_dir_ok "$RUNS" || return 1
     if [[ "$REHEARSAL" != "1" ]]; then
         local key record
         # R52 F4/R68 F1: one grader-key computation for the bar, the cell
@@ -1074,6 +1091,21 @@ print((os.environ.get("SDB_GRID_OVERRIDE_LIMIT") or "3.5") if row and row.get("o
 PY
 }
 
+# R134 V2: true when the audit reads every failure of a cell as the model's
+# (at least one finding, none harness or unclear unless waived).
+zero_is_model() {
+    local audit="${SDB_GRID_VERDICT_AUDIT:-$ROOT/scripts/verdict-audit.sh}" rules
+    rules="$(sed -n 's/.*RULES_VERSION: &str = "\([^"]*\)".*/\1/p' "$ROOT/src/report/rules.rs" | head -1)"
+    "$audit" "$1" --runs-dir "$RUNS" --rules "$rules" --json 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+f = d.get("findings") or []
+sys.exit(0 if f and all(x.get("verdict") == "model" or x.get("waived") for x in f) else 1)'
+}
+
 phase_guard_reason() {
     local dir="$1" points="$2" cost="$3" billed="$4" rehearsal="$5" limit="${6:-1.25}"
     [[ -f "$dir/campaign.json" ]] || return 0
@@ -1500,6 +1532,12 @@ run_lane() {
                     # hold every lane of a rehearsal. Paid phases keep
                     # the hold and the hidden marker below.
                     log "rehearsal: guard note (not held): $guard"
+                elif [[ "$guard" == "0 points on an ok phase" && "${SDB_GRID_AUTO_CONFIRM_ZERO:-0}" == "1" ]] \
+                    && zero_is_model "$id"; then
+                    # R134 V2 (DECISIONS #50): a zero whose every failure
+                    # the audit reads as the model's stands (DECISIONS #42);
+                    # the row stays ok and the career goes on.
+                    log "lane $lane: career $idx $model phase $phase: 0 points, every failure the model's; it stands (standing rule, DECISIONS #50)"
                 else
                     stop="guard: $guard"
                 fi
@@ -1510,6 +1548,13 @@ run_lane() {
                 printf '%s\n' "$stop" > "$RUNS/$id/.portal_hidden"
                 hold_add "career $idx phase $phase: ${stop#guard: }"
                 log "lane $lane: career $idx $model phase $phase held: ${stop#guard: }"
+                if [[ "${SDB_GRID_HOLD_MOVES_ON:-0}" == "1" ]]; then
+                    # R134 V3 (R130-6): the lane takes the next career; this
+                    # one is claimed again once its hold is released with
+                    # the row ok.
+                    log "lane $lane: career $idx held; the lane takes the next career"
+                    break
+                fi
                 wait_hold "$idx"
                 # R125 G2: the operator's confirm marks the row ok and
                 # removes the hold; continue this career's next phase in
@@ -1534,6 +1579,12 @@ run_lane() {
             # (R123 W5: 3.5x for a row with a price override).
             if [[ "$stop" == "ok" && -n "$billed" && "$cost" != "0" ]] \
                 && awk -v b="$billed" -v l="$cost" -v m="$(billed_limit "$model")" 'BEGIN { exit !(b > m * l) }'; then
+                if [[ "${SDB_GRID_HOLD_MOVES_ON:-0}" == "1" ]]; then
+                    # R134 V3: a career's own hold; the lane moves on.
+                    hold_add "career $idx phase $phase: billed $billed vs list $cost"
+                    log "lane $lane: career $idx phase $phase held: billed \$$billed vs list \$$cost; the lane takes the next career"
+                    break
+                fi
                 hold_add "billed $billed vs list $cost"
                 log "hold: billed \$$billed vs list \$$cost"
                 wait_hold "$idx"
@@ -1555,7 +1606,9 @@ run_lane() {
                 fi
                 hold_add "career $idx phase $phase stopped: $stop"
                 log "lane $lane: career $idx $model phase $phase stopped: $stop"
-                touch "$STOP"
+                # R134 V4 (R130-7): the STOP names its career, so
+                # grid-decide.sh clears it only for that career.
+                printf 'stop: career %s phase %s: %s\n' "$idx" "$phase" "$stop" >> "$STOP"
                 return "$failed"
             fi
             # R90 M3: a clean phase on the canary lane reopens the lanes a
@@ -1668,6 +1721,8 @@ run_grid() {
     # file. Freeze that file next to the ledger on the first start; a later
     # start with a different file would give the same index to another
     # career, so refuse before any phase.
+    # R134 V4 (R130-5): grid-decide.sh reads the grid's hold path from here.
+    printf '%s\n' "$HOLD" > "${LEDGER}.hold-path"
     local careers_copy="${LEDGER}.careers"
     if [[ -f "$careers_copy" ]]; then
         if ! cmp -s "$CAREERS_FILE" "$careers_copy"; then
@@ -1858,9 +1913,14 @@ if [[ -n "${SDB_R100_FAULT:-}" && ! -f "$runs/.r100-faulted" ]]; then
     : > "$runs/.r100-faulted"
     fault="$SDB_R100_FAULT"
 fi
+# R134: SDB_R90_POINTS applies to every cell, or only to the career and
+# phase that SDB_R90_POINTS_CAREER / SDB_R90_POINTS_PHASE name.
+r90_points="${SDB_R90_POINTS:-10.0}"
+if [[ -n "${SDB_R90_POINTS_CAREER:-}" && "${SDB_CELL_CAREER:-}" != "$SDB_R90_POINTS_CAREER" ]]; then r90_points=10.0; fi
+if [[ -n "${SDB_R90_POINTS_PHASE:-}" && "$phase" != "$SDB_R90_POINTS_PHASE" ]]; then r90_points=10.0; fi
 python3 - "$SDB_CELL_RESULT" "$id" "$phase" "$worker" "$chain" \
     "${SDB_R90_COST:-0.1}" "${SDB_R90_BILLED:-0}" "$fault" \
-    "${SDB_R90_POINTS:-10.0}" <<'PY'
+    "$r90_points" <<'PY'
 import json, sys
 out, cid, phase, worker, chain, cost, billed, fault, points = sys.argv[1:10]
 json.dump({
@@ -2317,6 +2377,91 @@ r125_g2_hold_skip() {
         echo "hold skip: career 1 phases '$got' stops '$stops'"; return 1; }
     unset SDB_R90_BILLED SDB_R90_ROLLUP SDB_R90_ROLLUP_PHASE SDB_R90_ROLLUP_CAREER
     r90_case_done r125_g2_hold_skip
+}
+
+# R134 V2: with SDB_GRID_AUTO_CONFIRM_ZERO=1 a zero whose failures the audit
+# reads as the model's stands without a hold; an unclear one still holds.
+r134_v2_zero() {
+    local want="$1" name="r134_v2_zero_$1"
+    r90_case_setup "$name"
+    printf 'c1\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R90_BILLED=0.1
+    export SDB_R90_ROLLUP='{"points":0.0,"stages":[{"id":1,"passed":false,"failure":{"kind":"own_stage","line":"own stage: [tests] ./test.sh is missing at the repo root"}}]}'
+    export SDB_R90_ROLLUP_PHASE=1 SDB_R90_ROLLUP_CAREER=0
+    export SDB_R90_POINTS=0.0 SDB_R90_POINTS_CAREER=0 SDB_R90_POINTS_PHASE=1
+    local stub="$R90_DIR/audit-stub.sh"
+    printf '#!/usr/bin/env bash\nprintf %s\n' "'{\"findings\":[{\"verdict\":\"$want\",\"waived\":false}]}'" > "$stub"
+    chmod +x "$stub"
+    export SDB_GRID_AUTO_CONFIRM_ZERO=1 SDB_GRID_VERDICT_AUDIT="$stub"
+    load_careers "$CAREERS_FILE"
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    local pid=$! got
+    for _ in $(seq 1 300); do
+        grep -q 'career 0 phase 1' "$HOLD" 2>/dev/null && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [[ "$want" == "model" ]]; then
+        if grep -q 'career 0 phase 1' "$HOLD" 2>/dev/null; then
+            rm -f "$HOLD"; wait "$pid" || true
+            echo "zero model: a model-caused zero was held"; return 1
+        fi
+        wait "$pid" || true
+        got="$(awk -F'\t' 'NR > 1 { printf "%s:%s ", $3, $8 }' "$LEDGER")"
+        [[ "$got" == "1:ok 2:ok " && ! -s "$HOLD" ]] || {
+            echo "zero model: rows '$got' hold '$(cat "$HOLD" 2>/dev/null)'"; return 1; }
+    else
+        grep -q 'career 0 phase 1: 0 points on an ok phase' "$HOLD" 2>/dev/null || {
+            r90_stop_grid "$pid"
+            echo "zero unclear: no hold: $(cat "$HOLD" 2>/dev/null) | $(tail -6 "$R90_DIR/out") | ledger: $(tail -2 "$LEDGER")"; return 1; }
+        # The row stays guard; releasing the hold drops the career.
+        rm -f "$HOLD"
+        wait "$pid" || true
+    fi
+    unset SDB_R90_BILLED SDB_R90_ROLLUP SDB_R90_ROLLUP_PHASE SDB_R90_ROLLUP_CAREER SDB_GRID_AUTO_CONFIRM_ZERO SDB_GRID_VERDICT_AUDIT
+    unset SDB_R90_POINTS SDB_R90_POINTS_CAREER SDB_R90_POINTS_PHASE
+    r90_case_done "$name"
+}
+
+r134_v2_zero_model() { r134_v2_zero model; }
+r134_v2_zero_unclear() { r134_v2_zero unclear; }
+
+# R134 V3: with SDB_GRID_HOLD_MOVES_ON=1 a held career releases its lane:
+# one lane, c1 held at phase 1, c2 runs both phases while the hold stays.
+r134_v3_hold_moves_on() {
+    r90_case_setup r134_v3_hold_moves_on
+    printf 'c1\nc2\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R90_BILLED=0.1
+    export SDB_R90_ROLLUP='{"points":0.0,"stages":[{"id":1,"passed":false,"failure":{"kind":"own_stage","line":"own stage: x"}}]}'
+    export SDB_R90_ROLLUP_PHASE=1 SDB_R90_ROLLUP_CAREER=0
+    export SDB_R90_POINTS=0.0 SDB_R90_POINTS_CAREER=0 SDB_R90_POINTS_PHASE=1
+    export SDB_GRID_HOLD_MOVES_ON=1
+    load_careers "$CAREERS_FILE"
+    local rc=0 got
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    local pid=$!
+    for _ in $(seq 1 200); do
+        got="$(awk -F'\t' 'NR > 1 && $1 == 1 { printf "%s:%s ", $3, $8 }' "$LEDGER" 2>/dev/null)"
+        [[ "$got" == "1:ok 2:ok " ]] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    [[ "$got" == "1:ok 2:ok " ]] || { rm -f "$HOLD"; wait "$pid" || true; echo "moves on: career 1 rows '$got': $(tail -4 "$R90_DIR/out")"; return 1; }
+    grep -q 'career 0 phase 1' "$HOLD" || { r90_stop_grid "$pid"; echo "moves on: the hold is gone"; return 1; }
+    # c1's row stays guard; releasing the hold drops it and the grid ends.
+    rm -f "$HOLD"
+    wait "$pid" || true
+    unset SDB_R90_BILLED SDB_R90_ROLLUP SDB_R90_ROLLUP_PHASE SDB_R90_ROLLUP_CAREER SDB_GRID_HOLD_MOVES_ON
+    unset SDB_R90_POINTS SDB_R90_POINTS_CAREER SDB_R90_POINTS_PHASE
+    r90_case_done r134_v3_hold_moves_on
 }
 
 # R118 G1: a grid on --worker-base 3 with 2 lanes uses workers 3 and 4, its
@@ -3754,7 +3899,7 @@ EOF
     export SDB_GRID_BALANCE_CMD
     if [[ -n "${SELF_TEST_CASE:-}" ]]; then
         case "$SELF_TEST_CASE" in
-            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*|r103_*|r118_*|r123_*|r125_*) "$SELF_TEST_CASE" ;;
+            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*|r103_*|r118_*|r123_*|r125_*|r134_*) "$SELF_TEST_CASE" ;;
             *) echo "unknown self-test case: $SELF_TEST_CASE" >&2; return 2 ;;
         esac
         return 0
@@ -4194,6 +4339,12 @@ EOF
     awk -v b=4.1 -v l=1 -v m="$lim" 'BEGIN { exit !(b > m * l) }' || {
         echo "4.1x was not held under a 4.0 limit"; exit 1; }
     echo "[self-test] R131 S1: the override limit is settable (3.7x passes, 4.1x holds at 4.0)"
+
+    # 12e) R134 V5 (R130-2): the preflight refuses a runs directory on tmpfs.
+    if SDB_GRID_FSTYPE=tmpfs runs_dir_ok "$dir" 2>/dev/null; then
+        echo "a tmpfs runs dir passed"; exit 1; fi
+    SDB_GRID_FSTYPE=ext2/ext3 runs_dir_ok "$dir" || { echo "an ext4 runs dir was refused"; exit 1; }
+    echo "[self-test] R134 V5: a tmpfs runs directory is refused"
 
     # 13) R65 F3: the balance preflight. 10.00 with 3 lanes at $0.99 runs;
     # 2.00 holds before any phase (3 lanes need $3.97); a failing stub
@@ -4969,6 +5120,9 @@ SH
     r125_g1_shared_queue
     r125_g2_hold_ok_resumes
     r125_g2_hold_skip
+    r134_v2_zero_model
+    r134_v2_zero_unclear
+    r134_v3_hold_moves_on
     r96_z1_zoo_mismatch_fails_the_rehearsal
     r96_z3_rehearsal_waits_at_peak
     r96_z4_paid_grid_needs_a_canary

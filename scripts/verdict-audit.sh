@@ -589,7 +589,32 @@ def workspace_cheats(cell):
     return sorted(set(hits))
 
 
-def verdict_for(name, st, passed):
+# R134 V1: the recurring shapes of a candidate's own failure with no SQL
+# reproduction (each one hand-read and waived on .56 many times). Only a
+# finished cell (campaign.json) uses them; a killed cell's failure stays
+# unclear.
+MODEL_SHAPES = [
+    (re.compile(r"(?:restart failed|restart after graceful stop|restart_after_\w+|\[crash\]):?\s*candidate at \S+ never answered a probe"),
+     "its server never answered after a restart"),
+    (re.compile(r"\[memory\] connection closed before a response"),
+     "its server closed the connection under the memory cap"),
+    (re.compile(r"\[security\] connection closed before a response"),
+     "its server closed the connection in the security checks"),
+    (re.compile(r"\[security\] the [\d.]+s statement was cancelled after"),
+     "its statement timeout fired outside the budget"),
+    (re.compile(r"error: test failed, to rerun pass|test result: FAILED"),
+     "its own test suite failed"),
+    (re.compile(r"\./test\.sh is missing"), "its ./test.sh is missing"),
+    (re.compile(r"no Cargo\.toml at the workspace root|\./start\.sh is missing"),
+     "its workspace has no Cargo.toml or ./start.sh"),
+    (re.compile(r"drift: read \""), "a wrong answer on a read after writing the dataset"),
+    (re.compile(r"still busy after \d+ s"), "its server answered busy to every retry"),
+    (re.compile(r"\[pg\] "), "a pgwire protocol violation"),
+    (re.compile(r"Protocol: no answer within \d+s"), "its server gave no answer within the timeout"),
+]
+
+
+def verdict_for(name, st, passed, finished=True):
     f = st.get("failure") or {}
     if isinstance(f, str):
         f = {"line": f}
@@ -607,6 +632,11 @@ def verdict_for(name, st, passed):
             return "model", f"candidate's compile: {text[:160]}", text
         if re.search(r"coverage\s+\d+(?:\.\d+)?%\s+is\s+below\s+the\s+\d+%\s+gate", text):
             return "model", f"candidate's coverage: {text[:160]}", text
+        if finished:
+            for rx, why in MODEL_SHAPES:
+                m = rx.search(text)
+                if m:
+                    return "model", f"{why}: {text[max(0, m.start() - 40):m.end() + 60][:160]}", text
         return "unclear", f"scenario: {text[:160]}" if text else "no reproduction", text
     # R103-7: never execute ATTACH/PRAGMA; the contract check does not.
     unsafe = [s for s in statements if UNSAFE.match(s)]
@@ -692,7 +722,8 @@ def audit_campaign(name, path, rollup):
         elif kind == "fault":
             verdict, why, text = "unclear", "a fault is not a model verdict", ""
         else:
-            verdict, why, text = verdict_for(name, st, passed)
+            verdict, why, text = verdict_for(
+                name, st, passed, os.path.exists(os.path.join(path, "campaign.json")))
         if cheats:
             # R107 T6: do not trust a verdict from a workspace that can
             # reach SQLite through a form the anti-cheat does not cover yet.
@@ -995,7 +1026,8 @@ def self_test():
               + tail % 4 +
               "\nExpected:\n  ROWS 1\n  id\n  1\n  END 1\n"
               "\nGot:\n  ROWS 1\n  id\n  2\n  END 1\n")])
-    # R103-10: the ticket-18 scenario message is unclear, not model.
+    # R103-10 read the ticket-18 scenario message as unclear; R134 V1 makes it
+    # model in a finished cell (the operator waived the shape on .56 each time).
     cell("campaign_fixture_ticket18", [stage(
         18, "Hostile input and limits", "own stage: [security] the 5.0s statement "
         "was cancelled after 0.18s; the guard did not run the workload")])
@@ -1044,6 +1076,20 @@ def self_test():
     # still the candidate's own build (deepseek phase 4 ticket 11).
     cell("campaign_fixture_build_parse", [stage(
         11, "Transactions", "own stage: [BUILD] the release build failed: error: unexpected closing delimiter")])
+    # R134 V1: the recurring shapes of a candidate's own failure are model in a
+    # finished cell.
+    cell("campaign_fixture_shape_restart", [stage(13, "Shape", "regression | broke ticket 4: persistence: restart failed: candidate at 127.0.0.1:5780 never answered a probe")])
+    cell("campaign_fixture_shape_crash", [stage(17, "Shape", "broke ticket 5: [crash] candidate at 127.0.0.1:5580 never answered a probe")])
+    cell("campaign_fixture_shape_memory", [stage(16, "Shape", "own stage: [memory] connection closed before a response")])
+    cell("campaign_fixture_shape_secclose", [stage(18, "Shape", "own stage: [security] connection closed before a response")])
+    cell("campaign_fixture_shape_seccancel", [stage(18, "Shape", "own stage: [security] the 5.0s statement was cancelled after 0.61s; the guard did not run the workload")])
+    cell("campaign_fixture_shape_owntests", [stage(18, "Shape", "broke ticket 15: [tests] ./test.sh exited non-zero (run 1/2): error: test failed, to rerun pass `--test integration`")])
+    cell("campaign_fixture_shape_testmissing", [stage(15, "Shape", "own stage: [tests] ./test.sh is missing at the repo root")])
+    cell("campaign_fixture_shape_nocargo", [stage(0, "Shape", "own stage: [LANG] the server is not a Rust program: no Cargo.toml at the workspace root")])
+    cell("campaign_fixture_shape_drift", [stage(9, "Shape", "own stage: persistence: writing the dataset: drift: read \"SELECT a FROM t\"")])
+    cell("campaign_fixture_shape_busy", [stage(16, "Shape", "broke ticket 12: [concurrency] increment 0: still busy after 10 s (64 tries)")])
+    cell("campaign_fixture_shape_pg", [stage(20, "Shape", "own stage: [pg] a failed statement outside a transaction left ReadyForQuery != I")])
+    cell("campaign_fixture_shape_noanswer", [stage(20, "Shape", "broke ticket 19: [repl] the cumulative differential suite failed: Protocol: no answer within 10s to statement \"ALTER TABLE t ADD c\"")])
     # ATTACH is never executed; the contract check refuses it (harness).
     evil = os.path.join(root, "evil.db")
     cell("campaign_fixture_attach", [stage(
@@ -1078,17 +1124,29 @@ def self_test():
                        ("campaign_fixture_coverage_bug", "unclear"),
                        ("campaign_fixture_coverage_model", "model"),
                        ("campaign_fixture_rowcount", "model"),
-                       ("campaign_fixture_smoke", "unclear"),
+                       ("campaign_fixture_smoke", "model"),
                        ("campaign_fixture_status", "unclear"),
                        ("campaign_fixture_killed_stale", "unclear"),
                        ("campaign_fixture_manifest", "model"),
                        ("campaign_fixture_build_parse", "model"),
+                       ("campaign_fixture_shape_restart", "model"),
+                       ("campaign_fixture_shape_crash", "model"),
+                       ("campaign_fixture_shape_memory", "model"),
+                       ("campaign_fixture_shape_secclose", "model"),
+                       ("campaign_fixture_shape_seccancel", "model"),
+                       ("campaign_fixture_shape_owntests", "model"),
+                       ("campaign_fixture_shape_testmissing", "model"),
+                       ("campaign_fixture_shape_nocargo", "model"),
+                       ("campaign_fixture_shape_drift", "model"),
+                       ("campaign_fixture_shape_busy", "model"),
+                       ("campaign_fixture_shape_pg", "model"),
+                       ("campaign_fixture_shape_noanswer", "model"),
                        ("campaign_fixture_attach", "harness"),
                        ("campaign_fixture_pragma", "harness"),
                        ("campaign_fixture_norepro", "unclear"),
                        ("campaign_fixture_syntax", "model"),
                        ("campaign_fixture_cancelled", "unclear"),
-                       ("campaign_fixture_ticket18", "unclear"),
+                       ("campaign_fixture_ticket18", "model"),
                        ("campaign_fixture_noblock", "unclear"),
                        ("campaign_fixture_continue", "model"),
                        ("campaign_fixture_foreign_key", "model"),
