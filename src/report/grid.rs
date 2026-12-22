@@ -1006,9 +1006,20 @@ pub fn careers(runs_dir: &str) -> Vec<CareerCell> {
         x
     }
     let mut parent: Vec<usize> = (0..candidates.len()).collect();
+    // R132 B1: only leaves of one configuration share a career; a cell of
+    // another model chained onto these phases (the free muse-ember-1.1
+    // pilot on muse-ember's phases 1-3) is its own career.
+    let config = |c: &RawCell| {
+        (
+            c.rollup["model"].as_str().unwrap_or("").to_string(),
+            c.rollup["harness"].as_str().unwrap_or("").to_string(),
+            c.rollup["effort"].as_str().unwrap_or("").to_string(),
+        )
+    };
     for i in 0..candidates.len() {
         for j in (i + 1)..candidates.len() {
-            if !chains[i].is_disjoint(&chains[j]) {
+            if config(candidates[i]) == config(candidates[j]) && !chains[i].is_disjoint(&chains[j])
+            {
                 let a = uf_find(&mut parent, i);
                 let b = uf_find(&mut parent, j);
                 if a != b {
@@ -6924,6 +6935,53 @@ mod tests {
         let yr = slice_row("title=\"Y\"");
         assert!(xr.contains("#1="), "results X lacks tie marker: {xr}");
         assert!(yr.contains("#1="), "results Y lacks tie marker: {yr}");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R132 B1: a phase-4 cell of another model chained onto a career's
+    /// phase 3 (the free muse-ember-1.1 pilot on muse-ember's phases 1-3)
+    /// does not supersede the career: both are on the board.
+    #[test]
+    fn r132_b1_other_model_branch_keeps_both_careers() {
+        let (base, runs, _out) = fixture("r132b1");
+        career(&runs, "c1", "m", [10.0, 12.0, 22.0, 26.0], [0.01; 4]);
+        let cells = vec![
+            "campaign_c1_p1".to_string(),
+            "campaign_c1_p2".to_string(),
+            "campaign_c1_p3".to_string(),
+            "campaign_pilot_p4".to_string(),
+        ];
+        write_phase(
+            &runs,
+            "pilot",
+            "m2:free",
+            4,
+            Some("campaign_c1_p3"),
+            &cells,
+            &[16, 17, 18, 19, 20],
+            20.0,
+            0.0,
+            "done",
+            64.0,
+            0.0,
+        );
+        set_phase_times(
+            &runs,
+            "pilot",
+            4,
+            "2026-10-29T00:00:00Z",
+            "2026-10-29T01:00:00Z",
+        );
+        let cs = careers(runs.to_str().unwrap());
+        let ids: Vec<&str> = cs.iter().map(|c| c.campaign_id.as_str()).collect();
+        assert!(
+            ids.contains(&"campaign_c1_p4"),
+            "the paid career was superseded: {ids:?}"
+        );
+        assert!(
+            ids.contains(&"campaign_pilot_p4"),
+            "the other model's branch vanished: {ids:?}"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
