@@ -277,3 +277,7 @@ campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261221_183954_w3 19
 campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261222_051642_w2 18
 campaign_sdb-sql_openrouter_thinkingmachines_inkling-2-small_20261222_055146_w1 4
 campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261222_054817_w3 0
+# 2026-12-22, glm-5.3-flash (max) .56 career 1 phase 4 ticket 0: HARNESS, not
+# scored (operator: "rerun glm p4"): the billing sidecar exited mid-run, so the
+# run's bill is unknown and nothing was graded (round 129 H1). Hidden, rerun.
+campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261222_060705_w3 0
