@@ -8672,6 +8672,78 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// R132 B2 (R110-1): the board and results stay at or under the publish
+    /// cap (`scripts/publish.sh`, `PAGE_CAP_KB`, 512 KB) with 120 careers
+    /// across 20 models, every model expanded.
+    #[test]
+    fn r132_b2_page_size_120_careers() {
+        const PAGE_CAP_BYTES: u64 = 512 * 1024;
+        let (base, runs, out) = fixture("r132size120");
+        let models = [
+            "openrouter/anthropic/claude-haiku-5.5",
+            "openrouter/deepseek/deepseek-v4.1-flash-1017",
+            "openrouter/deepseek/deepseek-v4.1-flash-1214",
+            "openrouter/openai/gpt-6-luna",
+            "openrouter/xiaomi/mimo-v2.6-flash",
+            "openrouter/qwen/qwen3.8-flash",
+            "openrouter/minimax/minimax-m3.1-flash",
+            "openrouter/openai/gpt-6-luna-pro",
+            "openrouter/xiaomi/mimo-v2.6-pro",
+            "openrouter/tencent/hy4",
+            "openrouter/tencent/hy4-flash",
+            "openrouter/meta/muse-spark-1.3-contributor",
+            "openrouter/meta/muse-ember-1.1",
+            "openrouter/z-ai/glm-5.3-flash",
+            "openrouter/thinkingmachines/inkling-2-small",
+            "openrouter/thinkingmachines/inkling-2-mini",
+            "openrouter/mistralai/mistral-5-flash",
+            "openrouter/mistralai/mistral-5-nano",
+            "openrouter/meta/muse-glimmer-1.5",
+            "openrouter/meta/muse-ember",
+        ];
+        for (model, id) in models.iter().enumerate() {
+            for c in 0..6 {
+                let prefix = format!("m{model}c{c}");
+                career(
+                    &runs,
+                    &prefix,
+                    id,
+                    [4.0 + model as f64, 5.0, 6.0, 7.0],
+                    [0.01; 4],
+                );
+                set_tokens(&runs, &prefix, 1, 0, 10_000, 8_000, 500, 10_500);
+                set_career_perf(
+                    &runs,
+                    &prefix,
+                    1.1,
+                    serde_json::json!([
+                        {"id": "W1", "metric": "latency", "reference": 1.0, "candidate": 0.9, "ratio": 1.11, "correct": true},
+                        {"id": "W4", "metric": "throughput", "reference": 100.0, "candidate": 90.0, "ratio": 0.9, "correct": false, "note": "not durable"}
+                    ]),
+                );
+            }
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("index.html"));
+        assert_eq!(
+            html.matches("<tr class=\"career-row\">").count(),
+            120,
+            "120 expanded careers"
+        );
+        let board = fs::metadata(out.join("index.html")).unwrap().len();
+        let results = fs::metadata(out.join("results.html")).unwrap().len();
+        eprintln!("r132 sizes: index.html {board} B, results.html {results} B");
+        assert!(
+            board <= PAGE_CAP_BYTES,
+            "index.html is {board} bytes with 120 careers, over the 512 KB cap"
+        );
+        assert!(
+            results <= PAGE_CAP_BYTES,
+            "results.html is {results} bytes with 120 careers, over the 512 KB cap"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
     /// R130 S1 (R110-1): the board and results stay at or under the publish
     /// cap (`scripts/publish.sh`, `PAGE_CAP_KB`, 256 KB) with 60 careers
     /// across 15 models, every model expanded.
