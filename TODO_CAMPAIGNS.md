@@ -903,3 +903,9 @@ not planned.
   no max). `runs/chain-new3.sh` runs at the end of `sdb-max6` (its own unit
   would block max C's model checks): model checks, 9 careers at high, then
   6 at max for the two mistrals.
+- **2026-12-22 (operator "stay on .56 a bit longer and add more models"):** `.56`
+  stays open for more models; round 111 (the `.57` bump) may be built but not
+  merged. Keep the graded key stable (scripts-only rounds are fine); a graded
+  change would need a new rehearsal and canary, a grader change a flake bar.
+  Under `.56` the request sends no `max_tokens` (R123-4), so new models need an
+  endpoint whose output limit is well above 32k.
