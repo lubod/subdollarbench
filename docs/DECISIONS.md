@@ -1126,3 +1126,15 @@ Operator, 2026-12-16 ("plan to remove omp"), after round 124:
    (`--effort`, default `SDB_CELL_EFFORT` or `high`), fails on a call cut at
    `finish_reason: length` (R123-4) and on a `provider.invalid-request`
    error (R123-3).
+
+## 49. Standing rules for faults and haiku's bill at max (2026-12-22)
+
+- **Why** (operator, 2026-12-22: "standing rules"): unattended grids stopped
+  for answers that are always the same.
+- **a)** haiku's billed-ratio guard at `max` is confirmed up to 4x (its row's
+  override; Anthropic's 5x prompt rate above 100k tokens, #22/#32).
+- **b)** a phase lost to a harness or provider fault (a dead billing sidecar, a
+  dropped connection, empty responses) is rerun once automatically; a second
+  fault on the same phase still holds the grid.
+- Round 131 puts both in `scripts/grid.sh` (opt-in variables the chains set).
+
