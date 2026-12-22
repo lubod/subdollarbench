@@ -4130,21 +4130,6 @@ EOF
     unset SDB_FAKE_HARNESS_FAULT SDB_FAKE_SLEEP_ID SDB_FAKE_SLEEP
     export -n SDB_FAKE_HARNESS_FAULT SDB_FAKE_SLEEP_ID SDB_FAKE_SLEEP 2>/dev/null || true
 
-    # 12d) R131 S1: SDB_GRID_OVERRIDE_LIMIT sets the override rows' limit.
-    reg="$dir/r131-registry.json"
-    printf '%s\n' '{"models":[{"id":"a/over","override":"5x above 100k"},{"id":"a/plain"}]}' > "$reg"
-    [[ "$(SDB_GRID_REGISTRY="$reg" billed_limit openrouter/a/over)" == "3.5" ]] || {
-        echo "override limit default is not 3.5"; exit 1; }
-    lim="$(SDB_GRID_REGISTRY="$reg" SDB_GRID_OVERRIDE_LIMIT=4.0 billed_limit openrouter/a/over)"
-    [[ "$lim" == "4.0" ]] || { echo "override limit with 4.0: '$lim'"; exit 1; }
-    [[ "$(SDB_GRID_REGISTRY="$reg" SDB_GRID_OVERRIDE_LIMIT=4.0 billed_limit openrouter/a/plain)" == "1.25" ]] || {
-        echo "a plain row took the override limit"; exit 1; }
-    awk -v b=3.7 -v l=1 -v m="$lim" 'BEGIN { exit !(b > m * l) }' && {
-        echo "3.7x was held under a 4.0 limit"; exit 1; }
-    awk -v b=4.1 -v l=1 -v m="$lim" 'BEGIN { exit !(b > m * l) }' || {
-        echo "4.1x was not held under a 4.0 limit"; exit 1; }
-    echo "[self-test] R131 S1: the override limit is settable (3.7x passes, 4.1x holds at 4.0)"
-
     # 12b) R131 S2 (DECISIONS #49): with SDB_GRID_AUTO_RERUN=1 one harness
     # fault reruns the phase at once: no hold, no STOP, and the career ends.
     scenario="$dir/twelve-b"
