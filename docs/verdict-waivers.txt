@@ -294,3 +294,15 @@ campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261222_084335_w1 0
 campaign_sdb-sql_openrouter_mistralai_mistral-5-nano_20261222_094147_w2 9
 campaign_sdb-sql_openrouter_mistralai_mistral-5-flash_20261222_102915_w1 15
 campaign_sdb-sql_openrouter_mistralai_mistral-5-flash_20261222_101539_w1 11
+# 2026-12-22 (operator: "waive the rest"): model, the patterns waived before.
+# muse-glimmer-1.5 #1 phases 3-4: its server never answered again after a
+# restart ("persistence: restart failed", "restart after graceful stop",
+# "restart_after_disk"), breaking ticket 4. mistral-5-flash #1 phase 4 ticket
+# 18: its server closed the connection during the security checks.
+campaign_sdb-sql_openrouter_meta_muse-glimmer-1.5_20261222_103355_w3 13
+campaign_sdb-sql_openrouter_meta_muse-glimmer-1.5_20261222_103355_w3 15
+campaign_sdb-sql_openrouter_meta_muse-glimmer-1.5_20261222_120646_w3 11
+campaign_sdb-sql_openrouter_meta_muse-glimmer-1.5_20261222_120646_w3 17
+campaign_sdb-sql_openrouter_meta_muse-glimmer-1.5_20261222_120646_w3 19
+campaign_sdb-sql_openrouter_meta_muse-glimmer-1.5_20261222_120646_w3 20
+campaign_sdb-sql_openrouter_mistralai_mistral-5-flash_20261222_114657_w1 18
