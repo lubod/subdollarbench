@@ -917,3 +917,12 @@ not planned.
   in the last 5 days). Round 131 merged (`101b1ed`, DECISIONS #49): a faulted
   phase reruns once without a hold, haiku's bill is confirmed up to 4x; both
   `.56` chains set the variables (max C from this restart on).
+- **2026-12-22 (operator "do it", after the project review):** max C stopped
+  (four partial phase-1 cells hidden; ~$45 saved). New models screened: one
+  career each at high; careers 2-3 only at >= 55, max only at >= 70.
+  Operator: careers 2-3 at max for deepseek-1214 and muse-ember-1.1 (after the
+  screen). Round 132 merged (`eb79587`): a paid muse-ember career no longer
+  vanishes into the free pilot (muse-ember at high ranked again); page cap 512
+  KB. Round 133 dropped (the "#2=" ranks are the most-likely-rank method, not
+  a bug). `target/release` still needs a rebuild at the next gap before the
+  board is published.
