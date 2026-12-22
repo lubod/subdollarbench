@@ -1061,7 +1061,7 @@ run_cell() {
 # row without one, or no row, keeps 1.25x (R67 F1: a pin that did not hold).
 billed_limit() {
     python3 -I - "${SDB_GRID_REGISTRY:-$ROOT/models/registry.json}" "$1" <<'PY' 2>/dev/null || echo 1.25
-import json, sys
+import json, os, sys
 path, model = sys.argv[1:3]
 bare = model[len("openrouter/"):] if model.startswith("openrouter/") else model
 try:
@@ -1069,7 +1069,8 @@ try:
 except Exception:
     rows = []
 row = next((r for r in rows if r.get("id") == bare), None)
-print("3.5" if row and row.get("override") else "1.25")
+# R131 S1 (DECISIONS #49): a grid may raise the override rows' limit.
+print((os.environ.get("SDB_GRID_OVERRIDE_LIMIT") or "3.5") if row and row.get("override") else "1.25")
 PY
 }
 
@@ -1238,6 +1239,8 @@ run_lane() {
     local idx model phase chain result id rc token start_phase
     local failed=0 provider_turns=0 provider_errors=0 fault_kind="" faults=0 first_fault=""
     local infra_faults=0
+    # R131 S2 (DECISIONS #49): harness-fault reruns of the current phase.
+    local harness_reruns=0
     local cell_pid="" claim_file="" ticket kind after_stop career_state_line
     # R93 G5: a TERM to the grid kills the lanes it started; a lane kills
     # the cell's process group (run_cell execs setsid) before it exits.
@@ -1438,9 +1441,13 @@ run_lane() {
                     printf 'infra: egress: %s %s in %s turns\n' \
                         "$provider_errors" "${fault_kind:-errors}" "$provider_turns" \
                         > "$RUNS/$id/.portal_hidden"
-                    hold_add "infra: egress: $provider_errors ${fault_kind:-errors} in $provider_turns turns"
-                    log "lane $lane: career $idx $model phase $phase infra: egress: $provider_errors ${fault_kind:-errors} in $provider_turns turns; hidden; hold at $HOLD"
-                    wait_hold "$idx"
+                    if [[ "${SDB_GRID_AUTO_RERUN:-0}" == "1" && "$infra_faults" -eq 0 ]]; then
+                        log "lane $lane: career $idx $model phase $phase infra: egress: $provider_errors ${fault_kind:-errors} in $provider_turns turns; hidden; rerun once (standing rule, DECISIONS #49)"
+                    else
+                        hold_add "infra: egress: $provider_errors ${fault_kind:-errors} in $provider_turns turns"
+                        log "lane $lane: career $idx $model phase $phase infra: egress: $provider_errors ${fault_kind:-errors} in $provider_turns turns; hidden; hold at $HOLD"
+                        wait_hold "$idx"
+                    fi
                     infra_faults=$((infra_faults + 1))
                     if [[ "$infra_faults" -ge 2 ]]; then
                         {
@@ -1458,9 +1465,13 @@ run_lane() {
                     "$(awk -v e="$provider_errors" -v t="$provider_turns" \
                         'BEGIN { printf "%.2f", 100 * e / t }')" \
                     > "$RUNS/$id/.portal_hidden"
-                hold_add "provider fault: $provider_errors ${fault_kind:-errors} in $provider_turns turns"
-                log "lane $lane: career $idx $model phase $phase provider fault: $provider_errors ${fault_kind:-errors} in $provider_turns turns; hidden; hold at $HOLD"
-                wait_hold "$idx"
+                if [[ "${SDB_GRID_AUTO_RERUN:-0}" == "1" && "$faults" -eq 0 ]]; then
+                    log "lane $lane: career $idx $model phase $phase provider fault: $provider_errors ${fault_kind:-errors} in $provider_turns turns; hidden; rerun once (standing rule, DECISIONS #49)"
+                else
+                    hold_add "provider fault: $provider_errors ${fault_kind:-errors} in $provider_turns turns"
+                    log "lane $lane: career $idx $model phase $phase provider fault: $provider_errors ${fault_kind:-errors} in $provider_turns turns; hidden; hold at $HOLD"
+                    wait_hold "$idx"
+                fi
                 faults=$((faults + 1))
                 if [[ "$faults" -ge 2 ]]; then
                     {
@@ -1534,6 +1545,14 @@ run_lane() {
                     mkdir -p "$RUNS/$id"
                     printf 'stop: %s\n' "$stop" > "$RUNS/$id/.portal_hidden" 2>/dev/null || true
                 fi
+                # R131 S2 (DECISIONS #49): the first harness fault on a phase
+                # is rerun at once on the same chain; a second one holds.
+                if [[ "${SDB_GRID_AUTO_RERUN:-0}" == "1" && "$stop" == "harness fault" && "$harness_reruns" -eq 0 ]]; then
+                    harness_reruns=1
+                    log "lane $lane: career $idx $model phase $phase stopped: harness fault; hidden; rerun once (standing rule, DECISIONS #49)"
+                    phase=$((phase - 1))
+                    continue
+                fi
                 hold_add "career $idx phase $phase stopped: $stop"
                 log "lane $lane: career $idx $model phase $phase stopped: $stop"
                 touch "$STOP"
@@ -1549,6 +1568,7 @@ run_lane() {
             chain="$id"
             faults=0
             first_fault=""
+            harness_reruns=0
             [[ -z "$chain" ]] && {
                 log "lane $lane: career $idx $model phase $phase has no campaign id"
                 touch "$STOP"
@@ -3688,7 +3708,17 @@ res_chain="${SDB_FAKE_RESULT_CHAIN-$chain}"
 cost="${SDB_FAKE_COST:-0.1}"
 # R68 F2: a rehearsal spends $0, as a real one does.
 [[ "${SDB_CELL_REHEARSAL:-0}" == "1" ]] && cost=0
-python3 - "$SDB_CELL_RESULT" "$id" "$phase" "$worker" "$chain" "$stop" "$cost" "$res_phase" "$res_chain" "${SDB_FAKE_HARNESS_FAULT:-}" "${SDB_FAKE_BILLED:-0}" <<'PY'
+# R131 S2: SDB_FAKE_HARNESS_FAULT_ATTEMPTS=N faults only the first N cells.
+hfault="${SDB_FAKE_HARNESS_FAULT:-}"
+if [[ -n "$hfault" && "${SDB_FAKE_HARNESS_FAULT_ATTEMPTS:-0}" -gt 0 ]]; then
+    hcount="${SDB_FAKE_HARNESS_FAULT_COUNT:?}"
+    hn=0
+    [[ -f "$hcount" ]] && hn="$(cat "$hcount")"
+    hn=$((hn + 1))
+    echo "$hn" > "$hcount"
+    [[ "$hn" -le "$SDB_FAKE_HARNESS_FAULT_ATTEMPTS" ]] || hfault=""
+fi
+python3 - "$SDB_CELL_RESULT" "$id" "$phase" "$worker" "$chain" "$stop" "$cost" "$res_phase" "$res_chain" "$hfault" "${SDB_FAKE_BILLED:-0}" <<'PY'
 import json, sys
 out, cid, phase, worker, chain, stop, cost, res_phase, res_chain, fault, billed = sys.argv[1:12]
 json.dump({
@@ -4100,6 +4130,86 @@ EOF
     unset SDB_FAKE_HARNESS_FAULT SDB_FAKE_SLEEP_ID SDB_FAKE_SLEEP
     export -n SDB_FAKE_HARNESS_FAULT SDB_FAKE_SLEEP_ID SDB_FAKE_SLEEP 2>/dev/null || true
 
+    # 12d) R131 S1: SDB_GRID_OVERRIDE_LIMIT sets the override rows' limit.
+    reg="$dir/r131-registry.json"
+    printf '%s\n' '{"models":[{"id":"a/over","override":"5x above 100k"},{"id":"a/plain"}]}' > "$reg"
+    [[ "$(SDB_GRID_REGISTRY="$reg" billed_limit openrouter/a/over)" == "3.5" ]] || {
+        echo "override limit default is not 3.5"; exit 1; }
+    lim="$(SDB_GRID_REGISTRY="$reg" SDB_GRID_OVERRIDE_LIMIT=4.0 billed_limit openrouter/a/over)"
+    [[ "$lim" == "4.0" ]] || { echo "override limit with 4.0: '$lim'"; exit 1; }
+    [[ "$(SDB_GRID_REGISTRY="$reg" SDB_GRID_OVERRIDE_LIMIT=4.0 billed_limit openrouter/a/plain)" == "1.25" ]] || {
+        echo "a plain row took the override limit"; exit 1; }
+    awk -v b=3.7 -v l=1 -v m="$lim" 'BEGIN { exit !(b > m * l) }' && {
+        echo "3.7x was held under a 4.0 limit"; exit 1; }
+    awk -v b=4.1 -v l=1 -v m="$lim" 'BEGIN { exit !(b > m * l) }' || {
+        echo "4.1x was not held under a 4.0 limit"; exit 1; }
+    echo "[self-test] R131 S1: the override limit is settable (3.7x passes, 4.1x holds at 4.0)"
+
+    # 12b) R131 S2 (DECISIONS #49): with SDB_GRID_AUTO_RERUN=1 one harness
+    # fault reruns the phase at once: no hold, no STOP, and the career ends.
+    scenario="$dir/twelve-b"
+    mkdir -p "$scenario"
+    printf '%s\n' c1 > "$scenario/careers.txt"
+    CAREERS_FILE="$scenario/careers.txt"
+    LANES=1
+    LEDGER="$scenario/ledger.tsv"
+    HOLD="$scenario/hold"
+    STOP="$scenario/stop"
+    SDB_GRID_TRACE="$scenario/trace.tsv"
+    SDB_FAKE_HARNESS_FAULT="billing proxy exited mid-run"
+    SDB_FAKE_HARNESS_FAULT_ATTEMPTS=1
+    SDB_GRID_AUTO_RERUN=1
+    SDB_FAKE_HARNESS_FAULT_COUNT="$scenario/hfaultcount"
+    export SDB_GRID_TRACE SDB_FAKE_HARNESS_FAULT SDB_FAKE_HARNESS_FAULT_ATTEMPTS SDB_GRID_AUTO_RERUN SDB_FAKE_HARNESS_FAULT_COUNT
+    load_careers "$CAREERS_FILE"
+    run_grid || true
+    got="$(awk -F'\t' 'NR > 1 { printf "%s:%s ", $3, $8 }' "$LEDGER")"
+    [[ "$got" == "1:harness fault 1:ok 2:ok 3:ok 4:ok " ]] || {
+        echo "auto rerun: rows '$got'"; exit 1; }
+    [[ ! -f "$STOP" ]] || { echo "auto rerun: a single harness fault wrote STOP"; exit 1; }
+    [[ ! -s "$HOLD" ]] || { echo "auto rerun: a single harness fault held: $(cat "$HOLD")"; exit 1; }
+    echo "[self-test] R131 S2: one harness fault reruns the phase without a hold"
+
+    # 12c) R131 S2: a second harness fault on the same phase holds and stops.
+    scenario="$dir/twelve-c"
+    mkdir -p "$scenario"
+    printf '%s\n' c1 > "$scenario/careers.txt"
+    CAREERS_FILE="$scenario/careers.txt"
+    LEDGER="$scenario/ledger.tsv"
+    HOLD="$scenario/hold"
+    STOP="$scenario/stop"
+    SDB_GRID_TRACE="$scenario/trace.tsv"
+    SDB_FAKE_HARNESS_FAULT_ATTEMPTS=2
+    SDB_FAKE_HARNESS_FAULT_COUNT="$scenario/hfaultcount"
+    export SDB_GRID_TRACE SDB_FAKE_HARNESS_FAULT_ATTEMPTS SDB_FAKE_HARNESS_FAULT_COUNT
+    load_careers "$CAREERS_FILE"
+    run_grid || true
+    got="$(awk -F'\t' 'NR > 1 { printf "%s:%s ", $3, $8 }' "$LEDGER")"
+    [[ "$got" == "1:harness fault 1:harness fault " ]] || {
+        echo "second fault: rows '$got'"; exit 1; }
+    [[ -f "$STOP" ]] || { echo "second fault: no STOP"; exit 1; }
+    grep -q 'career 0 phase 1 stopped: harness fault' "$HOLD" || {
+        echo "second fault: no hold line: $(cat "$HOLD" 2>/dev/null)"; exit 1; }
+    echo "[self-test] R131 S2: a second harness fault on one phase holds and stops"
+    unset SDB_FAKE_HARNESS_FAULT SDB_FAKE_HARNESS_FAULT_ATTEMPTS SDB_GRID_AUTO_RERUN SDB_FAKE_HARNESS_FAULT_COUNT
+    export -n SDB_FAKE_HARNESS_FAULT SDB_FAKE_HARNESS_FAULT_ATTEMPTS SDB_GRID_AUTO_RERUN SDB_FAKE_HARNESS_FAULT_COUNT 2>/dev/null || true
+    LANES=2
+
+    # 12d) R131 S1: SDB_GRID_OVERRIDE_LIMIT sets the override rows' limit.
+    reg="$dir/r131-registry.json"
+    printf '%s\n' '{"models":[{"id":"a/over","override":"5x above 100k"},{"id":"a/plain"}]}' > "$reg"
+    [[ "$(SDB_GRID_REGISTRY="$reg" billed_limit openrouter/a/over)" == "3.5" ]] || {
+        echo "override limit default is not 3.5"; exit 1; }
+    lim="$(SDB_GRID_REGISTRY="$reg" SDB_GRID_OVERRIDE_LIMIT=4.0 billed_limit openrouter/a/over)"
+    [[ "$lim" == "4.0" ]] || { echo "override limit with 4.0: '$lim'"; exit 1; }
+    [[ "$(SDB_GRID_REGISTRY="$reg" SDB_GRID_OVERRIDE_LIMIT=4.0 billed_limit openrouter/a/plain)" == "1.25" ]] || {
+        echo "a plain row took the override limit"; exit 1; }
+    awk -v b=3.7 -v l=1 -v m="$lim" 'BEGIN { exit !(b > m * l) }' && {
+        echo "3.7x was held under a 4.0 limit"; exit 1; }
+    awk -v b=4.1 -v l=1 -v m="$lim" 'BEGIN { exit !(b > m * l) }' || {
+        echo "4.1x was not held under a 4.0 limit"; exit 1; }
+    echo "[self-test] R131 S1: the override limit is settable (3.7x passes, 4.1x holds at 4.0)"
+
     # 13) R65 F3: the balance preflight. 10.00 with 3 lanes at $0.99 runs;
     # 2.00 holds before any phase (3 lanes need $3.97); a failing stub
     # holds with "balance unknown"; a rehearsal with a failing stub runs.
@@ -4453,6 +4563,43 @@ SH
     MAX_PHASE=4
     unset SDB_REHEARSAL_DIR SDB_MODEL_CHECK_IMAGE_DIGEST
     echo "[self-test] the rehearsal record is full, commit-keyed and \$0"
+
+    # 18b) R131 S2 (DECISIONS #49): with SDB_GRID_AUTO_RERUN=1 a provider
+    # fault reruns the phase at once: provider_fault then ok, and no hold.
+    scenario="$dir/eighteen-b"
+    runs="$scenario/runs"
+    mkdir -p "$runs"
+    printf 'c1\n' > "$scenario/careers.txt"
+    CAREERS_FILE="$scenario/careers.txt"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0
+    MAX_PHASE=1
+    LEDGER="$scenario/ledger.tsv"
+    HOLD="$scenario/hold"
+    STOP="$scenario/stop"
+    RUNS="$runs"
+    export SDB_RUNS_DIR="$runs"
+    SDB_GRID_TRACE="$scenario/trace.tsv"
+    export SDB_GRID_TRACE
+    export SDB_FAKE_PREFIX=r131
+    export SDB_FAKE_TURNS=33
+    export SDB_FAKE_ERRORS=5
+    export SDB_FAKE_FAULT_PHASE=1
+    export SDB_FAKE_FAULT_ATTEMPTS=1
+    export SDB_FAKE_FAULT_COUNT="$scenario/faultcount"
+    export SDB_GRID_AUTO_RERUN=1
+    rm -f "$SDB_FAKE_FAULT_COUNT"
+    load_careers "$CAREERS_FILE"
+    run_grid || true
+    got="$(awk -F'\t' 'NR > 1 { printf "%s:%s ", $3, $8 }' "$LEDGER")"
+    [[ "$got" == "1:provider_fault 1:ok " ]] || { echo "provider auto rerun: rows '$got'"; exit 1; }
+    [[ ! -s "$HOLD" ]] || { echo "provider auto rerun held: $(cat "$HOLD")"; exit 1; }
+    echo "[self-test] R131 S2: one provider fault reruns the phase without a hold"
+    unset SDB_GRID_AUTO_RERUN
+    export -n SDB_GRID_AUTO_RERUN 2>/dev/null || true
+    unset SDB_FAKE_TURNS SDB_FAKE_ERRORS SDB_FAKE_FAULT_PHASE SDB_FAKE_FAULT_ATTEMPTS SDB_FAKE_FAULT_COUNT SDB_FAKE_PREFIX
+    export -n SDB_FAKE_TURNS SDB_FAKE_ERRORS SDB_FAKE_FAULT_PHASE SDB_FAKE_FAULT_ATTEMPTS SDB_FAKE_FAULT_COUNT SDB_FAKE_PREFIX 2>/dev/null || true
 
     # 19) R68 F5: 5 provider errors in 33 turns (15.15%) is a provider
     # fault: the ledger row says provider_fault, the run is hidden with
