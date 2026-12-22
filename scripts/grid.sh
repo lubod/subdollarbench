@@ -1531,6 +1531,13 @@ run_lane() {
                 printf '%s\n' "$stop" > "$RUNS/$id/.portal_hidden"
                 hold_add "career $idx phase $phase: ${stop#guard: }"
                 log "lane $lane: career $idx $model phase $phase held: ${stop#guard: }"
+                if [[ "${SDB_GRID_HOLD_MOVES_ON:-0}" == "1" ]]; then
+                    # R134 V3 (R130-6): the lane takes the next career; this
+                    # one is claimed again once its hold is released with
+                    # the row ok.
+                    log "lane $lane: career $idx held; the lane takes the next career"
+                    break
+                fi
                 wait_hold "$idx"
                 # R125 G2: the operator's confirm marks the row ok and
                 # removes the hold; continue this career's next phase in
@@ -1555,6 +1562,12 @@ run_lane() {
             # (R123 W5: 3.5x for a row with a price override).
             if [[ "$stop" == "ok" && -n "$billed" && "$cost" != "0" ]] \
                 && awk -v b="$billed" -v l="$cost" -v m="$(billed_limit "$model")" 'BEGIN { exit !(b > m * l) }'; then
+                if [[ "${SDB_GRID_HOLD_MOVES_ON:-0}" == "1" ]]; then
+                    # R134 V3: a career's own hold; the lane moves on.
+                    hold_add "career $idx phase $phase: billed $billed vs list $cost"
+                    log "lane $lane: career $idx phase $phase held: billed \$$billed vs list \$$cost; the lane takes the next career"
+                    break
+                fi
                 hold_add "billed $billed vs list $cost"
                 log "hold: billed \$$billed vs list \$$cost"
                 wait_hold "$idx"
@@ -2395,6 +2408,40 @@ r134_v2_zero() {
 
 r134_v2_zero_model() { r134_v2_zero model; }
 r134_v2_zero_unclear() { r134_v2_zero unclear; }
+
+# R134 V3: with SDB_GRID_HOLD_MOVES_ON=1 a held career releases its lane:
+# one lane, c1 held at phase 1, c2 runs both phases while the hold stays.
+r134_v3_hold_moves_on() {
+    r90_case_setup r134_v3_hold_moves_on
+    printf 'c1\nc2\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=2
+    export SDB_R90_BILLED=0.1
+    export SDB_R90_ROLLUP='{"points":0.0,"stages":[{"id":1,"passed":false,"failure":{"kind":"own_stage","line":"own stage: x"}}]}'
+    export SDB_R90_ROLLUP_PHASE=1 SDB_R90_ROLLUP_CAREER=0
+    export SDB_R90_POINTS=0.0 SDB_R90_POINTS_CAREER=0 SDB_R90_POINTS_PHASE=1
+    export SDB_GRID_HOLD_MOVES_ON=1
+    load_careers "$CAREERS_FILE"
+    local rc=0 got
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    local pid=$!
+    for _ in $(seq 1 200); do
+        got="$(awk -F'\t' 'NR > 1 && $1 == 1 { printf "%s:%s ", $3, $8 }' "$LEDGER" 2>/dev/null)"
+        [[ "$got" == "1:ok 2:ok " ]] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    [[ "$got" == "1:ok 2:ok " ]] || { rm -f "$HOLD"; wait "$pid" || true; echo "moves on: career 1 rows '$got': $(tail -4 "$R90_DIR/out")"; return 1; }
+    grep -q 'career 0 phase 1' "$HOLD" || { r90_stop_grid "$pid"; echo "moves on: the hold is gone"; return 1; }
+    # c1's row stays guard; releasing the hold drops it and the grid ends.
+    rm -f "$HOLD"
+    wait "$pid" || true
+    unset SDB_R90_BILLED SDB_R90_ROLLUP SDB_R90_ROLLUP_PHASE SDB_R90_ROLLUP_CAREER SDB_GRID_HOLD_MOVES_ON
+    unset SDB_R90_POINTS SDB_R90_POINTS_CAREER SDB_R90_POINTS_PHASE
+    r90_case_done r134_v3_hold_moves_on
+}
 
 # R118 G1: a grid on --worker-base 3 with 2 lanes uses workers 3 and 4, its
 # canary is lane 0 on worker 3, and a base that reaches worker 8 or a base
@@ -5048,6 +5095,7 @@ SH
     r125_g2_hold_skip
     r134_v2_zero_model
     r134_v2_zero_unclear
+    r134_v3_hold_moves_on
     r96_z1_zoo_mismatch_fails_the_rehearsal
     r96_z3_rehearsal_waits_at_peak
     r96_z4_paid_grid_needs_a_canary
