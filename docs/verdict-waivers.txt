@@ -285,3 +285,12 @@ campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261222_060705_w3 0
 # rerun): model. No Cargo.toml at the workspace root; it wrote only Python
 # probe scripts.
 campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261222_084335_w1 0
+# 2026-12-22, new-model screen. mistral-5-nano #1 phase 2 ticket 9: model, a
+# wrong answer against SQLite after writing the dataset (drift on a read).
+# mistral-5-flash #1 phase 3 ticket 15 (the rerun): model, its ./test.sh is
+# missing. mistral-5-flash #1 phase 3 ticket 11 (the first attempt): PROVIDER
+# fault, not scored ("provider transport failed after 2 resumes"); rerun at
+# once by the standing rule (DECISIONS #49).
+campaign_sdb-sql_openrouter_mistralai_mistral-5-nano_20261222_094147_w2 9
+campaign_sdb-sql_openrouter_mistralai_mistral-5-flash_20261222_102915_w1 15
+campaign_sdb-sql_openrouter_mistralai_mistral-5-flash_20261222_101539_w1 11
