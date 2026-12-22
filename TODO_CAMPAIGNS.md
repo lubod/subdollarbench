@@ -909,3 +909,11 @@ not planned.
   change would need a new rehearsal and canary, a grader change a flake bar.
   Under `.56` the request sends no `max_tokens` (R123-4), so new models need an
   endpoint whose output limit is well above 32k.
+- **2026-12-22 (operator "rerun glm p4, restart grid, standing rules"):** max C
+  had dropped to one lane (a billing-sidecar fault's STOP, which
+  `grid-decide.sh confirm` for another career then deleted: R130-7). Restarted;
+  its chain stopped at once because deepseek's model check refuses at peak
+  hours (09:21-09:43 CET idle; the chain now keeps a check that passed at max
+  in the last 5 days). Round 131 merged (`101b1ed`, DECISIONS #49): a faulted
+  phase reruns once without a hold, haiku's bill is confirmed up to 4x; both
+  `.56` chains set the variables (max C from this restart on).
