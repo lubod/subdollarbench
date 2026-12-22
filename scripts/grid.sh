@@ -864,21 +864,42 @@ except Exception:
 PY
 }
 
-# R90 M1: the run dir of a phase: the result's campaign id, or the newest
-# campaign dir for this model and worker created after the marker (a
-# killed cell writes no result).
+# R135 L1: the phase marker lists the campaign dirs for this model and
+# worker that exist when the phase starts. A dir on that list is never the
+# phase's, even when a killed cell's late cleanup touches it after the
+# marker (2026-12-22: a rerun was killed on its predecessor's health).
+write_phase_marker() {
+    local model="$1" worker="$2" marker="$3" tag
+    tag="${model//\//_}"; tag="${tag//:/_}"
+    find "$RUNS" -maxdepth 1 -type d -name "campaign_sdb-sql_${tag}_*_w${worker}" \
+        -printf '%f\n' > "$marker" 2>/dev/null || true
+    [[ -f "$marker" ]] || : > "$marker"
+}
+
+# R135 L1: the phase's own campaign dir: newer than the marker, not listed
+# in it, and the newest such by name (the name carries its start time).
+new_run_dir() {
+    local model="$1" worker="$2" marker="$3" tag name
+    [[ -f "$marker" ]] || return 0
+    tag="${model//\//_}"; tag="${tag//:/_}"
+    name="$(find "$RUNS" -maxdepth 1 -type d -name "campaign_sdb-sql_${tag}_*_w${worker}" \
+        -newer "$marker" -printf '%f\n' 2>/dev/null | { grep -vxF -f "$marker" || true; } \
+        | sort | tail -1)" || name=""
+    if [[ -n "$name" ]]; then
+        printf '%s' "$RUNS/$name"
+    fi
+    return 0
+}
+
+# R90 M1: the run dir of a phase: the result's campaign id, or the dir the
+# phase created (R135 L1; a killed cell writes no result).
 run_dir_for() {
-    local id="$1" model="$2" worker="$3" marker="$4" tag dir
+    local id="$1" model="$2" worker="$3" marker="$4"
     if [[ -n "$id" && -d "$RUNS/$id" ]]; then
         printf '%s' "$RUNS/$id"
         return 0
     fi
-    [[ -f "$marker" ]] || return 0
-    tag="${model//\//_}"; tag="${tag//:/_}"
-    dir="$(find "$RUNS" -maxdepth 1 -type d \
-        -name "campaign_sdb-sql_${tag}_*_w${worker}" -newer "$marker" \
-        -print 2>/dev/null | xargs -r ls -dt 2>/dev/null | head -1)"
-    printf '%s' "$dir"
+    new_run_dir "$model" "$worker" "$marker"
 }
 
 # R90 M1/M2: a phase's spend from its own records: the list-price spend
@@ -986,12 +1007,11 @@ provider_fault() {
 # ref-sql refusals only warn; the console shows the amber health.
 live_check() {
     local model="$1" worker="$2" phase="$3" cell_pid="$4" marker="$5" out="$6"
-    local tag="${model//\//_}"; tag="${tag//:/_}"
     local poll="${SDB_GRID_HEALTH_POLL:-120}"
     local dir="" vals turns errors empty p50 refr refq rate_limited ratio
     while kill -0 "$cell_pid" 2>/dev/null; do
         if [[ -z "$dir" ]]; then
-            dir="$(find "$RUNS" -maxdepth 1 -type d -name "campaign_sdb-sql_${tag}_*_w${worker}" -newer "$marker" -print -quit 2>/dev/null || true)"
+            dir="$(new_run_dir "$model" "$worker" "$marker")"
         fi
         if [[ -n "$dir" && -f "$dir/health.json" ]]; then
             vals="$(python3 - "$dir/health.json" <<'PY'
@@ -1368,7 +1388,7 @@ run_lane() {
             result="$(mktemp)"
             live_result="$(mktemp)"
             marker="$RUNS/.grid-live-marker-$worker-$phase-$$"
-            : > "$marker"
+            write_phase_marker "$model" "$worker" "$marker"
             rc=0
             run_cell "$idx" "$model" "$phase" "$chain" "$worker" "$result" \
                 "${CAREER_ZOO[$idx]:-}" "${ZOO_SEEDS[$idx]:-}" &
@@ -2462,6 +2482,45 @@ r134_v3_hold_moves_on() {
     unset SDB_R90_BILLED SDB_R90_ROLLUP SDB_R90_ROLLUP_PHASE SDB_R90_ROLLUP_CAREER SDB_GRID_HOLD_MOVES_ON
     unset SDB_R90_POINTS SDB_R90_POINTS_CAREER SDB_R90_POINTS_PHASE
     r90_case_done r134_v3_hold_moves_on
+}
+
+# R135 L1: the 2026-12-22 rerun. The faulted phase's folder (5 empty
+# responses in 86 turns) is touched after the rerun's marker, before and
+# after the rerun's own clean folder appears: live_check must not kill the
+# rerun on the old health, and run_dir_for must name the new folder.
+r135_l1_old_folder_touched_after_the_marker() {
+    r90_case_setup r135_l1
+    local model="m/x" old new marker cpid mpid got
+    old="$RUNS/campaign_sdb-sql_m_x_20261222_172910_w2"
+    new="$RUNS/campaign_sdb-sql_m_x_20261222_174712_w2"
+    marker="$R90_DIR/marker"
+    mkdir -p "$old"
+    echo '{"turns":86,"tool_errors":0,"empty_responses":5}' > "$old/health.json"
+    write_phase_marker "$model" 2 "$marker"
+    sleep 0.1
+    touch "$old"
+    sleep 30 &
+    cpid=$!
+    SDB_GRID_HEALTH_POLL=0.2 live_check "$model" 2 1 "$cpid" "$marker" "$R90_DIR/live" &
+    mpid=$!
+    sleep 0.5
+    mkdir -p "$new"
+    echo '{"turns":6,"tool_errors":0,"empty_responses":0}' > "$new/health.json"
+    sleep 0.2
+    touch "$old"
+    sleep 0.6
+    if ! kill -0 "$cpid" 2>/dev/null; then
+        wait "$mpid" 2>/dev/null || true
+        echo "r135 L1: the rerun was killed on the old folder's health: $(cat "$R90_DIR/live" 2>/dev/null)"
+        return 1
+    fi
+    kill "$cpid" 2>/dev/null || true
+    wait "$cpid" 2>/dev/null || true
+    wait "$mpid" 2>/dev/null || true
+    [[ ! -s "$R90_DIR/live" ]] || { echo "r135 L1: a live result: $(cat "$R90_DIR/live")"; return 1; }
+    got="$(run_dir_for "" "$model" 2 "$marker")"
+    [[ "$got" == "$new" ]] || { echo "r135 L1: run_dir_for named '$got', not the new folder"; return 1; }
+    r90_case_done r135_l1_old_folder_touched_after_the_marker
 }
 
 # R118 G1: a grid on --worker-base 3 with 2 lanes uses workers 3 and 4, its
@@ -3899,7 +3958,7 @@ EOF
     export SDB_GRID_BALANCE_CMD
     if [[ -n "${SELF_TEST_CASE:-}" ]]; then
         case "$SELF_TEST_CASE" in
-            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*|r103_*|r118_*|r123_*|r125_*|r134_*) "$SELF_TEST_CASE" ;;
+            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*|r103_*|r118_*|r123_*|r125_*|r134_*|r135_*) "$SELF_TEST_CASE" ;;
             *) echo "unknown self-test case: $SELF_TEST_CASE" >&2; return 2 ;;
         esac
         return 0
@@ -5123,6 +5182,7 @@ SH
     r134_v2_zero_model
     r134_v2_zero_unclear
     r134_v3_hold_moves_on
+    r135_l1_old_folder_touched_after_the_marker
     r96_z1_zoo_mismatch_fails_the_rehearsal
     r96_z3_rehearsal_waits_at_peak
     r96_z4_paid_grid_needs_a_canary
