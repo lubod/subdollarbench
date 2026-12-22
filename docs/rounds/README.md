@@ -131,3 +131,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [130](130.md) | The board's size budget fits three careers a model (R110-1) | merged |
 | [131](131.md) | The operator's standing rules for faults and haiku's bill | merged |
 | [132](132.md) | Two board fixes before `.56` is published | merged |
+| [133](133.md) | Ranks count ranked rows only | open |
