@@ -196,7 +196,9 @@ A round's "done" record lives in its round file, not in
   #42): a career is re-run only for a harness, grader or provider fault,
   never for a low or zero score the model caused. A guard hold on a
   model-caused 0 is confirmed by the operator, the row's stop is marked
-  `ok`, the phase unhidden, and the career continues.
+  `ok`, the phase unhidden, and the career continues. Since round 134
+  (DECISIONS #50) a grid with `SDB_GRID_AUTO_CONFIRM_ZERO=1` does this
+  itself when the audit reads every failure of the cell as the model's.
 - **Long jobs outlive the session** (`docs/DECISIONS.md` #24): the flake
   bar, the load bar, the grid and multi-hour probes start through
   `scripts/detach.sh <name> -- <command...>`. It runs them as a systemd

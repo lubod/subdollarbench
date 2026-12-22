@@ -1138,3 +1138,18 @@ Operator, 2026-12-16 ("plan to remove omp"), after round 124:
   fault on the same phase still holds the grid.
 - Round 131 puts both in `scripts/grid.sh` (opt-in variables the chains set).
 
+## 50. A model-caused zero is confirmed by the grid; a held career frees its lane (2026-12-22)
+
+- **Why** (operator, 2026-12-22: "round 134"): the `.56` grids stopped about
+  twice a day for verdicts that were always the model's, and a zero the model
+  caused (#42) still waited for a person.
+- **a)** a "0 points on an ok phase" guard is not held when the audit reads
+  every failure of that cell as the model's (none harness or unclear unless
+  waived); the row stays `ok` and the career goes on. An open verdict still
+  holds.
+- **b)** a guard or billed-ratio hold names its career, and the lane takes the
+  next career instead of waiting; the held career runs again once its hold is
+  released with the row `ok`.
+- Round 134 puts both in `scripts/grid.sh` (`SDB_GRID_AUTO_CONFIRM_ZERO=1`,
+  `SDB_GRID_HOLD_MOVES_ON=1`, opt-in variables the chains set) and teaches
+  `scripts/verdict-audit.sh` the recurring model-fault shapes.
