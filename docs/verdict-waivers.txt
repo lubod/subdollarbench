@@ -306,3 +306,12 @@ campaign_sdb-sql_openrouter_meta_muse-glimmer-1.5_20261222_120646_w3 17
 campaign_sdb-sql_openrouter_meta_muse-glimmer-1.5_20261222_120646_w3 19
 campaign_sdb-sql_openrouter_meta_muse-glimmer-1.5_20261222_120646_w3 20
 campaign_sdb-sql_openrouter_mistralai_mistral-5-flash_20261222_114657_w1 18
+# 2026-12-22, mistral-5-nano #1 (screen). Phase 3 ticket 7: model, not harness:
+# the shrunk repro lost its CREATE (hence the contract's "table used but not
+# created"), but the candidate answered ERR syntax to `SELECT SUM(zz_gone) FROM
+# t`, valid SQL that SQLite parses (it answers no such table). Phase 4 tickets
+# 19 and 20: model, its server never answered after the crash check
+# ("[crash] ... never answered a probe", "[txn] restart on the scratch store").
+campaign_sdb-sql_openrouter_mistralai_mistral-5-nano_20261222_144705_w2 7
+campaign_sdb-sql_openrouter_mistralai_mistral-5-nano_20261222_153359_w2 19
+campaign_sdb-sql_openrouter_mistralai_mistral-5-nano_20261222_153359_w2 20
