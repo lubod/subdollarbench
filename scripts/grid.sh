@@ -1589,7 +1589,9 @@ run_lane() {
                 fi
                 hold_add "career $idx phase $phase stopped: $stop"
                 log "lane $lane: career $idx $model phase $phase stopped: $stop"
-                touch "$STOP"
+                # R134 V4 (R130-7): the STOP names its career, so
+                # grid-decide.sh clears it only for that career.
+                printf 'stop: career %s phase %s: %s\n' "$idx" "$phase" "$stop" >> "$STOP"
                 return "$failed"
             fi
             # R90 M3: a clean phase on the canary lane reopens the lanes a
@@ -1702,6 +1704,8 @@ run_grid() {
     # file. Freeze that file next to the ledger on the first start; a later
     # start with a different file would give the same index to another
     # career, so refuse before any phase.
+    # R134 V4 (R130-5): grid-decide.sh reads the grid's hold path from here.
+    printf '%s\n' "$HOLD" > "${LEDGER}.hold-path"
     local careers_copy="${LEDGER}.careers"
     if [[ -f "$careers_copy" ]]; then
         if ! cmp -s "$CAREERS_FILE" "$careers_copy"; then
@@ -4318,6 +4322,7 @@ EOF
     awk -v b=4.1 -v l=1 -v m="$lim" 'BEGIN { exit !(b > m * l) }' || {
         echo "4.1x was not held under a 4.0 limit"; exit 1; }
     echo "[self-test] R131 S1: the override limit is settable (3.7x passes, 4.1x holds at 4.0)"
+
 
     # 13) R65 F3: the balance preflight. 10.00 with 3 lanes at $0.99 runs;
     # 2.00 holds before any phase (3 lanes need $3.97); a failing stub

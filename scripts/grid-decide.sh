@@ -93,7 +93,13 @@ def run_decide_locked(ledger, career, phase, action, runs_dir=None, hold=None,
                       stop=None, backup_dir=None, quiet=False):
     ledger = os.path.abspath(ledger)
     runs_dir = runs_dir or os.environ.get("SDB_RUNS_DIR") or os.path.dirname(ledger)
-    hold = hold or os.environ.get("SDB_GRID_HOLD") or os.path.join(runs_dir, ".grid-hold")
+    # R134 V4 (R130-5): the grid records its hold path beside the ledger.
+    recorded = None
+    try:
+        recorded = open(ledger + ".hold-path").read().strip() or None
+    except OSError:
+        pass
+    hold = hold or os.environ.get("SDB_GRID_HOLD") or recorded or os.path.join(runs_dir, ".grid-hold")
     stop = stop or os.environ.get("SDB_GRID_STOP") or os.path.join(
         runs_dir, ".grid-stop." + ledger_slug(ledger))
     backup_dir = backup_dir or os.environ.get("SDB_GRID_HOLDS_DIR") or os.path.join(
@@ -188,7 +194,9 @@ def run_decide_locked(ledger, career, phase, action, runs_dir=None, hold=None,
         text_lines = content.splitlines()
         named = any(re.search(rf"(^|[^A-Za-z0-9_])career\s+{career}(\s|$)", l)
                     for l in text_lines)
-        if named or (not content.strip() and had_career_hold):
+        # R134 V4 (R130-7): only a STOP that names this career is cleared;
+        # an empty one may belong to any career and is left to the operator.
+        if named:
             backup(stop)
             os.remove(stop)
             return True
@@ -468,6 +476,38 @@ def self_test():
     if not backups():
         print("[self-test] end wrote no backups", file=sys.stderr); return 1
     print("[self-test] end keeps the last ok phase and skips the career next start")
+
+    # R134 V4 (R130-5, R130-7): without SDB_GRID_HOLD the hold path the grid
+    # recorded beside the ledger is used; an empty STOP and a STOP naming
+    # another career survive a confirm.
+    reset()
+    own_hold = os.path.join(root, "own-hold")
+    open(ledger + ".hold-path", "w").write(own_hold + "\n")
+    cell("campaign_v4_p1", hidden=True)
+    rows("0\tm\t1\t1\tcampaign_v4_p1\t0.0\t0.1\tguard: 0 points on an ok phase\t2026-01-01T00:00:00Z\topencode\t0.1\n")
+    open(own_hold, "w").write("hold: career 0 phase 1: 0 points on an ok phase\n")
+    open(stop, "w").write("")
+    env = os.environ.copy()
+    env["SDB_GRID_HOLDS_DIR"] = holds_backup
+    env["SDB_RUNS_DIR"] = runs
+    env.pop("SDB_GRID_HOLD", None)
+    env["SDB_GRID_STOP"] = stop
+    res = subprocess.run([script, ledger, "0", "1", "confirm"], env=env, text=True, capture_output=True)
+    if res.returncode != 0:
+        print("[self-test] V4 confirm failed:", res.stderr, file=sys.stderr); return 1
+    if os.path.exists(own_hold) and "career 0" in open(own_hold).read():
+        print("[self-test] V4 confirm did not use the recorded hold path", file=sys.stderr); return 1
+    if not os.path.exists(stop):
+        print("[self-test] V4 confirm cleared an empty STOP", file=sys.stderr); return 1
+    open(stop, "w").write("stop: career 3 phase 2: harness fault\n")
+    rows("0\tm\t1\t1\tcampaign_v4_p1\t0.0\t0.1\tguard: 0 points on an ok phase\t2026-01-01T00:00:00Z\topencode\t0.1\n")
+    open(own_hold, "w").write("hold: career 0 phase 1: 0 points on an ok phase\n")
+    res = subprocess.run([script, ledger, "0", "1", "confirm"], env=env, text=True, capture_output=True)
+    if res.returncode != 0 or not os.path.exists(stop):
+        print("[self-test] V4 confirm cleared another career's STOP", file=sys.stderr); return 1
+    os.remove(ledger + ".hold-path")
+    print("[self-test] V4: the recorded hold path is used; empty and foreign STOPs survive")
+
 
     shutil.rmtree(root, ignore_errors=True)
     print("RESULT: PASS (grid-decide self-test)")
