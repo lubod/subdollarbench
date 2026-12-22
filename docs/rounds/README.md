@@ -129,4 +129,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [128](128.md) | Ticket rigour (rules `.57`, third of four) | draft |
 | [129](129.md) | The proxy and grader hardening (rules `.57`, last of four) | draft |
 | [130](130.md) | The board's size budget fits three careers a model (R110-1) | merged |
-| [131](131.md) | The operator's standing rules for faults and haiku's bill | open |
+| [131](131.md) | The operator's standing rules for faults and haiku's bill | merged |
