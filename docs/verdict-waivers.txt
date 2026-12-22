@@ -263,3 +263,9 @@ campaign_sdb-sql_openrouter_meta_muse-ember-1.1_20261221_185111_w2 18
 # Cargo.toml, src and tests but no ./start.sh ("[LANG] ... ./start.sh is
 # missing"), within its $0.10 budget (11 calls, none cut short).
 campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261221_203440_w3 0
+# 2026-12-22, gpt-6-luna (max) .56 career 1 phase 4 tickets 18 and 19 (operator:
+# "waive luna"): model. Regressions: after a restart its server never answered
+# a probe ("persistence: restart failed"), the restart-failure pattern waived
+# for hy4 on 12-20/21.
+campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261221_183954_w3 18
+campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261221_183954_w3 19
