@@ -1006,9 +1006,20 @@ pub fn careers(runs_dir: &str) -> Vec<CareerCell> {
         x
     }
     let mut parent: Vec<usize> = (0..candidates.len()).collect();
+    // R132 B1: only leaves of one configuration share a career; a cell of
+    // another model chained onto these phases (the free muse-ember-1.1
+    // pilot on muse-ember's phases 1-3) is its own career.
+    let config = |c: &RawCell| {
+        (
+            c.rollup["model"].as_str().unwrap_or("").to_string(),
+            c.rollup["harness"].as_str().unwrap_or("").to_string(),
+            c.rollup["effort"].as_str().unwrap_or("").to_string(),
+        )
+    };
     for i in 0..candidates.len() {
         for j in (i + 1)..candidates.len() {
-            if !chains[i].is_disjoint(&chains[j]) {
+            if config(candidates[i]) == config(candidates[j]) && !chains[i].is_disjoint(&chains[j])
+            {
                 let a = uf_find(&mut parent, i);
                 let b = uf_find(&mut parent, j);
                 if a != b {
@@ -6927,6 +6938,53 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// R132 B1: a phase-4 cell of another model chained onto a career's
+    /// phase 3 (the free muse-ember-1.1 pilot on muse-ember's phases 1-3)
+    /// does not supersede the career: both are on the board.
+    #[test]
+    fn r132_b1_other_model_branch_keeps_both_careers() {
+        let (base, runs, _out) = fixture("r132b1");
+        career(&runs, "c1", "m", [10.0, 12.0, 22.0, 26.0], [0.01; 4]);
+        let cells = vec![
+            "campaign_c1_p1".to_string(),
+            "campaign_c1_p2".to_string(),
+            "campaign_c1_p3".to_string(),
+            "campaign_pilot_p4".to_string(),
+        ];
+        write_phase(
+            &runs,
+            "pilot",
+            "m2:free",
+            4,
+            Some("campaign_c1_p3"),
+            &cells,
+            &[16, 17, 18, 19, 20],
+            20.0,
+            0.0,
+            "done",
+            64.0,
+            0.0,
+        );
+        set_phase_times(
+            &runs,
+            "pilot",
+            4,
+            "2026-10-29T00:00:00Z",
+            "2026-10-29T01:00:00Z",
+        );
+        let cs = careers(runs.to_str().unwrap());
+        let ids: Vec<&str> = cs.iter().map(|c| c.campaign_id.as_str()).collect();
+        assert!(
+            ids.contains(&"campaign_c1_p4"),
+            "the paid career was superseded: {ids:?}"
+        );
+        assert!(
+            ids.contains(&"campaign_pilot_p4"),
+            "the other model's branch vanished: {ids:?}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
     /// R110 P2: a career with two visible phase-3 branches, each followed
     /// by its own phase 4 (the R101-7 shape), counts once; the newest
     /// branch wins.
@@ -8611,6 +8669,78 @@ mod tests {
                 );
             }
         }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R132 B2 (R110-1): the board and results stay at or under the publish
+    /// cap (`scripts/publish.sh`, `PAGE_CAP_KB`, 512 KB) with 120 careers
+    /// across 20 models, every model expanded.
+    #[test]
+    fn r132_b2_page_size_120_careers() {
+        const PAGE_CAP_BYTES: u64 = 512 * 1024;
+        let (base, runs, out) = fixture("r132size120");
+        let models = [
+            "openrouter/anthropic/claude-haiku-5.5",
+            "openrouter/deepseek/deepseek-v4.1-flash-1017",
+            "openrouter/deepseek/deepseek-v4.1-flash-1214",
+            "openrouter/openai/gpt-6-luna",
+            "openrouter/xiaomi/mimo-v2.6-flash",
+            "openrouter/qwen/qwen3.8-flash",
+            "openrouter/minimax/minimax-m3.1-flash",
+            "openrouter/openai/gpt-6-luna-pro",
+            "openrouter/xiaomi/mimo-v2.6-pro",
+            "openrouter/tencent/hy4",
+            "openrouter/tencent/hy4-flash",
+            "openrouter/meta/muse-spark-1.3-contributor",
+            "openrouter/meta/muse-ember-1.1",
+            "openrouter/z-ai/glm-5.3-flash",
+            "openrouter/thinkingmachines/inkling-2-small",
+            "openrouter/thinkingmachines/inkling-2-mini",
+            "openrouter/mistralai/mistral-5-flash",
+            "openrouter/mistralai/mistral-5-nano",
+            "openrouter/meta/muse-glimmer-1.5",
+            "openrouter/meta/muse-ember",
+        ];
+        for (model, id) in models.iter().enumerate() {
+            for c in 0..6 {
+                let prefix = format!("m{model}c{c}");
+                career(
+                    &runs,
+                    &prefix,
+                    id,
+                    [4.0 + model as f64, 5.0, 6.0, 7.0],
+                    [0.01; 4],
+                );
+                set_tokens(&runs, &prefix, 1, 0, 10_000, 8_000, 500, 10_500);
+                set_career_perf(
+                    &runs,
+                    &prefix,
+                    1.1,
+                    serde_json::json!([
+                        {"id": "W1", "metric": "latency", "reference": 1.0, "candidate": 0.9, "ratio": 1.11, "correct": true},
+                        {"id": "W4", "metric": "throughput", "reference": 100.0, "candidate": 90.0, "ratio": 0.9, "correct": false, "note": "not durable"}
+                    ]),
+                );
+            }
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("index.html"));
+        assert_eq!(
+            html.matches("<tr class=\"career-row\">").count(),
+            120,
+            "120 expanded careers"
+        );
+        let board = fs::metadata(out.join("index.html")).unwrap().len();
+        let results = fs::metadata(out.join("results.html")).unwrap().len();
+        eprintln!("r132 sizes: index.html {board} B, results.html {results} B");
+        assert!(
+            board <= PAGE_CAP_BYTES,
+            "index.html is {board} bytes with 120 careers, over the 512 KB cap"
+        );
+        assert!(
+            results <= PAGE_CAP_BYTES,
+            "results.html is {results} bytes with 120 careers, over the 512 KB cap"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 

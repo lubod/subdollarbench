@@ -11,8 +11,8 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
-# R130 S1: the size cap on each public page, in KB (raw bytes).
-PAGE_CAP_KB=256
+# R130 S1 / R132 B2: the size cap on each public page, in KB (raw bytes).
+PAGE_CAP_KB=512
 mode=dry
 self_test=0
 key_only=0
@@ -282,30 +282,30 @@ PY
     cp -a "$good" "$big"
     python3 - "$big/index.html" <<'PY'
 import sys
-open(sys.argv[1], "w").write("x" * (257 * 1024))
+open(sys.argv[1], "w").write("x" * (513 * 1024))
 PY
     rc=0
     out="$(validate_export "$big" "$bar" 2>&1)" || rc=$?
-    [[ "$rc" -ne 0 ]] || { echo '[self-test] 257 KB index.html accepted' >&2; exit 1; }
-    grep -q 'index.html' <<<"$out" && grep -q '263168' <<<"$out" || {
+    [[ "$rc" -ne 0 ]] || { echo '[self-test] 513 KB index.html accepted' >&2; exit 1; }
+    grep -q 'index.html' <<<"$out" && grep -q '525312' <<<"$out" || {
         echo "[self-test] the size refusal did not name the page and size: $out" >&2
         exit 1
     }
-    echo '[self-test] 257 KB index.html refused'
+    echo '[self-test] 513 KB index.html refused'
     mid="$root/mid"
     cp -a "$good" "$mid"
     python3 - "$mid/index.html" <<'PY'
 import sys
-open(sys.argv[1], "w").write("x" * (200 * 1024))
+open(sys.argv[1], "w").write("x" * (400 * 1024))
 PY
     rc=0
     out="$(validate_export "$mid" "$bar" 2>&1)" || rc=$?
     if grep -q 'over the' <<<"$out"; then
-        echo "[self-test] a 200 KB page was refused for its size: $out" >&2; exit 1
+        echo "[self-test] a 400 KB page was refused for its size: $out" >&2; exit 1
     fi
-    grep -q 'index.html: 204800 bytes (gzip' <<<"$out" || {
+    grep -q 'index.html: 409600 bytes (gzip' <<<"$out" || {
         echo "[self-test] the size line did not print raw and gzip: $out" >&2; exit 1; }
-    echo '[self-test] 200 KB index.html passes the size check, with its gzip size'
+    echo '[self-test] 400 KB index.html passes the size check, with its gzip size'
 
     mixed="$root/mixed"
     cp -a "$good" "$mixed"
