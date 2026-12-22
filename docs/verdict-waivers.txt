@@ -255,3 +255,11 @@ campaign_sdb-sql_openrouter_thinkingmachines_inkling-2-small_20261221_120308_w5 
 # cancelled the scenario's 5.0 s statement after 0.24 s, before the guarded
 # workload ran: the statement timeout fires early.
 campaign_sdb-sql_openrouter_meta_muse-ember_20261221_134443_w1 18
+# 2026-12-22, muse-ember-1.1 (max) .56 career 1 phase 4 ticket 18: model. A
+# regression of ticket 15 by its own code: its ./test.sh failed ("error: test
+# failed, to rerun pass `--test integration`").
+campaign_sdb-sql_openrouter_meta_muse-ember-1.1_20261221_185111_w2 18
+# 2026-12-22, glm-5.3-flash (max) .56 career 1 phase 1 ticket 0: model. It wrote
+# Cargo.toml, src and tests but no ./start.sh ("[LANG] ... ./start.sh is
+# missing"), within its $0.10 budget (11 calls, none cut short).
+campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261221_203440_w3 0
