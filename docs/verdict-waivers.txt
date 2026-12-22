@@ -269,3 +269,11 @@ campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261221_203440_w3 0
 # for hy4 on 12-20/21.
 campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261221_183954_w3 18
 campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261221_183954_w3 19
+# 2026-12-22, max C: model verdicts. haiku (max) #1 ticket 18: its server
+# cancelled the 5.0 s statement after 0.61 s, before the guarded workload ran.
+# inkling-2-small (max) #1 phase 4 ticket 4: a wrong answer against SQLite
+# after writing the dataset (drift on a read). glm-5.3-flash (max) #1 phase 3
+# ticket 0 (catch-up): no Cargo.toml at the workspace root.
+campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261222_051642_w2 18
+campaign_sdb-sql_openrouter_thinkingmachines_inkling-2-small_20261222_055146_w1 4
+campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261222_054817_w3 0
