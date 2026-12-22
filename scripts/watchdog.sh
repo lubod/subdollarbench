@@ -352,6 +352,9 @@ running = []
 for d in cells:
     if os.path.exists(os.path.join(d, "campaign.json")):
         continue
+    # R134 V5: a hidden cell (a killed or stopped partial phase) is not live.
+    if os.path.exists(os.path.join(d, ".portal_hidden")):
+        continue
     if status(d).get("state") != "running" or NOW - os.path.getmtime(d) > 24 * 3600:
         continue
     log = os.path.join(d, "live.log")
@@ -931,6 +934,10 @@ PY
     mk campaign_sdb-sql_m_ok_20261213_010101_w2 '{"state":"running"}' '{"turns":40,"turn_secs_p50":20}'
     mk campaign_sdb-sql_m_stale_20261213_010101_w3 '{"state":"running"}'
     touch -d "@$((now - 3600))" "$runs/campaign_sdb-sql_m_stale_20261213_010101_w3/live.log"
+    # R134 V5: a hidden quiet cell (a stopped partial phase) is not an ALERT.
+    mk campaign_sdb-sql_m_hidden_20261213_010101_w4 '{"state":"running"}'
+    touch -d "@$((now - 3600))" "$runs/campaign_sdb-sql_m_hidden_20261213_010101_w4/live.log"
+    echo 'stop: max C ended by the operator' > "$runs/campaign_sdb-sql_m_hidden_20261213_010101_w4/.portal_hidden"
     echo '<html>Careers <b>0</b> across 0 models</html>' > "$portal/index.html"
     # R126 W2: a nemotron-shaped cell whose last call (a round end) ended
     # finish_reason length at 8192 tokens.
@@ -963,6 +970,8 @@ JSON
         "triage draft, not a verdict: HARNESS" "possible harness cap" "8192"; do
         grep -qF -- "$want" "$dir/out/status.md" || { echo "[self-test] missing: $want" >&2; cat "$dir/out/status.md" >&2; return 1; }
     done
+    if grep -q "m_hidden_20261213" "$dir/out/status.md"; then
+        echo "[self-test] a hidden quiet cell raised an alert" >&2; return 1; fi
     if grep -qE "m_ok_20261213|ticket 5" "$dir/out/status.md"; then
         echo "[self-test] a clean cell or a waived verdict raised an alert" >&2; return 1; fi
     if grep -q "MODEL" "$dir/out/status.md"; then

@@ -156,6 +156,11 @@ if [[ "$REHEARSAL" == "1" ]]; then
 fi
 LEDGER="${LEDGER:-$RUNS/.grid-ledger.tsv}"
 HOLD="${HOLD:-$RUNS/.grid-hold}"
+# R134 V5 (R130-1): a rehearsal's cells write their board beside its runs
+# directory, never over the real portal/.
+if [[ "$REHEARSAL" == "1" && -z "${SDB_PORTAL_DIR:-}" ]]; then
+    export SDB_PORTAL_DIR="$RUNS/.rehearsal-portal"
+fi
 if [[ "$STOP_SET" != "1" ]]; then
     if [[ "$REHEARSAL" == "1" ]]; then
         STOP="$RUNS/.grid-rehearsal-stop.$(ledger_slug)"
@@ -579,6 +584,17 @@ PY
     return 0
 }
 
+# R134 V5 (R130-2): a runs directory on tmpfs counts a cell's store against
+# its own memory cap (ticket 16's 64 MiB), so a grid refuses one.
+runs_dir_ok() {
+    local fs="${SDB_GRID_FSTYPE:-$(stat -f -c %T "$1" 2>/dev/null)}"
+    if [[ "$fs" == "tmpfs" || "$fs" == "ramfs" ]]; then
+        log "preflight: the runs directory $1 is on $fs; ticket 16's memory cap would count the store"
+        return 1
+    fi
+    return 0
+}
+
 preflight() {
     local worker="$1"
     if [[ "${SDB_GRID_SKIP_PREFLIGHT:-0}" == "1" ]]; then
@@ -598,6 +614,7 @@ preflight() {
         log "preflight: the tracked tree is dirty"
         return 1
     fi
+    runs_dir_ok "$RUNS" || return 1
     if [[ "$REHEARSAL" != "1" ]]; then
         local key record
         # R52 F4/R68 F1: one grader-key computation for the bar, the cell
@@ -4323,6 +4340,11 @@ EOF
         echo "4.1x was not held under a 4.0 limit"; exit 1; }
     echo "[self-test] R131 S1: the override limit is settable (3.7x passes, 4.1x holds at 4.0)"
 
+    # 12e) R134 V5 (R130-2): the preflight refuses a runs directory on tmpfs.
+    if SDB_GRID_FSTYPE=tmpfs runs_dir_ok "$dir" 2>/dev/null; then
+        echo "a tmpfs runs dir passed"; exit 1; fi
+    SDB_GRID_FSTYPE=ext2/ext3 runs_dir_ok "$dir" || { echo "an ext4 runs dir was refused"; exit 1; }
+    echo "[self-test] R134 V5: a tmpfs runs directory is refused"
 
     # 13) R65 F3: the balance preflight. 10.00 with 3 lanes at $0.99 runs;
     # 2.00 holds before any phase (3 lanes need $3.97); a failing stub
