@@ -954,4 +954,13 @@ not planned.
   luna-pro phase 4 metered $0.97 (under the $0.99 cap) but was billed $1.13
   (1.16x, under the 1.25x guard), so a phase can cost the provider more than
   $0.99.
+- **2026-12-23 (operator: "not able to publish from this server"):** `.56`
+  exported with `scripts/publish.sh --yes` into a local folder
+  (`/home/ubuntu/sdb-publish/site-56`, checks PASS) and packed as
+  `/home/ubuntu/sdb-publish/sdb-sql-56-20261223.tar.gz` for the operator to
+  copy to the laptop and upload. Finding (publish tooling, next round):
+  `rsync -a "$export/"` copies the export's `mktemp -d` mode 700 onto the
+  target folder, so a pushed site would be unreadable by a web server; the
+  export should be chmod 755/644 first, and an archive mode (`--archive`)
+  would fit the laptop route.
 
