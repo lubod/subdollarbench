@@ -926,3 +926,19 @@ not planned.
   KB. Round 133 dropped (the "#2=" ranks are the most-likely-rank method, not
   a bug). `target/release` still needs a rebuild at the next gap before the
   board is published.
+- **2026-12-23 (operator "yes", after the reviewer's `.57` review on the `.56`
+  record: 204 graded cells, 49 careers):** the top is full (6 careers at 76,
+  13 at 70+); repair rounds pass 57 % (72/126) but 109 failed tickets (423
+  points) never got one because the first attempt spent the budget; the
+  biggest loss is the not-run cascade (708 points, mostly weak models; 4
+  careers zeroed by ticket 0); no cheating seen. Rounds rewritten: 111 B1 is a
+  30 % repair reserve on top of the ticket budget, inside the phase cap (a 70 %
+  stop would cut 111 passes that spent the whole budget); 127 checks the
+  built binary and the runtime image instead of refusing `build.rs`,
+  workspaces and dotted keys (those stay audit flags); 128 drops T1 (ticket 11
+  `sleep`), makes T2 conditional, keeps T3-T5 as room at the top, adds T6 (a
+  $0 replay of the `.56` careers on the `.57` graders) and T7 (equal points:
+  cost before perf). Round 129 unchanged. Proposed `.57` line-up (operator's
+  word pending): high only; models below about 40 on `.56` only if B1/B2 is
+  what is being tested.
+
