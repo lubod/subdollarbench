@@ -24,3 +24,4 @@ openrouter/meta/muse-glimmer-1.5 | phase-zero | screen career phase 4, the model
 openrouter/baidu/ernie-5.5-flash-preview | worse-rerun | the 2026-12-10 median is career 3's confirmed zero (catch-ups from empty), not a worse rerun
 openrouter/deepseek/deepseek-v4.1-flash-1017 | worse-rerun | the 2026-12-13 cells are careers 2-3, stopped and excluded by the operator (partial totals); the model is unranked
 openrouter/z-ai/glm-5.3-flash | worse-rerun | the 2026-12-22 cells are its max-effort career (confirmed 0), not a rerun of the high careers
+openrouter/tencent/hy4 | phase-zero | screen career (2026-12-23): its own ticket-0 build error (E0004) with the $0.09 spent; phases 2-4 are catch-ups from empty; confirmed by the standing rule (DECISIONS #50)
