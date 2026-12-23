@@ -180,6 +180,34 @@ PY
         echo "[publish] refusal: the run audit has open findings" >&2
         return 1
     fi
+    # R138 P2: validated results only: no failed ticket on the current rules
+    # with an open harness or unclear verdict (docs/verdict-waivers.txt
+    # settles one). SDB_PUBLISH_VERDICT_AUDIT is the self-test's seam.
+    local verdicts current open_list
+    verdicts="${SDB_PUBLISH_VERDICT_AUDIT:-scripts/verdict-audit.sh}"
+    current="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("current_rules") or "")' "$dir/grid.json")"
+    open_list="$("$verdicts" --runs-dir "${SDB_AUDIT_RUNS_DIR:-$PWD/runs}" --rules "$current" --json 2>/dev/null \
+        | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    print("ERROR")
+    raise SystemExit(0)
+for f in d.get("findings") or []:
+    if f.get("verdict") in ("harness", "unclear") and not f.get("waived"):
+        print("%s ticket %s: %s" % (f.get("campaign"), f.get("stage"), f.get("verdict")))
+')"
+    if [[ "$open_list" == "ERROR" ]]; then
+        echo "[publish] refusal: the verdict audit did not run" >&2
+        return 1
+    fi
+    if [[ -n "$open_list" ]]; then
+        echo "[publish] refusal: $(wc -l <<<"$open_list") open verdict(s) on $current:" >&2
+        printf '  %s\n' "$open_list" | head -10 >&2
+        return 1
+    fi
+    echo "[publish] verdict audit: every failed ticket's verdict is settled"
     local scanner out
     scanner="$(secret_scan_bin)" || {
         echo "[publish] refusal: no binary for the secret scan" >&2
@@ -256,9 +284,20 @@ if [[ "$self_test" -eq 1 ]]; then
     printf '{"careers":3,"ranked":3,"current_rules":"2026-10-19.42","ranked_rules":["2026-10-19.42"],"ranked_models":["m-one","m-two","m-three"],"fingerprint":"fp-binary","ranked_fingerprints":["fp-one"],"fingerprint_careers":{"fp-one":3},"model_careers":{"m-one":3,"m-two":3,"m-three":3}}\n' > "$good/grid.json"
     bar="$root/flake.txt"
     printf 'RESULT: PASS\n' > "$bar"
+    # R138 P2: the verdict audit is a stub here: none open, or one open.
+    printf '#!/bin/sh\necho %s\n' "'{\"findings\": [{\"verdict\": \"model\", \"waived\": false}]}'" > "$root/verdicts-none.sh"
+    printf '#!/bin/sh\necho %s\n' "'{\"findings\": [{\"campaign\": \"campaign_x_p1\", \"stage\": \"7\", \"verdict\": \"unclear\", \"waived\": false}]}'" > "$root/verdicts-open.sh"
+    chmod +x "$root/verdicts-none.sh" "$root/verdicts-open.sh"
+    export SDB_PUBLISH_VERDICT_AUDIT="$root/verdicts-none.sh"
 
     validate_export "$good" "$bar" || { echo '[self-test] good export rejected' >&2; exit 1; }
     echo '[self-test] good export accepted'
+    rc=0
+    out="$(SDB_PUBLISH_VERDICT_AUDIT="$root/verdicts-open.sh" validate_export "$good" "$bar" 2>&1)" || rc=$?
+    [[ "$rc" -ne 0 ]] || { echo '[self-test] an open verdict was published' >&2; exit 1; }
+    grep -q 'campaign_x_p1 ticket 7: unclear' <<<"$out" || {
+        echo "[self-test] the verdict refusal did not name the ticket: $out" >&2; exit 1; }
+    echo '[self-test] R138 P2: an open verdict is refused, by name'
 
     # R101 C2: a ranked model with 2 finished careers is refused by name.
     short="$root/short-careers"
