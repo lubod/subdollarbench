@@ -134,3 +134,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [133](133.md) | Ranks count ranked rows only | dropped (wrong diagnosis) |
 | [134](134.md) | Fewer stops: the audit, the zero guard and the lanes | merged |
 | [135](135.md) | A rerun's live monitor reads its own folder | merged |
+| [136](136.md) | The rank badge counts any number of careers | open |
