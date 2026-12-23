@@ -2715,7 +2715,7 @@ fn render_board(cells: &[CareerCell]) -> String {
         }
     }
     let bill_note = bill_explanation(&bill_items, &unbilled_items);
-    h.push_str(&format!("<section class=\"methodology\"><h2>How this board is ranked</h2><ul><li><b>Careers</b>: a career is 4 phases and 21 tickets (0-20); one row per leaf phase cell of a chain. A model's row is its <b>median career</b> by the one shared board order; the best and worst careers are named next to it and the full set sits in <b>×N careers ▸</b>.</li><li><b>Points</b>: difficulty-weighted score. On equal points the <b>Perf</b> score decides (higher first; a career with no score ranks below one with a score), then <b>Pts / $</b> divides by effective spend. The perf contract is ticket 0's <a href=\"https://github.com/lubod/subdollarbench/blob/master/campaigns/sdb-sql/stages/0_genesis/prompt.md\">Performance section</a>; hover a Perf badge for each workload's reference, candidate, ratio and any floor.</li><li><b>Rank</b>: the model's place by its median career; models with the same median points share a rank (<code>#1=</code>). <b>likely #1–#4</b> under it is the range of ranks the model takes in the middle 80% of all combinations of one career per model, ranked by the board order (points, then perf, then points per dollar); hover it for the full distribution.</li><li>Only the current rule set is shown. A career still running is counted in the in-progress banner, never shown as a row; a $0 rehearsal is a footnote. An ended or incomplete career is listed under Unranked careers with its phases, points and note, never ranked.</li><li>Hidden, poisoned and harness-fault cells stay out of the points; a career whose only phase is a harness fault is listed as not scored, with no points. The ladder squares merge each phase cell's own tickets; the legend sits under the table.</li><li>{bill_note}</li></ul></section>"));
+    h.push_str(&format!("<section class=\"methodology\"><h2>How this board is ranked</h2><ul><li><b>Careers</b>: a career is 4 phases and 21 tickets (0-20); one row per leaf phase cell of a chain. A model's row is its <b>median career</b> by the one shared board order; the best and worst careers are named next to it and the full set sits in <b>×N careers ▸</b>.</li><li><b>Points</b>: difficulty-weighted score. On equal points the <b>Perf</b> score decides (higher first; a career with no score ranks below one with a score), then <b>Pts / $</b> divides by effective spend. The perf contract is ticket 0's <a href=\"https://github.com/lubod/subdollarbench/blob/master/campaigns/sdb-sql/stages/0_genesis/prompt.md\">Performance section</a>; hover a Perf badge for each workload's reference, candidate, ratio and any floor.</li><li><b>Rank</b>: the model's place by its median career; models with the same median points share a rank (<code>#1=</code>). <b>likely #1–#4</b> under it is the range of ranks the model takes in the middle 80% of all combinations of one career per model, ranked by the board order (points, then perf, then points per dollar); hover it for the full distribution.</li><li>Only ranked results are published: a model with at least three finished careers on the current rule set, every failed ticket's verdict settled (the publish check refuses an open one). A $0 rehearsal, a smoke cell, a running, ended or incomplete career and the earlier rule sets never rank and are not shown.</li><li>Hidden, poisoned and harness-fault cells stay out of the points; a career whose only phase is a harness fault is listed as not scored, with no points. The ladder squares merge each phase cell's own tickets; the legend sits under the table.</li><li>{bill_note}</li></ul></section>"));
     h.push_str(&footer_html(&now, crate::report::rules::RULES_VERSION));
     h.push_str("</main></body></html>");
     h
@@ -4133,14 +4133,47 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     h
 }
 
+/// R138 P1: the published set: a career that is finished, on the current
+/// rules, not a rehearsal or smoke cell, and whose model, harness and effort
+/// have at least `CAREERS_PER_MODEL` such careers. Nothing else is shown.
+fn published(cells: Vec<CareerCell>) -> Vec<CareerCell> {
+    let ranks = |c: &CareerCell| c.finished && c.key.current_rules && !c.rehearsal && !c.smoke;
+    let key = |c: &CareerCell| (c.model.clone(), c.harness.clone(), c.effort.clone());
+    let mut counts: HashMap<(String, String, String), usize> = HashMap::new();
+    for c in cells.iter().filter(|c| ranks(c)) {
+        *counts.entry(key(c)).or_default() += 1;
+    }
+    cells
+        .into_iter()
+        .filter(|c| ranks(c) && counts.get(&key(c)).copied().unwrap_or(0) >= CAREERS_PER_MODEL)
+        .collect()
+}
+
+/// R138 P1: the portal: ranked, validated careers only (the publish gate
+/// checks the verdicts).
 pub fn export(runs_dir: &str, out: &str) -> Result<PortalSummary> {
+    export_with(runs_dir, out, true)
+}
+
+/// R138 P1: every career, with the not-ranked table, the unranked careers,
+/// the earlier rules and the rehearsal notes, for the operator.
+pub fn export_all(runs_dir: &str, out: &str) -> Result<PortalSummary> {
+    export_with(runs_dir, out, false)
+}
+
+fn export_with(runs_dir: &str, out: &str, published_only: bool) -> Result<PortalSummary> {
     // R122 B1 (R121-4): a finished current career whose phases recorded two
     // rules fingerprints (it straddled a graded-key change) is left out of
     // the board with a named note; it no longer stops the whole export.
     let (cells, mixed): (Vec<CareerCell>, Vec<CareerCell>) = careers(runs_dir)
         .into_iter()
         .partition(|c| !(c.finished && c.key.current_rules && c.fingerprints.len() > 1));
-    let mixed_note = if mixed.is_empty() {
+    let cells = if published_only {
+        published(cells)
+    } else {
+        cells
+    };
+    let mixed_note = if mixed.is_empty() || published_only {
         String::new()
     } else {
         let names: Vec<String> = mixed
@@ -4904,7 +4937,7 @@ mod tests {
             3.0,
             0.02,
         );
-        let summary = export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let summary = export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         assert_eq!(summary.run_count, 7);
         let html = read(&out.join("index.html"));
         assert_eq!(html.matches("class=\"model-row\"").count(), 2, "{html}");
@@ -4946,7 +4979,7 @@ mod tests {
     fn r44_f1_career_strip_merges_phases() {
         let (base, runs, out) = fixture("r44strip");
         career(&runs, "s", "m", [1.0; 4], [0.01; 4]);
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         for id in 0..=20 {
             assert!(
@@ -5055,7 +5088,7 @@ mod tests {
         career(&runs, "c2", "m1", [5.0; 4], [0.1; 4]); // 20 pts / 0.4
         career(&runs, "c3", "m2", [1.25; 4], [0.125; 4]); // 5 / 0.5
         career(&runs, "c4", "m2", [3.75; 4], [0.05; 4]); // 15 / 0.2
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         // The non-dominated careers are c2 (20/0.4) and c4 (15/0.2).
         assert!(html.contains("data-cost=\"0.4000\""), "{html}");
@@ -5075,7 +5108,7 @@ mod tests {
     fn r44_f2_metrics() {
         let (base, runs, out) = fixture("r44metrics");
         career(&runs, "c1", "m", [4.0; 4], [0.1; 4]); // 16 pts, $0.40, 21 tickets
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         assert!(html.contains("$ / ticket"), "{html}");
         assert!(html.contains("Regression-free rate"), "{html}");
@@ -5445,7 +5478,7 @@ mod tests {
             1.0,
             0.01,
         );
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let meta: Value = serde_json::from_str(&read(&out.join("grid.json"))).unwrap();
         let ranked: Vec<&str> = meta["ranked_models"]
             .as_array()
@@ -5509,7 +5542,7 @@ mod tests {
     fn r44_f2_results_page_names_what_it_measured() {
         let (base, runs, out) = fixture("r44names");
         career(&runs, "c1", "m", [1.0; 4], [0.01; 4]);
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         assert!(html.contains(crate::report::rules::RULES_VERSION), "{html}");
         assert!(
@@ -5531,7 +5564,7 @@ mod tests {
         let mut v: Value = serde_json::from_str(&read(&manifest)).unwrap();
         v["rules_version"] = serde_json::json!("fp-two");
         fs::write(&manifest, v.to_string()).unwrap();
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let board = read(&out.join("index.html"));
         assert!(
             board.contains("Not ranked: mixed rules fingerprints"),
@@ -5553,7 +5586,7 @@ mod tests {
         career_with_stamp(&runs, "ok1", "m1", [1.0; 4], [0.01; 4], "fp-one");
         career_with_stamp(&runs, "ok2", "m2", [2.0; 4], [0.01; 4], "fp-one");
         career_with_stamp(&runs, "nofp", "m3", [3.0; 4], [0.01; 4], "");
-        let err = export(runs.to_str().unwrap(), out.to_str().unwrap())
+        let err = export_all(runs.to_str().unwrap(), out.to_str().unwrap())
             .unwrap_err()
             .to_string();
         assert!(
@@ -5576,7 +5609,7 @@ mod tests {
         fs::write(&manifest, v.to_string()).unwrap();
         // R122 B1: a career with two stamps no longer refuses the export;
         // r122_b1_mixed_career_is_left_out checks the board.
-        export(runs2.to_str().unwrap(), out2.to_str().unwrap()).unwrap();
+        export_all(runs2.to_str().unwrap(), out2.to_str().unwrap()).unwrap();
         let _ = fs::remove_dir_all(&base);
         let _ = fs::remove_dir_all(&base2);
     }
@@ -5746,7 +5779,7 @@ mod tests {
         let cells = careers(runs.to_str().unwrap());
         assert!(cells[0].rehearsal && !cells[0].finished);
         assert!(model_groups(&cells).is_empty(), "a rehearsal must not rank");
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let board = read(&out.join("index.html"));
         // R70 F1: one footnote with the count and score.
         assert!(
@@ -5778,7 +5811,7 @@ mod tests {
             model_groups(&cells).is_empty(),
             "a smoke career must not rank"
         );
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let board = read(&out.join("index.html"));
         // Portal polish: a smoke cell is a footnote, not a row.
         // R137 D: the smoke cells are one count.
@@ -5813,7 +5846,7 @@ mod tests {
                 "the .45 results page misses {needle}: {html}"
             );
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let exported = read(&out.join("results-45.html"));
         assert!(
             exported.contains("Known issue (rules 2026-10-19.45)"),
@@ -5864,7 +5897,7 @@ mod tests {
         // Two complete .46 models: oldmodel0 (also on .45) and a new one.
         career(&runs, "new0", "oldmodel0", [6.0; 4], [0.02; 4]);
         career(&runs, "new1", "newmodel", [7.0; 4], [0.02; 4]);
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         let start = html
             .find("Earlier results (rules 2026-10-19.45")
@@ -5946,7 +5979,7 @@ mod tests {
             set_phase_rules(&runs, "old", phase, "2026-10-19.45");
         }
         career(&runs, "new", "newmodel", [2.0; 4], [0.01; 4]);
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         assert!(
             out.join("results-45.html").is_file(),
             "the export has no archived .45 report"
@@ -5989,7 +6022,7 @@ mod tests {
         // A complete .46 result for the .45 model removes the section and
         // the archive.
         career(&runs, "new-old", "oldmodel", [3.0; 4], [0.01; 4]);
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         assert!(
             !out.join("results-45.html").exists(),
             "the archive stayed after the rerun"
@@ -6053,7 +6086,7 @@ mod tests {
                 );
             }
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         for page in ["index.html", "results.html", "results-45.html"] {
             let bytes = fs::metadata(out.join(page)).unwrap().len();
             assert!(
@@ -6170,7 +6203,7 @@ mod tests {
         career(&runs, "lo", "m", [15.75; 4], [0.01; 4]); // 63
         career(&runs, "mid", "m", [16.25; 4], [0.01; 4]); // 65
         career(&runs, "hi", "m", [17.5; 4], [0.01; 4]); // 70
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         assert!(
             html.contains("class=\"hero\">65.0 / 76") && html.contains("63 – 70 · 3 careers"),
@@ -6202,7 +6235,7 @@ mod tests {
             9.0,
             0.02,
         );
-        export(runs2.to_str().unwrap(), out2.to_str().unwrap()).unwrap();
+        export_all(runs2.to_str().unwrap(), out2.to_str().unwrap()).unwrap();
         let html2 = read(&out2.join("index.html"));
         assert!(
             html2.contains("Grid in progress: 1 of 2 careers finished; ranks are provisional."),
@@ -6218,7 +6251,7 @@ mod tests {
     fn r64_f4_plain_names() {
         let (base, runs, out) = fixture("r64f4");
         career(&runs, "c", "m", [17.5; 4], [0.01; 4]); // 70
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         let text = visible_text(&html);
         assert!(
@@ -6323,7 +6356,7 @@ mod tests {
         assert_eq!(tokens.cached, 154_500_000);
         assert_eq!(tokens.fresh_input(), 5_860_000);
 
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         assert!(html.contains("5.4 h"), "the career duration: {html}");
         assert!(html.contains("1,986"), "the career turns: {html}");
@@ -6532,7 +6565,7 @@ mod tests {
             career(&runs, &format!("a{k}"), "A", [15.0; 4], [0.01; 4]);
         }
         career(&runs, "b0", "B", [17.0; 4], [0.01; 4]);
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         let ranked_start = html.find("<table class=\"board-table\">").unwrap();
         let ranked_end = ranked_start + html[ranked_start..].find("</table>").unwrap();
@@ -6646,7 +6679,7 @@ mod tests {
             career(&runs, prefix, "A", [10.0; 4], [0.01; 4]);
             set_mark(&runs, prefix, 1, "smoke");
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         let measured = &html[pos(&html, "<section id=\"measured\"")..];
         let measured = &measured[..pos(measured, "</section>")];
@@ -6782,6 +6815,57 @@ mod tests {
                 model_shape(i)
             );
         }
+    }
+
+    /// R138 P1: the portal shows ranked careers only: a single-career model,
+    /// a rehearsal and an earlier-rules model are on neither page nor in
+    /// grid.json, and no results-45.html is written.
+    #[test]
+    fn r138_p1_ranked_only() {
+        let (base, runs, out) = fixture("r138p1");
+        for k in 0..3 {
+            career(&runs, &format!("a{k}"), "A", [15.0; 4], [0.01; 4]);
+            career(&runs, &format!("o{k}"), "Old", [12.0; 4], [0.01; 4]);
+            for phase in 1..=4 {
+                set_phase_rules(&runs, &format!("o{k}"), phase, "2026-10-19.45");
+            }
+        }
+        career(&runs, "b0", "Single", [17.0; 4], [0.01; 4]);
+        career(&runs, "r0", "Rehearsal", [16.0; 4], [0.0; 4]);
+        set_mark(&runs, "r0", 4, "rehearsal");
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        for page in ["index.html", "results.html"] {
+            let html = read(&out.join(page));
+            assert!(
+                html.contains("title=\"A\""),
+                "{page} shows the ranked model"
+            );
+            for gone in ["Single", "Rehearsal", "Old"] {
+                assert!(
+                    !html.contains(&format!("title=\"{gone}\"")),
+                    "{page} must not show {gone}"
+                );
+            }
+            assert!(
+                !html.contains("(the reference server;"),
+                "{page} has no rehearsal footnote"
+            );
+            assert!(
+                !html.contains("results-45.html"),
+                "{page} links no earlier page"
+            );
+        }
+        assert!(
+            !out.join("results-45.html").exists(),
+            "no earlier-rules page"
+        );
+        let meta: Value = serde_json::from_str(&read(&out.join("grid.json"))).unwrap();
+        assert_eq!(meta["models"], serde_json::json!(["A"]));
+        assert_eq!(meta["ranked_models"], serde_json::json!(["A"]));
+        for key in ["incomplete_models", "earlier_models", "unranked_careers"] {
+            assert_eq!(meta[key], serde_json::json!([]), "{key} is empty");
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// R136 R1: the old enumeration, kept here as the reference the counts
@@ -6950,7 +7034,7 @@ mod tests {
                 );
             }
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         let h2h = &html[pos(&html, "<section id=\"head-to-head\">")..];
         let at = pos(
@@ -7028,7 +7112,7 @@ mod tests {
         }
         career(&runs, "reh", model, [17.75; 4], [0.0; 4]);
         set_mark(&runs, "reh", 4, "rehearsal");
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let board = read(&out.join("index.html"));
         let results = read(&out.join("results.html"));
         for (page, html) in [("board", &board), ("results", &results)] {
@@ -7079,7 +7163,7 @@ mod tests {
         ] {
             career(&runs, prefix, model, [1.0; 4], [0.01; 4]);
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         assert_eq!(
             html.matches("class=\"legend chart-legend\"").count(),
@@ -7153,7 +7237,7 @@ mod tests {
         for id in 16..=20 {
             fail_ticket(&runs, "m", id);
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         assert!(
             html.contains("Survival: P(highest passed ticket ≥ i)"),
@@ -7221,7 +7305,7 @@ mod tests {
         }
         let (base, runs, out) = fixture("r65f8");
         career(&runs, "m", "m", [1.0; 4], [0.01; 4]);
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         let row = model_row_html(&html, "m");
         for cell in [
@@ -7252,7 +7336,7 @@ mod tests {
     fn r65_r2_fingerprint_rows() {
         let (base, runs, out) = fixture("r65r2");
         career_with_stamp(&runs, "a", "m", [1.0; 4], [0.01; 4], "fp-old");
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         assert!(html.contains("<th>Graded under</th>"), "{html}");
         assert!(html.contains("<th>Page built with</th>"), "{html}");
@@ -7279,7 +7363,7 @@ mod tests {
         let (base2, runs2, out2) = fixture("r65r2mixed");
         career_with_stamp(&runs2, "a", "m1", [1.0; 4], [0.01; 4], "fp-a");
         career_with_stamp(&runs2, "b", "m2", [2.0; 4], [0.01; 4], "fp-b");
-        export(runs2.to_str().unwrap(), out2.to_str().unwrap()).unwrap();
+        export_all(runs2.to_str().unwrap(), out2.to_str().unwrap()).unwrap();
         let html2 = read(&out2.join("results.html"));
         // R66 F2: a mixed recorded set is listed with its counts and no
         // amber warning.
@@ -7433,7 +7517,7 @@ mod tests {
             serde_json::to_string(&file).unwrap(),
         )
         .unwrap();
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let board = read(&out.join("index.html"));
         assert!(
             board.contains("billed, whole model, measured from the key"),
@@ -7455,7 +7539,7 @@ mod tests {
             set_billed(&runs, "b1", phase, 0.0675);
         }
         career(&runs, "b2", "m", [1.0; 4], [0.025; 4]);
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let board = read(&out.join("index.html"));
         assert!(board.contains("base $0.20 / bill $0.27 (2.70×)"), "{board}");
         assert!(board.contains("base $0.10 / bill $0.27 (2.70×)"), "{board}");
@@ -7635,7 +7719,7 @@ mod tests {
         );
         let groups = model_groups(&cs);
         assert_eq!(groups[0].careers.len(), 1, "one career in the group");
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let results = read(&out.join("results.html"));
         assert!(
             results.contains("<th>Careers</th><td>1</td>"),
@@ -7717,7 +7801,7 @@ mod tests {
         failed["regressed"] = serde_json::json!([7]);
         v["stages"].as_array_mut().unwrap().push(failed);
         fs::write(&path, v.to_string()).unwrap();
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let archived = read(&out.join("results-45.html"));
         assert!(
             archived.contains("<th>Careers</th><td>2</td>"),
@@ -7775,7 +7859,7 @@ mod tests {
             "3\t", "openrouter/minimax/minimax-m3.1-flash", "\t3\t\t—\t0\t0.00000000\tended\t2026-12-16T06:07:30Z\topencode\t0.0\n"
         );
         fs::write(runs.join(".grid-v56-lineup-ledger.tsv"), ledger).unwrap();
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         for page in ["index.html", "results.html"] {
             let html = read(&out.join(page));
             let at = pos(&html, "class=\"unranked-row\"");
@@ -7888,7 +7972,7 @@ mod tests {
             rollup["harness_fault"] = serde_json::json!("ticket 15: infrastructure error");
             fs::write(path, v.to_string()).unwrap();
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let board = read(&out.join("index.html"));
         let at = pos(&board, "class=\"unranked-row\"");
         let row = &board[at..at + board[at..].find("</tr>").unwrap()];
@@ -7942,7 +8026,7 @@ mod tests {
                 fs::write(path, v.to_string()).unwrap();
             }
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         for page in ["index.html", "results.html"] {
             let html = read(&out.join(page));
             let section = &html[pos(&html, "<section id=\"unranked\"")..];
@@ -8013,7 +8097,7 @@ mod tests {
             [1.0; 4],
             [0.01; 4],
         );
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let board = read(&out.join("index.html"));
         assert!(board.contains("base $0.04 / bill $0.10 (2.40×)"), "{board}");
         assert!(
@@ -8040,7 +8124,7 @@ mod tests {
         let mut sv: Value = serde_json::from_str(&read(&sp4)).unwrap();
         sv["rollup"] = v;
         fs::write(&sp4, sv.to_string()).unwrap();
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         for page in ["index.html", "results.html"] {
             let html = read(&out.join(page));
             assert!(
@@ -8070,14 +8154,14 @@ mod tests {
     fn r67_f2_results_billed() {
         let (base, runs, out) = fixture("r67billed");
         career(&runs, "m", "m", [1.0; 4], [0.01; 4]);
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         assert!(html.contains("base $0.04 / bill —"), "{html}");
         assert!(html.contains("The cap counts list price."), "{html}");
         for phase in 1..=4 {
             set_billed(&runs, "m", phase, phase as f64 * 0.1);
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         assert!(html.contains("base $0.04 / bill $1.00 (25.00×)"), "{html}");
         assert!(html.contains("The cap counts list price."), "{html}");
@@ -8145,7 +8229,7 @@ mod tests {
                 {"id": "W4", "metric": "throughput", "reference": 100.0, "candidate": 40.0, "ratio": 0.4, "correct": false, "note": "not durable: 3 flushes for 10 commits"}
             ]),
         );
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         let w3_start = pos(&html, "W3:");
         let w4_start = pos(&html, "W4:");
@@ -8179,7 +8263,7 @@ mod tests {
         ] {
             career(&runs, prefix, model, [1.0; 4], [0.01; 4]);
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         assert!(html.contains("<th>Prices</th>"), "{html}");
         assert!(html.contains("2026-11-09"), "{html}");
@@ -8235,7 +8319,7 @@ mod tests {
         for (i, (start, end)) in b.iter().enumerate() {
             set_phase_times(&runs, "b", i as u32 + 1, start, end);
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         assert!(
             html.contains("2026-10-20 00:30 UTC → 2026-10-21 02:00 UTC"),
@@ -8292,7 +8376,7 @@ mod tests {
         let perf = cells.iter().find(|c| c.model == "perf-model").unwrap();
         assert_eq!(perf.perf.as_ref().and_then(|p| p.score), Some(1.32));
         assert_eq!(perf.key.perf, Some(1.32));
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         assert!(html.contains(">Perf</th>"), "{html}");
         assert!(html.contains("1.32×"), "{html}");
@@ -8394,7 +8478,7 @@ mod tests {
         ] {
             career(&runs, prefix, model, [1.0; 4], [0.01; 4]);
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let board = read(&out.join("index.html"));
         let results = read(&out.join("results.html"));
         let mut colours: HashMap<String, String> = HashMap::new();
@@ -8563,7 +8647,7 @@ mod tests {
         career(&runs, "a", "m", [1.0; 4], [0.01; 4]);
         career(&runs, "b", "m", [1.0; 4], [0.01; 4]);
         fail_ticket(&runs, "b", 5);
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         let start_tag = "<tr class=\"model-row\">";
         let at = pos(&html, start_tag);
@@ -8831,7 +8915,7 @@ mod tests {
                 career(&runs, &format!("{prefix}{c}"), model, [1.0; 4], [0.01; 4]);
             }
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         let head = &html[pos(&html, "<thead>")..pos(&html, "</thead>")];
         let columns = head.matches("</th>").count();
@@ -8873,7 +8957,7 @@ mod tests {
         for c in 0..2 {
             career(&runs, &format!("c{c}"), model, [1.0; 4], [0.01; 4]);
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         let details = &html[pos(&html, "<details class=\"more\">")..];
         let career = &details[pos(details, "<tr class=\"career-row\">")..];
@@ -8982,7 +9066,7 @@ mod tests {
             3.0,
             0.02,
         );
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         for page in ["index.html", "results.html"] {
             let html = read(&out.join(page));
             assert!(
@@ -9056,7 +9140,7 @@ mod tests {
                 0.02,
             );
         }
-        export(runs2.to_str().unwrap(), out2.to_str().unwrap()).unwrap();
+        export_all(runs2.to_str().unwrap(), out2.to_str().unwrap()).unwrap();
         let board2 = read(&out2.join("index.html"));
         assert!(
             board2.contains("Grid in progress: 1 of 3 careers finished; ranks are provisional."),
@@ -9083,7 +9167,7 @@ mod tests {
                 career(&runs, &format!("{prefix}{c}"), model, [1.0; 4], [0.01; 4]);
             }
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let board = read(&out.join("index.html"));
         assert_eq!(
             board.matches("<div class=\"agree\"").count(),
@@ -9195,7 +9279,7 @@ mod tests {
                 );
             }
         }
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         let mut shapes: HashMap<String, String> = HashMap::new();
         let mut families: HashMap<String, String> = HashMap::new();
@@ -9505,7 +9589,7 @@ mod tests {
         }
         career(&runs, "s1", "m", [10.0; 4], [0.01; 4]); // 40
         set_mark(&runs, "s1", 1, "smoke");
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         for page in ["index.html", "results.html"] {
             let html = read(&out.join(page));
             assert!(
@@ -9598,7 +9682,7 @@ mod tests {
         career(&runs, "a", "m", [1.0; 4], [0.01; 4]);
         career(&runs, "b", "m", [1.0; 4], [0.01; 4]);
         fail_ticket(&runs, "b", 5);
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         let details = pos(&html, "<details class=\"more\">");
         let details = &html[details..details + html[details..].find("</details>").unwrap()];
@@ -9664,7 +9748,7 @@ mod tests {
     fn r70_f5_career_table_header() {
         let (base, runs, out) = fixture("r70tablehead");
         career(&runs, "c", "m", [1.0; 4], [0.01; 4]);
-        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         let details = &html[pos(&html, "<details class=\"more\">")..];
         let table = &details[pos(details, "<table class=\"career-table\">")..];
