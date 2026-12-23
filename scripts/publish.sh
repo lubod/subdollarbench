@@ -238,6 +238,10 @@ target_marker() {
 
 deploy() {
     local dir="$1" target="$2" how="$3"
+    # R138 P3: the export is built in a mktemp -d (mode 700), and rsync -a
+    # copies that mode onto the target folder; a web server must read it.
+    find "$dir" -type d -exec chmod 755 {} +
+    find "$dir" -type f -exec chmod 644 {} +
     if [[ "$how" == "push" ]]; then
         if ! target_marker "$target"; then
             echo "[publish] refusal: the target has no .sdb-publish marker; refusing to rsync --delete there" >&2
@@ -545,11 +549,17 @@ EOF
     }
     echo '[self-test] unmarked target refused'
     printf 'sdb-publish\n' > "$target/.sdb-publish"
+    # R138 P3: an export folder made by mktemp -d is 700; the target is not.
+    chmod 700 "$good"
+    chmod 600 "$good/index.html"
     deploy "$good" "$target" push
     [[ -f "$target/index.html" && -f "$target/results.html" && -f "$target/.sdb-publish" ]] || {
         echo '[self-test] --yes did not copy (or removed the marker)' >&2; exit 1
     }
     echo '[self-test] marked target pushed'
+    [[ "$(stat -c %a "$target")" == "755" && "$(stat -c %a "$target/index.html")" == "644" ]] || {
+        echo "[self-test] the pushed site is not world-readable: $(stat -c '%a %n' "$target" "$target/index.html" | tr '\n' ' ')" >&2; exit 1; }
+    echo '[self-test] R138 P3: the pushed site is 755/644'
     printf 'stray\n' > "$target/stray.txt"
     rc=0
     if out="$(deploy "$good" "$target" dry 2>&1)"; then
