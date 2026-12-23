@@ -2544,6 +2544,9 @@ fn render_board(cells: &[CareerCell]) -> String {
         .map(|g| g.model.as_str())
         .collect();
     let mut rows = String::new();
+    // R137 B: a model with fewer careers than a rank needs is listed in its
+    // own table under the ranked one, never between ranked rows.
+    let mut pending = String::new();
     for g in &current_groups {
         let stab = stability.as_ref().and_then(|s| {
             ranked_groups
@@ -2564,7 +2567,7 @@ fn render_board(cells: &[CareerCell]) -> String {
             &scales,
             &colours,
             multi_config.contains(g.model.as_str()),
-            &mut rows,
+            if g.complete { &mut rows } else { &mut pending },
         );
     }
     let now = chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
@@ -2599,7 +2602,10 @@ fn render_board(cells: &[CareerCell]) -> String {
     if !ranked_groups.is_empty() && stability.is_none() {
         h.push_str("<div class=\"mut\">Rank stability: the combinations could not be counted; no likely ranges.</div>");
     }
-    h.push_str("<div class=\"wrap\"><table class=\"board-table\"><thead><tr><th class=\"col-rank\">#</th><th class=\"col-model\">Model</th><th class=\"num col-points\">Points <span class=\"mut\">(of 76)</span></th><th class=\"num col-perf\">Perf</th><th class=\"num col-spend\">Spend (base / bill)</th><th class=\"col-agree\">Tickets agreed</th></tr></thead><tbody>");
+    let board_head = "<thead><tr><th class=\"col-rank\">#</th><th class=\"col-model\">Model</th><th class=\"num col-points\">Points <span class=\"mut\">(of 76)</span></th><th class=\"num col-perf\">Perf</th><th class=\"num col-spend\">Spend (base / bill)</th><th class=\"col-agree\">Tickets agreed</th></tr></thead>";
+    h.push_str(&format!(
+        "<div class=\"wrap\"><table class=\"board-table\">{board_head}<tbody>"
+    ));
     if rows.is_empty() {
         h.push_str("<tr><td colspan=\"6\" class=\"mut\">No sdb-sql careers yet (run one with <code>scripts/sql-cell.sh &lt;model&gt;</code>).</td></tr>");
     } else {
@@ -2608,6 +2614,11 @@ fn render_board(cells: &[CareerCell]) -> String {
     h.push_str("</tbody></table>");
     h.push_str(legend_html());
     h.push_str("</div>");
+    if !pending.is_empty() {
+        h.push_str(&format!(
+            "<section id=\"not-ranked\" class=\"not-ranked\"><h2>Not ranked yet</h2><div class=\"mut\">Fewer than {CAREERS_PER_MODEL} careers: shown for reference, never ranked.</div><div class=\"wrap\"><table class=\"board-table\">{board_head}<tbody>{pending}</tbody></table></div></section>"
+        ));
+    }
     if let Some(note) = unranked_note(&marked) {
         h.push_str(&format!("<div class=\"mut note\">{note}</div>"));
     }
@@ -6388,6 +6399,36 @@ mod tests {
         assert_eq!((of("A").likely_lo, of("A").likely_hi), (0, 1));
         assert_eq!((of("B").likely_lo, of("B").likely_hi), (0, 1));
         assert_eq!((of("C").likely_lo, of("C").likely_hi), (2, 2));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R137 B: a model with fewer than three careers is listed in its own
+    /// table under the ranked one.
+    #[test]
+    fn r137_b_not_ranked_table() {
+        let (base, runs, out) = fixture("r137b");
+        for k in 0..3 {
+            career(&runs, &format!("a{k}"), "A", [15.0; 4], [0.01; 4]);
+        }
+        career(&runs, "b0", "B", [17.0; 4], [0.01; 4]);
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("index.html"));
+        let ranked_start = html.find("<table class=\"board-table\">").unwrap();
+        let ranked_end = ranked_start + html[ranked_start..].find("</table>").unwrap();
+        let ranked = &html[ranked_start..ranked_end];
+        assert!(ranked.contains("<b title=\"A\">"), "A is ranked");
+        assert!(
+            !ranked.contains("<b title=\"B\">"),
+            "B (one career) is not in the ranked table"
+        );
+        let pending = html
+            .split("<section id=\"not-ranked\"")
+            .nth(1)
+            .expect("a not-ranked section");
+        assert!(
+            pending.contains("<b title=\"B\">"),
+            "B is in the not-ranked table"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 

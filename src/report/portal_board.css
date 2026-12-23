@@ -393,3 +393,7 @@ section[id] { scroll-margin-top: 72px; }
 .earlier-table th { font-weight: 600; }
 .earlier-table .mname { color: var(--mut); }
 .earlier-row .swatch { opacity: 0.75; }
+
+/* R137 B: the not-ranked table under the ranked one. */
+.not-ranked { margin-top: 28px; }
+.not-ranked .board-table { opacity: 0.85; }
