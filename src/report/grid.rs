@@ -2678,10 +2678,16 @@ fn median(v: &[f64]) -> Option<f64> {
 
 /// R64 F6 (D1): exact rank stability. Every combination takes one finished
 /// career per current-rules model; each is ranked by the board order. The
-/// counts are exact, never sampled, and a grid too large to enumerate
-/// falls back to the board order.
-const RANK_ENUM_LIMIT: u64 = 100_000;
-
+/// counts are exact, never sampled.
+///
+/// R136 R1: a model's 0-based rank in a combination is the number of other
+/// models whose pick sorts strictly before its own (equal keys share a rank).
+/// The other models pick independently, so for each of its careers the count
+/// over every combination is the coefficient of x^r in the product of
+/// (a + b·x) over the other models, b being how many of that model's careers
+/// sort before it and a the rest. No combination is enumerated, so there is
+/// no limit (3^14 combinations on the `.56` board fell back to the chained
+/// ties); only arithmetic past `u64` returns `None`.
 #[derive(Debug, Clone)]
 pub struct RankStability {
     pub total: u64,
@@ -2703,41 +2709,34 @@ fn rank_stability(cells: &[CareerCell], groups: &[ModelGroup]) -> Option<Vec<Ran
     let mut total: u64 = 1;
     for g in &current {
         total = total.checked_mul(g.careers.len() as u64)?;
-        if total > RANK_ENUM_LIMIT {
-            return None;
-        }
     }
     let mut counts = vec![vec![0u64; n]; n];
-    let mut idx = vec![0usize; n];
-    loop {
-        let picks: Vec<&CareerCell> = current
-            .iter()
-            .zip(idx.iter())
-            .map(|(g, i)| &cells[g.careers[*i]])
-            .collect();
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|&a, &b| campaign::board_order(&picks[a].key, &picks[b].key));
-        let mut rank = 0usize;
-        for (pos, &gi) in order.iter().enumerate() {
-            if pos > 0
-                && campaign::board_order(&picks[order[pos - 1]].key, &picks[gi].key)
-                    != Ordering::Equal
-            {
-                rank = pos;
+    for (i, gi) in current.iter().enumerate() {
+        for &ci in &gi.careers {
+            let mine = &cells[ci].key;
+            // poly[r] = combinations of the other models' picks in which r
+            // of them sort before this career.
+            let mut poly: Vec<u64> = vec![1];
+            for (j, gj) in current.iter().enumerate() {
+                if j == i {
+                    continue;
+                }
+                let before = gj
+                    .careers
+                    .iter()
+                    .filter(|&&cj| campaign::board_order(&cells[cj].key, mine) == Ordering::Less)
+                    .count() as u64;
+                let after = gj.careers.len() as u64 - before;
+                let mut next = vec![0u64; poly.len() + 1];
+                for (r, v) in poly.iter().enumerate() {
+                    next[r] = next[r].checked_add(v.checked_mul(after)?)?;
+                    next[r + 1] = next[r + 1].checked_add(v.checked_mul(before)?)?;
+                }
+                poly = next;
             }
-            counts[gi][rank] += 1;
-        }
-        let mut done = true;
-        for k in (0..n).rev() {
-            idx[k] += 1;
-            if idx[k] < current[k].careers.len() {
-                done = false;
-                break;
+            for (r, v) in poly.iter().enumerate() {
+                counts[i][r] = counts[i][r].checked_add(*v)?;
             }
-            idx[k] = 0;
-        }
-        if done {
-            break;
         }
     }
     let mut out: Vec<RankStability> = counts
@@ -6284,7 +6283,8 @@ mod tests {
         assert_eq!(of2("Y").counts[1], 9);
         let _ = fs::remove_dir_all(&base2);
 
-        // More than 100,000 combinations is not enumerated.
+        // R136 R1: more than 100,000 combinations is counted too (round 64
+        // returned None here); identical careers share rank 0 everywhere.
         let (base3, runs3, _out3) = fixture("r64f6many");
         for m in 0..6 {
             for c in 0..7 {
@@ -6299,11 +6299,121 @@ mod tests {
         }
         let cells3 = careers(runs3.to_str().unwrap());
         let groups3 = model_groups(&cells3);
-        assert!(
-            rank_stability(&cells3, &groups3).is_none(),
-            "6 models x 7 careers is 117,649 combinations"
-        );
+        let stab3 = rank_stability(&cells3, &groups3)
+            .expect("6 models x 7 careers is 117,649 combinations, counted");
+        assert!(stab3
+            .iter()
+            .all(|s| s.total == 117_649 && s.counts[0] == 117_649));
         let _ = fs::remove_dir_all(&base3);
+    }
+
+    /// R136 R1: the old enumeration, kept here as the reference the counts
+    /// must equal.
+    fn enumerate_ranks(cells: &[CareerCell], groups: &[ModelGroup]) -> Vec<Vec<u64>> {
+        let current: Vec<&ModelGroup> = groups.iter().filter(|g| g.current && g.complete).collect();
+        let n = current.len();
+        let mut counts = vec![vec![0u64; n]; n];
+        let mut idx = vec![0usize; n];
+        loop {
+            let picks: Vec<&CareerCell> = current
+                .iter()
+                .zip(idx.iter())
+                .map(|(g, i)| &cells[g.careers[*i]])
+                .collect();
+            let mut order: Vec<usize> = (0..n).collect();
+            order.sort_by(|&a, &b| campaign::board_order(&picks[a].key, &picks[b].key));
+            let mut rank = 0usize;
+            for (pos, &gi) in order.iter().enumerate() {
+                if pos > 0
+                    && campaign::board_order(&picks[order[pos - 1]].key, &picks[gi].key)
+                        != Ordering::Equal
+                {
+                    rank = pos;
+                }
+                counts[gi][rank] += 1;
+            }
+            let mut done = true;
+            for k in (0..n).rev() {
+                idx[k] += 1;
+                if idx[k] < current[k].careers.len() {
+                    done = false;
+                    break;
+                }
+                idx[k] = 0;
+            }
+            if done {
+                return counts;
+            }
+        }
+    }
+
+    /// R136 R1: the counts equal the enumeration on a mixed board: three or
+    /// four careers a model, equal keys across models, an incomplete model
+    /// left out.
+    #[test]
+    fn r136_r1_counts_match_the_enumeration() {
+        let (base, runs, _out) = fixture("r136match");
+        let boards: [(&str, &[f64]); 6] = [
+            ("A", &[70.0, 50.0, 40.0, 60.0]),
+            ("B", &[60.0, 55.0, 35.0]),
+            ("C", &[60.0, 50.0, 40.0]),
+            ("D", &[55.0, 55.0, 20.0, 50.0]),
+            ("E", &[30.0, 70.0, 10.0]),
+            ("F", &[65.0, 15.0]),
+        ];
+        for (model, points) in boards {
+            for (k, p) in points.iter().enumerate() {
+                career(
+                    &runs,
+                    &format!("{model}{k}"),
+                    model,
+                    [p / 4.0; 4],
+                    [0.01; 4],
+                );
+            }
+        }
+        let cells = careers(runs.to_str().unwrap());
+        let groups = model_groups(&cells);
+        assert_eq!(
+            groups.iter().filter(|g| g.current && g.complete).count(),
+            5,
+            "F has two careers and does not rank"
+        );
+        let stab = rank_stability(&cells, &groups).expect("the board is counted");
+        let want = enumerate_ranks(&cells, &groups);
+        let got: Vec<Vec<u64>> = stab.iter().map(|s| s.counts.clone()).collect();
+        assert_eq!(got, want);
+        assert!(stab.iter().all(|s| s.total == 4 * 3 * 3 * 4 * 3));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R136 R1: the `.56` board's size, 14 models x 3 careers (4,782,969
+    /// combinations), is counted; round 64's enumeration gave up past
+    /// 100,000 and the board fell back to the chained ties.
+    #[test]
+    fn r136_r1_fourteen_models_are_counted() {
+        let (base, runs, _out) = fixture("r136fourteen");
+        for m in 0..14 {
+            for c in 0..3 {
+                let p = 70.0 - 4.0 * m as f64 + 3.0 * c as f64;
+                career(
+                    &runs,
+                    &format!("m{m}c{c}"),
+                    &format!("model{m:02}"),
+                    [p / 4.0; 4],
+                    [0.01; 4],
+                );
+            }
+        }
+        let cells = careers(runs.to_str().unwrap());
+        let groups = model_groups(&cells);
+        let stab = rank_stability(&cells, &groups).expect("4,782,969 combinations are counted");
+        assert_eq!(stab.len(), 14);
+        for s in &stab {
+            assert_eq!(s.total, 4_782_969);
+            assert_eq!(s.counts.iter().sum::<u64>(), 4_782_969);
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// R64 F6: ticket agreement is over the 20 non-genesis tickets.
