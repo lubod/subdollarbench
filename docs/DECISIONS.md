@@ -1153,3 +1153,19 @@ Operator, 2026-12-16 ("plan to remove omp"), after round 124:
 - Round 134 puts both in `scripts/grid.sh` (`SDB_GRID_AUTO_CONFIRM_ZERO=1`,
   `SDB_GRID_HOLD_MOVES_ON=1`, opt-in variables the chains set) and teaches
   `scripts/verdict-audit.sh` the recurring model-fault shapes.
+
+## 51. The board's rank is the position by median career (2026-12-23)
+
+- **Why** (operator, 2026-12-23: "it is ugly and still the order is not
+  correct", then "do it a-d"): the rows were ordered by the median career but
+  labelled with the most likely rank (round 64 D1), a different statistic, so
+  the labels ran out of order (#1=, #1=, #3, #1, ... #14, #12, #14, #12); and
+  round 44 D2's chained overlap ties had merged the top eight into "#1=".
+- **Decided:** a ranked model's rank is 1 + the ranked models whose median
+  career has more points; equal medians share it. Under it the board shows
+  the range of ranks the model takes in the middle 80 % of the combinations
+  (the 10th to 90th percentile of round 136's exact counts). Models with
+  fewer than 3 careers are listed in their own table, never ranked.
+- Supersedes round 44 D2 (chained ties) and round 64 D1's most-likely badge
+  for the label; the exact counts stay (round 136). Round 137 implements it.
+

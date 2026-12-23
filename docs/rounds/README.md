@@ -135,4 +135,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [134](134.md) | Fewer stops: the audit, the zero guard and the lanes | merged |
 | [135](135.md) | A rerun's live monitor reads its own folder | merged |
 | [136](136.md) | The rank badge counts any number of careers | merged |
-| [137](137.md) | A board in rank order, and two cleaner pages | open |
+| [137](137.md) | A board in rank order, and two cleaner pages | merged |
