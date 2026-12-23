@@ -978,7 +978,11 @@ mod tests {
 
         let index = fs::read_to_string(out_dir.join("index.html")).unwrap();
         assert!(index.contains("sdb-sql campaign"), "{index}");
-        assert!(index.contains("test-model"), "{index}");
+        // R138 P1: one career does not rank, so the portal does not show it.
+        assert!(
+            !index.contains("title=\"test-model\""),
+            "a single career is not published: {index}"
+        );
         assert!(
             !index.contains("redis_test_model"),
             "legacy runs never publish: {index}"
