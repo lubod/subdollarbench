@@ -1228,6 +1228,8 @@ struct ResultKey {
     /// Show the harness/effort note only when one model has more than one
     /// configuration (keeps the 150 KB page cap on the common case).
     show_key: bool,
+    /// R137 D: the harness is named only when the page has several.
+    show_harness: bool,
 }
 
 impl PartialEq for ResultKey {
@@ -1250,6 +1252,7 @@ fn result_key(c: &CareerCell) -> ResultKey {
         harness: c.harness.clone(),
         effort: c.effort.clone(),
         show_key: false,
+        show_harness: false,
     }
 }
 
@@ -1258,7 +1261,7 @@ fn result_key_note(k: &ResultKey) -> String {
         return String::new();
     }
     let mut parts = Vec::new();
-    if !k.harness.is_empty() {
+    if k.show_harness && !k.harness.is_empty() {
         parts.push(format!("harness {}", esc(&k.harness)));
     }
     if !k.effort.is_empty() {
@@ -1567,11 +1570,12 @@ fn unranked_note(cells: &[&CareerCell]) -> Option<String> {
             if n == 1 { "is" } else { "are" }
         ));
     }
-    for c in cells.iter().filter(|c| c.smoke) {
+    // R137 D: one count for the smoke cells, not one sentence each.
+    let smokes = cells.iter().filter(|c| c.smoke).count();
+    if smokes > 0 {
         parts.push(format!(
-            "Not ranked: a smoke cell scored {} / {}",
-            fmt_pts(c.points),
-            c.max_points as u32
+            "{smokes} smoke {} not ranked",
+            if smokes == 1 { "cell is" } else { "cells are" }
         ));
     }
     if parts.is_empty() {
@@ -1681,8 +1685,10 @@ fn career_labels(cells: &[CareerCell], current_rules: &str) -> HashMap<String, S
             let cb = &cells[*b];
             // R67 F3 (R64-3): only a paid career (ranked or unfinished) is
             // numbered; a rehearsal or smoke cell is not.
-            let numbered_a = ca.rules == current_rules && !ca.rehearsal && !ca.smoke;
-            let numbered_b = cb.rules == current_rules && !cb.rehearsal && !cb.smoke;
+            // R137 D: only a finished career is numbered, so a model's
+            // careers read 1, 2, 3 per effort.
+            let numbered_a = ca.rules == current_rules && ca.finished && !ca.rehearsal && !ca.smoke;
+            let numbered_b = cb.rules == current_rules && cb.finished && !cb.rehearsal && !cb.smoke;
             numbered_b
                 .cmp(&numbered_a)
                 .then_with(|| ca.started.cmp(&cb.started))
@@ -1692,7 +1698,7 @@ fn career_labels(cells: &[CareerCell], current_rules: &str) -> HashMap<String, S
         for idx in g {
             let c = &cells[*idx];
             let date = c.started.get(..10).filter(|d| !d.is_empty()).unwrap_or("—");
-            let label = if c.rules == current_rules && !c.rehearsal && !c.smoke {
+            let label = if c.rules == current_rules && c.finished && !c.rehearsal && !c.smoke {
                 n += 1;
                 format!("{} · career {} · {}", short_model(&c.model), n, date)
             } else if c.rehearsal {
@@ -3134,7 +3140,10 @@ fn model_shape(i: usize) -> &'static str {
         "triangle-down",
         "cross",
     ];
-    SHAPES[i % PALETTE_LEN]
+    // R137 D: the shape shifts by one each time the colours wrap, so model
+    // i and model i + 12 never share both colour and shape (ernie had
+    // muse-ember-1.1's blue circle on the .56 chart).
+    SHAPES[(i + i / PALETTE_LEN) % PALETTE_LEN]
 }
 
 /// R71 F3: one survival dash per model, assigned in board order.
@@ -3143,7 +3152,7 @@ fn model_dash(i: usize) -> &'static str {
         "", "6 3", "2 3", "8 3 2 3", "4 4", "1 3", "10 4", "6 3 2 3", "3 2 8 2", "12 4", "2 6",
         "5 2 1 2",
     ];
-    DASHES[i % PALETTE_LEN]
+    DASHES[(i + i / PALETTE_LEN) % PALETTE_LEN]
 }
 
 /// R71 F3: the model order that assigns colour, shape and dash.
@@ -3319,11 +3328,21 @@ fn chart_legend(
     mode: &str,
 ) -> String {
     let mut s = String::from("<div class=\"legend chart-legend\">");
+    let mut seen: HashSet<&str> = HashSet::new();
     for k in models {
         let m = &k.model;
+        // R137 D: the scatter's legend has one entry per model; the mark's
+        // fill tells the effort (filled high, hollow max).
+        if mode == "shape" && !seen.insert(m.as_str()) {
+            continue;
+        }
         let idx = indices.get(m.as_str()).copied().unwrap_or(0);
         let colour = colours.get(m.as_str()).copied().unwrap_or(palette(idx));
-        let note = result_key_note(k);
+        let note = if mode == "shape" {
+            String::new()
+        } else {
+            result_key_note(k)
+        };
         if mode == "shape" {
             let shape = model_shape(idx);
             s.push_str(&format!(
@@ -3338,6 +3357,7 @@ fn chart_legend(
                 esc(m),
                 model_name_html(m),
             ));
+            continue;
         } else {
             let dash = model_dash(idx);
             let dash_attr = if dash.is_empty() {
@@ -3366,6 +3386,7 @@ fn chart_legend(
 /// shared model palette and a 760x560 viewBox (560 px tall on desktop).
 fn svg_scatter(
     cars: &[&CareerCell],
+    frontier_from: &[&CareerCell],
     colours: &HashMap<String, &'static str>,
     indices: &HashMap<String, usize>,
 ) -> String {
@@ -3440,7 +3461,9 @@ fn svg_scatter(
         20.0,
         t + ph / 2.0
     ));
-    let frontier = pareto(cars);
+    // R137 D: the frontier runs through ranked models' careers that
+    // scored; a cheap 0-point career is not a trade-off anyone would take.
+    let frontier = pareto(frontier_from);
     let line: String = frontier
         .iter()
         .map(|c| format!("{:.1},{:.1}", x(c.cost), y(c.points)))
@@ -3456,6 +3479,20 @@ fn svg_scatter(
         let shape = model_shape(idx);
         let colour = colours.get(&c.model).copied().unwrap_or(palette(idx));
         let mark = mark_svg(shape, colour, x(c.cost), y(c.points), 5.0);
+        // R137 D: a max-effort career is the same mark, hollow.
+        let mark = if c.effort == "max" {
+            let filled = format!("fill=\"{colour}\"");
+            if mark.contains(&filled) {
+                mark.replace(
+                    &filled,
+                    &format!("fill=\"none\" stroke=\"{colour}\" stroke-width=\"1.8\""),
+                )
+            } else {
+                mark.replacen("<", "<g opacity=\"0.5\"><", 1) + "</g>"
+            }
+        } else {
+            mark
+        };
         s.push_str(&format!(
             "<g class=\"career-dot\" data-model=\"{}\" data-shape=\"{}\" data-family=\"{}\" data-points=\"{:.1}\" data-cost=\"{:.4}\">{mark}<title>{}: {:.1} pts · ${:.2}</title></g>",
             esc(&c.model),
@@ -3606,6 +3643,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             harness: g.harness.clone(),
             effort: g.effort.clone(),
             show_key: false,
+            show_harness: false,
         };
         if !models.iter().any(|m| m == &k) {
             models.push(k);
@@ -3622,8 +3660,16 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             *acc.entry(k.model.clone()).or_insert(0) += 1;
             acc
         });
+    // R137 D: one harness runs, so the notes name the effort only.
+    let several_harnesses = current
+        .iter()
+        .map(|c| c.harness.as_str())
+        .collect::<HashSet<_>>()
+        .len()
+        > 1;
     for k in &mut models {
         k.show_key = model_key_counts.get(&k.model).copied().unwrap_or(1) > 1;
+        k.show_harness = several_harnesses;
     }
     let caps = current.len();
     let binary_fingerprint = crate::report::rules::fingerprint();
@@ -3830,7 +3876,20 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     }
     let bill_note = bill_explanation(&bill_items, &unbilled_items);
 
-    let scatter = svg_scatter(&current, &colours, &indices);
+    let ranked_keys: HashSet<(&str, &str, &str)> = current_groups
+        .iter()
+        .filter(|g| g.complete)
+        .map(|g| (g.model.as_str(), g.harness.as_str(), g.effort.as_str()))
+        .collect();
+    let frontier_from: Vec<&CareerCell> = current
+        .iter()
+        .copied()
+        .filter(|c| {
+            c.points > 0.0
+                && ranked_keys.contains(&(c.model.as_str(), c.harness.as_str(), c.effort.as_str()))
+        })
+        .collect();
+    let scatter = svg_scatter(&current, &frontier_from, &colours, &indices);
     let survival = svg_survival(&series, &colours, &indices);
     let model_order: HashMap<&str, usize> = groups
         .iter()
@@ -3848,6 +3907,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             .copied()
             .unwrap_or(usize::MAX);
         oa.cmp(&ob)
+            .then_with(|| a.effort.cmp(&b.effort))
             .then_with(|| b.points.partial_cmp(&a.points).unwrap_or(Ordering::Equal))
             .then_with(|| a.campaign_id.cmp(&b.campaign_id))
     });
@@ -3860,8 +3920,9 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             .map(String::as_str)
             .unwrap_or(&c.campaign_id);
         scatter_rows.push_str(&format!(
-            "<tr id=\"{id}\" title=\"{id} · {fp}\">{}<td>{}</td><td class=\"num\">{:.1}</td><td class=\"num\">${:.2}</td></tr>",
+            "<tr id=\"{id}\" title=\"{id} · {fp}\">{}<td>{}</td><td>{}</td><td class=\"num\">{:.1}</td><td class=\"num\">${:.2}</td></tr>",
             model_cell(&c.model, &colours),
+            esc(&c.effort),
             esc(name),
             c.points,
             c.cost
@@ -3896,16 +3957,16 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
         ""
     };
     h.push_str(&format!(
-        "<section id=\"measured\" class=\"methodology measured\"><h2>What it measured</h2><div class=\"wrap\"><table class=\"measured-table\"><tbody><tr><th>Rules</th><td>{}</td></tr>{earlier_row}{fingerprint_rows}<tr><th>SQLite</th><td>{}</td></tr><tr><th>Sandbox image</th><td><code>{}</code></td></tr><tr><th>Harness / effort</th><td>{}</td></tr><tr><th>Cap</th><td>cap policy: at list price for runs from .39; each career records its own; $0.99 per phase × 4 phases = ${:.2}; 21 tickets (0-20)</td></tr><tr><th>Prices</th><td>{}</td></tr><tr><th>Grid dates</th><td>{} → {}</td></tr><tr><th>Careers</th><td>{}</td></tr><tr><th>Methodology</th><td><a href=\"https://github.com/lubod/subdollarbench/blob/master/docs/PROPOSAL-sdb-sql.md\">docs/PROPOSAL-sdb-sql.md</a></td></tr></tbody></table></div>{fingerprint_note}{known_issue}</section>",
+        "<section id=\"measured\" class=\"methodology measured\"><h2>What it measured</h2><div class=\"wrap\"><table class=\"measured-table\"><tbody><tr><th>Rules</th><td>{}</td></tr>{earlier_row}<tr><th>SQLite</th><td>{}</td></tr><tr><th>Harness / effort</th><td>{}</td></tr><tr><th>Cap</th><td>$0.99 per phase × 4 phases = ${:.2} a career, at list price; 21 tickets (0-20)</td></tr><tr><th>Grid dates</th><td>{} → {}</td></tr><tr><th>Careers</th><td>{}</td></tr><tr><th>Methodology</th><td><a href=\"https://github.com/lubod/subdollarbench/blob/master/docs/PROPOSAL-sdb-sql.md\">docs/PROPOSAL-sdb-sql.md</a></td></tr></tbody></table></div>{known_issue}<details class=\"tech\"><summary>Technical details</summary><div class=\"wrap\"><table class=\"measured-table\"><tbody>{fingerprint_rows}<tr><th>Sandbox image</th><td><code>{}</code></td></tr><tr><th>Prices</th><td>{}</td></tr></tbody></table></div>{fingerprint_note}</details></section>",
         esc(rules),
         esc(crate::report::rules::sqlite_version()),
-        esc(image),
         esc(&harness_effort),
         CAREER_CAP_USD,
-        prices,
         esc(&fmt_grid_time(first)),
         esc(&fmt_grid_time(last)),
-        caps
+        caps,
+        esc(image),
+        prices,
     ));
     let marked: Vec<&CareerCell> = cells
         .iter()
@@ -3917,7 +3978,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     let shape_legend = chart_legend(&models, &colours, &indices, "shape");
     let dash_legend = chart_legend(&models, &colours, &indices, "dash");
     h.push_str(&format!(
-        "<section id=\"points\"><h2>Points against dollars</h2><div class=\"mut\">One dot per career; the line is the non-dominated frontier. Career cap ${CAREER_CAP_USD:.2}.</div>{shape_legend}<div class=\"chart-wrap\">{scatter}</div><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>Career</th><th class=\"num\">Points</th><th class=\"num\">Spend</th></tr></thead><tbody>{scatter_rows}</tbody></table></div></section>"
+        "<section id=\"points\"><h2>Points against dollars</h2><div class=\"mut\">One mark per career: filled for effort high, hollow for max. The line is the non-dominated frontier of the ranked models' careers that scored. Career cap ${CAREER_CAP_USD:.2}.</div>{shape_legend}<div class=\"chart-wrap\">{scatter}</div><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>Effort</th><th>Career</th><th class=\"num\">Points</th><th class=\"num\">Spend</th></tr></thead><tbody>{scatter_rows}</tbody></table></div></section>"
     ));
     h.push_str(&format!(
         "<section id=\"survival\"><h2>Survival: P(highest passed ticket ≥ i)</h2><div class=\"mut\">Each line follows the career's highest passed ticket; earlier tickets may have failed. The per-ticket table below shows each one.</div>{dash_legend}<div class=\"chart-wrap\">{survival}</div><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th><th>12</th><th>13</th><th>14</th><th>15</th><th>16</th><th>17</th><th>18</th><th>19</th><th>20</th></tr></thead><tbody>{survival_rows}</tbody></table></div></section>"
@@ -4051,6 +4112,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             harness: g.harness.clone(),
             effort: g.effort.clone(),
             show_key: current_groups.iter().filter(|h| h.model == g.model).count() > 1,
+            show_harness: several_harnesses,
         };
         h.push_str(&format!(
             "<tr><td>{}</td>{}<td class=\"num\">{:.1} / {:.1} / {:.1}</td></tr>",
@@ -5719,7 +5781,8 @@ mod tests {
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let board = read(&out.join("index.html"));
         // Portal polish: a smoke cell is a footnote, not a row.
-        assert!(board.contains("Not ranked: a smoke cell scored"), "{board}");
+        // R137 D: the smoke cells are one count.
+        assert!(board.contains("1 smoke cell is not ranked"), "{board}");
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -6569,6 +6632,156 @@ mod tests {
             "the cheapest median career, not C's 0-point one: {cheap}"
         );
         let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R137 D: the fingerprints, the image digest and the price list fold
+    /// into "Technical details"; the smoke cells are one count.
+    #[test]
+    fn r137_d_measured() {
+        let (base, runs, out) = fixture("r137dm");
+        for k in 0..3 {
+            career(&runs, &format!("a{k}"), "A", [15.0; 4], [0.01; 4]);
+        }
+        for prefix in ["s1", "s2"] {
+            career(&runs, prefix, "A", [10.0; 4], [0.01; 4]);
+            set_mark(&runs, prefix, 1, "smoke");
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("results.html"));
+        let measured = &html[pos(&html, "<section id=\"measured\"")..];
+        let measured = &measured[..pos(measured, "</section>")];
+        let tech_at = pos(measured, "<details class=\"tech\">");
+        let (main, tech) = measured.split_at(tech_at);
+        for row in ["Graded under", "Sandbox image", "Prices"] {
+            assert!(
+                !main.contains(&format!("<th>{row}</th>")),
+                "{row} is not in the main table: {main}"
+            );
+            assert!(
+                tech.contains(&format!("<th>{row}</th>")),
+                "{row} is in the details: {tech}"
+            );
+        }
+        assert!(main.contains("<th>Rules</th>") && main.contains("<th>Cap</th>"));
+        assert!(
+            html.contains("2 smoke cells are not ranked"),
+            "one count: {html}"
+        );
+        assert!(
+            !html.contains("a smoke cell scored"),
+            "no sentence per smoke cell"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R137 D: one legend entry per model; a max career's mark is hollow; a
+    /// cheap 0-point career is not on the frontier.
+    #[test]
+    fn r137_d_chart() {
+        let (base, runs, out) = fixture("r137dc");
+        for k in 0..3 {
+            career(&runs, &format!("h{k}"), "m", [15.0; 4], [0.10; 4]);
+            career(&runs, &format!("x{k}"), "m", [16.0; 4], [0.12; 4]);
+            for phase in 1..=4 {
+                set_effort(&runs, &format!("x{k}"), phase, Some("max"));
+            }
+        }
+        career(&runs, "z0", "z", [0.0; 4], [0.001; 4]);
+        career(&runs, "z1", "z", [10.0; 4], [0.12; 4]);
+        career(&runs, "z2", "z", [10.0; 4], [0.12; 4]);
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("results.html"));
+        let points = &html[pos(&html, "<section id=\"points\">")..];
+        let points = &points[..pos(points, "</section>")];
+        let legend = &points[pos(points, "<div class=\"legend chart-legend\">")..];
+        let legend = &legend[..pos(legend, "<div class=\"chart-wrap\">")];
+        assert_eq!(
+            legend.matches("data-model=\"m\"").count(),
+            1,
+            "one entry for m: {legend}"
+        );
+        assert!(
+            points.contains("fill=\"none\" stroke=\""),
+            "a max career is hollow: {points}"
+        );
+        let line = points
+            .split("<polyline class=\"pareto-frontier\" points=\"")
+            .nth(1)
+            .and_then(|l| l.split('"').next())
+            .expect("a frontier");
+        assert!(
+            !line.split(' ').any(|p| p.ends_with(",478.0")),
+            "no 0-point career on the frontier: {line}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R137 D: the career table has an Effort column, and a model's finished
+    /// careers are numbered 1, 2, 3 per effort; an unfinished one is not.
+    #[test]
+    fn r137_d_career_table() {
+        let (base, runs, out) = fixture("r137dt");
+        for k in 0..3 {
+            career(&runs, &format!("h{k}"), "m", [15.0; 4], [0.10; 4]);
+            career(&runs, &format!("x{k}"), "m", [16.0; 4], [0.12; 4]);
+            for phase in 1..=4 {
+                set_effort(&runs, &format!("x{k}"), phase, Some("max"));
+            }
+        }
+        // An unfinished career of the same model and effort, phase 1 running.
+        write_phase(
+            &runs,
+            "a0",
+            "m",
+            1,
+            None,
+            &["campaign_a0_p1".into()],
+            &[0, 1, 2, 3, 4, 5, 6],
+            1.0,
+            0.01,
+            "running",
+            1.0,
+            0.01,
+        );
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("results.html"));
+        let points = &html[pos(&html, "<section id=\"points\">")..];
+        let table = &points[pos(points, "<table>")..pos(points, "</table>")];
+        assert!(
+            table.contains("<th>Effort</th>"),
+            "an Effort column: {table}"
+        );
+        let text = visible_text(table);
+        for n in 1..=3 {
+            assert_eq!(
+                text.matches(&format!("m · career {n} ·")).count(),
+                2,
+                "career {n} once per effort: {text}"
+            );
+        }
+        assert!(
+            !text.contains("m · career 4"),
+            "the unfinished career is not numbered: {text}"
+        );
+        assert!(
+            text.contains("max") && text.contains("high"),
+            "the effort is shown: {text}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R137 D: no two of the first 144 models share both colour and shape.
+    #[test]
+    fn r137_d_marks_are_unique() {
+        let mut seen = HashSet::new();
+        for i in 0..PALETTE_LEN * PALETTE_LEN {
+            assert!(
+                seen.insert((palette(i), model_shape(i))),
+                "model {i} repeats colour {} and shape {}",
+                palette(i),
+                model_shape(i)
+            );
+        }
     }
 
     /// R136 R1: the old enumeration, kept here as the reference the counts
@@ -8259,7 +8472,7 @@ mod tests {
             "the board leads with the plain sentence: {board_text}"
         );
         assert!(
-            results_text.contains("models/registry.json") && results_text.contains("cap policy"),
+            results_text.contains("models/registry.json") && results_text.contains("at list price"),
             "the results page names the price list and the cap basis: {results_text}"
         );
         for (page, html) in [("board", &board), ("results", &results)] {
@@ -9307,8 +9520,8 @@ mod tests {
                 "{page} repeats the rehearsal footnote: {html}"
             );
             assert!(
-                html.contains("Not ranked: a smoke cell scored 40 / 76."),
-                "{page} must keep the smoke line: {html}"
+                html.contains("1 smoke cell is not ranked."),
+                "{page} must keep the smoke count (R137 D): {html}"
             );
         }
         let _ = fs::remove_dir_all(&base);

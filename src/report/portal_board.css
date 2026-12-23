@@ -439,3 +439,7 @@ tr.model-row > td { border-bottom: 0; }
   .card .v { font-size: var(--fs-md); }
   .card-name b { font-size: var(--fs-sm); }
 }
+/* R137 D */
+details.tech { margin: 0 14px 12px; font-size: var(--fs-sm); color: var(--mut); }
+details.tech summary { cursor: pointer; color: var(--pri); font-weight: 600; padding: 6px 0; }
+details.tech .wrap { margin-top: 6px; }
