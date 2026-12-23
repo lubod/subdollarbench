@@ -165,6 +165,7 @@ tr.model-row:first-child > td { border-top: none; }
 .points-bar .med { fill: var(--warn); }
 td.rank { font-weight: 800; color: #fff; white-space: nowrap; }
 .rank { display: inline-block; font-size: var(--fs-lg); font-weight: 800; color: #fff; line-height: 1.1; }
+.likely { display: block; margin-top: 3px; font-size: var(--fs-xs); color: var(--mut); white-space: nowrap; cursor: help; }
 .share { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: var(--card-2); border: 1px solid var(--line); font-size: var(--fs-xs); color: var(--mut); vertical-align: middle; }
 .agree { margin: 0; }
 .agree .strip { margin-top: 0; }

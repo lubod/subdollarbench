@@ -1337,28 +1337,25 @@ fn model_groups_for(cells: &[CareerCell], current_rules: &str) -> Vec<ModelGroup
         g.complete = g.careers.len() >= CAREERS_PER_MODEL;
     }
     groups.sort_by(|a, b| campaign::board_order(&cells[a.median].key, &cells[b.median].key));
-    let mut start = 0;
-    let mut previous_current = false;
-    for i in 0..groups.len() {
-        if i == 0 {
-            start = 0;
+    // R137 A: a ranked model's rank is its position by median career: 1 + the
+    // ranked models whose median has more points; equal medians share it.
+    // (Round 44 D2's chained overlap groups ran the top eight of the `.56`
+    // board into one "#1=".) Points compare to one decimal, as shown.
+    let tenths = |i: usize| (cells[i].points * 10.0).round() as i64;
+    let ranked: Vec<i64> = groups
+        .iter()
+        .filter(|g| g.current && g.complete)
+        .map(|g| tenths(g.median))
+        .collect();
+    for (i, g) in groups.iter_mut().enumerate() {
+        if g.current && g.complete {
+            let p = tenths(g.median);
+            g.group_start = ranked.iter().filter(|&&q| q > p).count();
+            g.tie = ranked.iter().filter(|&&q| q == p).count() > 1;
         } else {
-            let prev = &groups[i - 1];
-            let cur = &groups[i];
-            let overlap = cur.current
-                && previous_current
-                && campaign::board_order(&cells[cur.best].key, &cells[prev.worst].key)
-                    != Ordering::Greater;
-            if !overlap {
-                start = i;
-            }
+            g.group_start = i;
+            g.tie = false;
         }
-        groups[i].group_start = start;
-        previous_current = groups[i].current;
-    }
-    for i in 0..groups.len() {
-        let s = groups[i].group_start;
-        groups[i].tie = groups.iter().filter(|g| g.group_start == s).count() > 1;
     }
     groups
 }
@@ -1767,38 +1764,34 @@ fn footer_html(updated: &str, rules: &str) -> String {
     )
 }
 
-/// R69 F2: the rank is large, the share is a small badge, and the badge's
-/// title carries the full distribution.
+/// R69 F2 / R137 A: the rank is large; under it, the range of ranks the
+/// model takes in the middle 80 % of the combinations, whose title carries
+/// the full distribution.
 fn rank_badge(g: &ModelGroup, stability: Option<&RankStability>) -> String {
-    if !g.complete {
+    if !g.complete || !g.current {
         // R101-1: an incomplete model has no rank.
         return "<div class=\"rank\">—</div>".to_string();
     }
-    if !g.current {
-        return "<div class=\"rank\">—</div>".to_string();
-    }
-    match stability {
-        Some(s) => {
-            let distribution: Vec<String> = s
-                .counts
-                .iter()
-                .enumerate()
-                .map(|(r, n)| format!("#{} {:.0}%", r + 1, *n as f64 / s.total as f64 * 100.0))
-                .collect();
-            format!(
-                "<div class=\"rank\">#{}{}</div><span class=\"share\" title=\"{}\">{:.0}%</span>",
-                s.most_likely + 1,
-                if s.tie_with_above || s.tie_with_below {
-                    "="
-                } else {
-                    ""
-                },
-                esc(&distribution.join(" · ")),
-                s.share * 100.0
-            )
-        }
-        None => format!("<div class=\"rank\">#{}</div>", g.rank_label()),
-    }
+    let rank = format!("<div class=\"rank\">#{}</div>", g.rank_label());
+    let Some(s) = stability else {
+        return rank;
+    };
+    let distribution: Vec<String> = s
+        .counts
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| **n > 0)
+        .map(|(r, n)| format!("#{} {:.0}%", r + 1, *n as f64 / s.total as f64 * 100.0))
+        .collect();
+    let range = if s.likely_lo == s.likely_hi {
+        format!("#{}", s.likely_lo + 1)
+    } else {
+        format!("#{}–#{}", s.likely_lo + 1, s.likely_hi + 1)
+    };
+    format!(
+        "{rank}<span class=\"likely\" title=\"rank over every combination of one career per model: {}\">likely {range}</span>",
+        esc(&distribution.join(" · "))
+    )
 }
 
 /// R69 F2: the points hero bar: every career a dot, the best-worst range
@@ -2604,7 +2597,7 @@ fn render_board(cells: &[CareerCell]) -> String {
         &colours,
     ));
     if !ranked_groups.is_empty() && stability.is_none() {
-        h.push_str("<div class=\"mut\">Rank stability: too many combinations to enumerate; ranks follow the board order.</div>");
+        h.push_str("<div class=\"mut\">Rank stability: the combinations could not be counted; no likely ranges.</div>");
     }
     h.push_str("<div class=\"wrap\"><table class=\"board-table\"><thead><tr><th class=\"col-rank\">#</th><th class=\"col-model\">Model</th><th class=\"num col-points\">Points <span class=\"mut\">(of 76)</span></th><th class=\"num col-perf\">Perf</th><th class=\"num col-spend\">Spend (base / bill)</th><th class=\"col-agree\">Tickets agreed</th></tr></thead><tbody>");
     if rows.is_empty() {
@@ -2647,7 +2640,7 @@ fn render_board(cells: &[CareerCell]) -> String {
         }
     }
     let bill_note = bill_explanation(&bill_items, &unbilled_items);
-    h.push_str(&format!("<section class=\"methodology\"><h2>How this board is ranked</h2><ul><li><b>Careers</b>: a career is 4 phases and 21 tickets (0-20); one row per leaf phase cell of a chain. A model's row is its <b>median career</b> by the one shared board order; the best and worst careers are named next to it and the full set sits in <b>×N careers ▸</b>.</li><li><b>Points</b>: difficulty-weighted score. On equal points the <b>Perf</b> score decides (higher first; a career with no score ranks below one with a score), then <b>Pts / $</b> divides by effective spend. The perf contract is ticket 0's <a href=\"https://github.com/lubod/subdollarbench/blob/master/campaigns/sdb-sql/stages/0_genesis/prompt.md\">Performance section</a>; hover a Perf badge for each workload's reference, candidate, ratio and any floor.</li><li><b>Rank</b>: <code>#1</code> with a <code>70%</code> badge means the model holds rank 1 in 70% of all combinations of one career per model, ranked by the board order (points, then perf, then points per dollar); hover the badge for the full distribution. <code>=</code> marks two models that most likely share a rank.</li><li>Only the current rule set is shown. A career still running is counted in the in-progress banner, never shown as a row; a $0 rehearsal is a footnote. An ended or incomplete career is listed under Unranked careers with its phases, points and note, never ranked.</li><li>Hidden, poisoned and harness-fault cells stay out of the points; a career whose only phase is a harness fault is listed as not scored, with no points. The ladder squares merge each phase cell's own tickets; the legend sits under the table.</li><li>{bill_note}</li></ul></section>"));
+    h.push_str(&format!("<section class=\"methodology\"><h2>How this board is ranked</h2><ul><li><b>Careers</b>: a career is 4 phases and 21 tickets (0-20); one row per leaf phase cell of a chain. A model's row is its <b>median career</b> by the one shared board order; the best and worst careers are named next to it and the full set sits in <b>×N careers ▸</b>.</li><li><b>Points</b>: difficulty-weighted score. On equal points the <b>Perf</b> score decides (higher first; a career with no score ranks below one with a score), then <b>Pts / $</b> divides by effective spend. The perf contract is ticket 0's <a href=\"https://github.com/lubod/subdollarbench/blob/master/campaigns/sdb-sql/stages/0_genesis/prompt.md\">Performance section</a>; hover a Perf badge for each workload's reference, candidate, ratio and any floor.</li><li><b>Rank</b>: the model's place by its median career; models with the same median points share a rank (<code>#1=</code>). <b>likely #1–#4</b> under it is the range of ranks the model takes in the middle 80% of all combinations of one career per model, ranked by the board order (points, then perf, then points per dollar); hover it for the full distribution.</li><li>Only the current rule set is shown. A career still running is counted in the in-progress banner, never shown as a row; a $0 rehearsal is a footnote. An ended or incomplete career is listed under Unranked careers with its phases, points and note, never ranked.</li><li>Hidden, poisoned and harness-fault cells stay out of the points; a career whose only phase is a harness fault is listed as not scored, with no points. The ladder squares merge each phase cell's own tickets; the legend sits under the table.</li><li>{bill_note}</li></ul></section>"));
     h.push_str(&footer_html(&now, crate::report::rules::RULES_VERSION));
     h.push_str("</main></body></html>");
     h
@@ -2697,6 +2690,10 @@ pub struct RankStability {
     pub share: f64,
     pub tie_with_above: bool,
     pub tie_with_below: bool,
+    /// R137 A: the 0-based ranks at the 10th and 90th percentile of the
+    /// counts: the model's rank in the middle 80 % of the combinations.
+    pub likely_lo: usize,
+    pub likely_hi: usize,
 }
 
 fn rank_stability(cells: &[CareerCell], groups: &[ModelGroup]) -> Option<Vec<RankStability>> {
@@ -2748,6 +2745,16 @@ fn rank_stability(cells: &[CareerCell], groups: &[ModelGroup]) -> Option<Vec<Ran
                     most = r;
                 }
             }
+            let percentile = |tenths: u128| {
+                let mut cum: u128 = 0;
+                for (r, v) in c.iter().enumerate() {
+                    cum += *v as u128;
+                    if cum * 10 >= tenths * total as u128 {
+                        return r;
+                    }
+                }
+                c.len().saturating_sub(1)
+            };
             RankStability {
                 total,
                 counts: c.clone(),
@@ -2755,6 +2762,8 @@ fn rank_stability(cells: &[CareerCell], groups: &[ModelGroup]) -> Option<Vec<Ran
                 share: c[most] as f64 / total as f64,
                 tie_with_above: false,
                 tie_with_below: false,
+                likely_lo: percentile(1),
+                likely_hi: percentile(9),
             }
         })
         .collect();
@@ -6305,6 +6314,81 @@ mod tests {
             .iter()
             .all(|s| s.total == 117_649 && s.counts[0] == 117_649));
         let _ = fs::remove_dir_all(&base3);
+    }
+
+    /// R137 A: the rank is the position by median career, so the ranks run
+    /// down the page; equal medians share one. Under each, the likely range.
+    #[test]
+    fn r137_a_rank_is_the_position() {
+        let (base, runs, out) = fixture("r137a");
+        for (model, points) in [
+            ("A", [76.0, 76.0, 70.0]),
+            ("B", [76.0, 76.0, 72.0]),
+            ("C", [76.0, 73.0, 70.0]),
+            ("D", [76.0, 70.0, 64.0]),
+        ] {
+            for (k, p) in points.iter().enumerate() {
+                career(
+                    &runs,
+                    &format!("{model}{k}"),
+                    model,
+                    [p / 4.0; 4],
+                    [0.01; 4],
+                );
+            }
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("index.html"));
+        let mut rows: Vec<(usize, String)> = ["A", "B", "C", "D"]
+            .iter()
+            .map(|m| {
+                let row = model_row_html(&html, m);
+                let at = html.find(row).unwrap();
+                let rank = row
+                    .split("<div class=\"rank\">")
+                    .nth(1)
+                    .and_then(|r| r.split("</div>").next())
+                    .unwrap_or("")
+                    .to_string();
+                assert!(
+                    row.contains("class=\"likely\""),
+                    "{m} has no likely range: {row}"
+                );
+                (at, rank)
+            })
+            .collect();
+        rows.sort();
+        let ranks: Vec<&str> = rows.iter().map(|(_, r)| r.as_str()).collect();
+        assert_eq!(ranks, ["#1=", "#1=", "#3", "#4"], "ranks in row order");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R137 A: the likely range is the 10th-90th percentile of the exact
+    /// counts (round 64's 3 x 3 board: A holds #1 in 15 of 27, #2 in 12).
+    #[test]
+    fn r137_a_likely_range() {
+        let (base, runs, _out) = fixture("r137arange");
+        for (prefix, model, points) in [
+            ("a1", "A", 70.0),
+            ("a2", "A", 50.0),
+            ("a3", "A", 40.0),
+            ("b1", "B", 60.0),
+            ("b2", "B", 55.0),
+            ("b3", "B", 35.0),
+            ("c1", "C", 30.0),
+            ("c2", "C", 20.0),
+            ("c3", "C", 10.0),
+        ] {
+            career(&runs, prefix, model, [points / 4.0; 4], [0.01; 4]);
+        }
+        let cells = careers(runs.to_str().unwrap());
+        let groups = model_groups(&cells);
+        let stab = rank_stability(&cells, &groups).unwrap();
+        let of = |m: &str| &stab[groups.iter().position(|g| g.model == m).unwrap()];
+        assert_eq!((of("A").likely_lo, of("A").likely_hi), (0, 1));
+        assert_eq!((of("B").likely_lo, of("B").likely_hi), (0, 1));
+        assert_eq!((of("C").likely_lo, of("C").likely_hi), (2, 2));
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// R136 R1: the old enumeration, kept here as the reference the counts
