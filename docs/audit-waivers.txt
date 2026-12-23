@@ -1,0 +1,26 @@
+# Run-audit waivers (scripts/run-audit.sh, R74 F3): one line closes every
+# finding of one kind for one model: `model | kind | reason`.
+# Written 2026-12-23 before `.56` is published; each line records a decision
+# the operator already made.
+
+# billed-ratio: Anthropic bills 5x the prompt rate above 100k prompt tokens
+# (the registry row's override; DECISIONS #22, #32). Every phase was confirmed
+# at its guard; the ratios (1.98-3.72) are under the 4x limit of DECISIONS #49 a.
+openrouter/anthropic/claude-haiku-5.5 | billed-ratio | Anthropic's 5x prompt rate above 100k tokens (registry override); confirmed, under the 4x limit (DECISIONS #49 a)
+
+# phase-zero: zeros the operator confirmed as the model's own (DECISIONS #42).
+# "catch-up from empty" phases follow a ticket-0 failure (round 111 B2 is the
+# `.57` fix).
+openrouter/qwen/qwen4-35b-a3b | phase-zero | career 2: its own ticket-0 build error (E0308), confirmed (DECISIONS #42); phases 2-4 are catch-ups from empty
+openrouter/baidu/ernie-5.5-flash-preview | phase-zero | career 3: ticket 0 never passed, confirmed (DECISIONS #42); phases 2-4 are catch-ups from empty
+openrouter/thinkingmachines/inkling-2-mini | phase-zero | ticket 0 never passed, confirmed (DECISIONS #42); phases 2-4 are catch-ups from empty
+openrouter/z-ai/glm-5.3-flash | phase-zero | the max-effort career: ticket 0 never passed, confirmed (DECISIONS #42); phases 2-4 are catch-ups from empty
+openrouter/thinkingmachines/inkling-2-small | phase-zero | phase 1 (2026-12-22) and phase 2 (2026-12-14) zeros, the model's own, confirmed (DECISIONS #42)
+openrouter/mistralai/mistral-5-nano | phase-zero | screen career phase 2, the model's own, confirmed (DECISIONS #42)
+openrouter/meta/muse-glimmer-1.5 | phase-zero | screen career phase 4, the model's own, confirmed (DECISIONS #42)
+
+# worse-rerun: the audit compares the median running career total per model
+# and day, so partial or zero careers read as a worse rerun.
+openrouter/baidu/ernie-5.5-flash-preview | worse-rerun | the 2026-12-10 median is career 3's confirmed zero (catch-ups from empty), not a worse rerun
+openrouter/deepseek/deepseek-v4.1-flash-1017 | worse-rerun | the 2026-12-13 cells are careers 2-3, stopped and excluded by the operator (partial totals); the model is unranked
+openrouter/z-ai/glm-5.3-flash | worse-rerun | the 2026-12-22 cells are its max-effort career (confirmed 0), not a rerun of the high careers
