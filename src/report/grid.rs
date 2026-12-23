@@ -1228,6 +1228,8 @@ struct ResultKey {
     /// Show the harness/effort note only when one model has more than one
     /// configuration (keeps the 150 KB page cap on the common case).
     show_key: bool,
+    /// R137 D: the harness is named only when the page has several.
+    show_harness: bool,
 }
 
 impl PartialEq for ResultKey {
@@ -1250,6 +1252,7 @@ fn result_key(c: &CareerCell) -> ResultKey {
         harness: c.harness.clone(),
         effort: c.effort.clone(),
         show_key: false,
+        show_harness: false,
     }
 }
 
@@ -1258,7 +1261,7 @@ fn result_key_note(k: &ResultKey) -> String {
         return String::new();
     }
     let mut parts = Vec::new();
-    if !k.harness.is_empty() {
+    if k.show_harness && !k.harness.is_empty() {
         parts.push(format!("harness {}", esc(&k.harness)));
     }
     if !k.effort.is_empty() {
@@ -1337,28 +1340,25 @@ fn model_groups_for(cells: &[CareerCell], current_rules: &str) -> Vec<ModelGroup
         g.complete = g.careers.len() >= CAREERS_PER_MODEL;
     }
     groups.sort_by(|a, b| campaign::board_order(&cells[a.median].key, &cells[b.median].key));
-    let mut start = 0;
-    let mut previous_current = false;
-    for i in 0..groups.len() {
-        if i == 0 {
-            start = 0;
+    // R137 A: a ranked model's rank is its position by median career: 1 + the
+    // ranked models whose median has more points; equal medians share it.
+    // (Round 44 D2's chained overlap groups ran the top eight of the `.56`
+    // board into one "#1=".) Points compare to one decimal, as shown.
+    let tenths = |i: usize| (cells[i].points * 10.0).round() as i64;
+    let ranked: Vec<i64> = groups
+        .iter()
+        .filter(|g| g.current && g.complete)
+        .map(|g| tenths(g.median))
+        .collect();
+    for (i, g) in groups.iter_mut().enumerate() {
+        if g.current && g.complete {
+            let p = tenths(g.median);
+            g.group_start = ranked.iter().filter(|&&q| q > p).count();
+            g.tie = ranked.iter().filter(|&&q| q == p).count() > 1;
         } else {
-            let prev = &groups[i - 1];
-            let cur = &groups[i];
-            let overlap = cur.current
-                && previous_current
-                && campaign::board_order(&cells[cur.best].key, &cells[prev.worst].key)
-                    != Ordering::Greater;
-            if !overlap {
-                start = i;
-            }
+            g.group_start = i;
+            g.tie = false;
         }
-        groups[i].group_start = start;
-        previous_current = groups[i].current;
-    }
-    for i in 0..groups.len() {
-        let s = groups[i].group_start;
-        groups[i].tie = groups.iter().filter(|g| g.group_start == s).count() > 1;
     }
     groups
 }
@@ -1570,11 +1570,12 @@ fn unranked_note(cells: &[&CareerCell]) -> Option<String> {
             if n == 1 { "is" } else { "are" }
         ));
     }
-    for c in cells.iter().filter(|c| c.smoke) {
+    // R137 D: one count for the smoke cells, not one sentence each.
+    let smokes = cells.iter().filter(|c| c.smoke).count();
+    if smokes > 0 {
         parts.push(format!(
-            "Not ranked: a smoke cell scored {} / {}",
-            fmt_pts(c.points),
-            c.max_points as u32
+            "{smokes} smoke {} not ranked",
+            if smokes == 1 { "cell is" } else { "cells are" }
         ));
     }
     if parts.is_empty() {
@@ -1684,8 +1685,10 @@ fn career_labels(cells: &[CareerCell], current_rules: &str) -> HashMap<String, S
             let cb = &cells[*b];
             // R67 F3 (R64-3): only a paid career (ranked or unfinished) is
             // numbered; a rehearsal or smoke cell is not.
-            let numbered_a = ca.rules == current_rules && !ca.rehearsal && !ca.smoke;
-            let numbered_b = cb.rules == current_rules && !cb.rehearsal && !cb.smoke;
+            // R137 D: only a finished career is numbered, so a model's
+            // careers read 1, 2, 3 per effort.
+            let numbered_a = ca.rules == current_rules && ca.finished && !ca.rehearsal && !ca.smoke;
+            let numbered_b = cb.rules == current_rules && cb.finished && !cb.rehearsal && !cb.smoke;
             numbered_b
                 .cmp(&numbered_a)
                 .then_with(|| ca.started.cmp(&cb.started))
@@ -1695,7 +1698,7 @@ fn career_labels(cells: &[CareerCell], current_rules: &str) -> HashMap<String, S
         for idx in g {
             let c = &cells[*idx];
             let date = c.started.get(..10).filter(|d| !d.is_empty()).unwrap_or("—");
-            let label = if c.rules == current_rules && !c.rehearsal && !c.smoke {
+            let label = if c.rules == current_rules && c.finished && !c.rehearsal && !c.smoke {
                 n += 1;
                 format!("{} · career {} · {}", short_model(&c.model), n, date)
             } else if c.rehearsal {
@@ -1767,44 +1770,40 @@ fn footer_html(updated: &str, rules: &str) -> String {
     )
 }
 
-/// R69 F2: the rank is large, the share is a small badge, and the badge's
-/// title carries the full distribution.
+/// R69 F2 / R137 A: the rank is large; under it, the range of ranks the
+/// model takes in the middle 80 % of the combinations, whose title carries
+/// the full distribution.
 fn rank_badge(g: &ModelGroup, stability: Option<&RankStability>) -> String {
-    if !g.complete {
+    if !g.complete || !g.current {
         // R101-1: an incomplete model has no rank.
         return "<div class=\"rank\">—</div>".to_string();
     }
-    if !g.current {
-        return "<div class=\"rank\">—</div>".to_string();
-    }
-    match stability {
-        Some(s) => {
-            let distribution: Vec<String> = s
-                .counts
-                .iter()
-                .enumerate()
-                .map(|(r, n)| format!("#{} {:.0}%", r + 1, *n as f64 / s.total as f64 * 100.0))
-                .collect();
-            format!(
-                "<div class=\"rank\">#{}{}</div><span class=\"share\" title=\"{}\">{:.0}%</span>",
-                s.most_likely + 1,
-                if s.tie_with_above || s.tie_with_below {
-                    "="
-                } else {
-                    ""
-                },
-                esc(&distribution.join(" · ")),
-                s.share * 100.0
-            )
-        }
-        None => format!("<div class=\"rank\">#{}</div>", g.rank_label()),
-    }
+    let rank = format!("<div class=\"rank\">#{}</div>", g.rank_label());
+    let Some(s) = stability else {
+        return rank;
+    };
+    let distribution: Vec<String> = s
+        .counts
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| **n > 0)
+        .map(|(r, n)| format!("#{} {:.0}%", r + 1, *n as f64 / s.total as f64 * 100.0))
+        .collect();
+    let range = if s.likely_lo == s.likely_hi {
+        format!("#{}", s.likely_lo + 1)
+    } else {
+        format!("#{}–#{}", s.likely_lo + 1, s.likely_hi + 1)
+    };
+    format!(
+        "{rank}<span class=\"likely\" title=\"{}\">likely {range}</span>",
+        esc(&distribution.join(" · "))
+    )
 }
 
 /// R69 F2: the points hero bar: every career a dot, the best-worst range
 /// shaded, the median marked, on the fixed 0-76 scale.
 fn points_bar(cells: &[CareerCell], g: &ModelGroup, colour: &str) -> String {
-    let w = 220.0;
+    let w = 240.0;
     let h = 26.0;
     let pad = 8.0;
     let x = |points: f64| pad + (points / CAREER_MAX_POINTS).clamp(0.0, 1.0) * (w - 2.0 * pad);
@@ -1838,7 +1837,7 @@ fn points_bar(cells: &[CareerCell], g: &ModelGroup, colour: &str) -> String {
     for i in &g.careers {
         let c = &cells[*i];
         s.push_str(&format!(
-            "<circle class=\"dot\" cx=\"{:.1}\" cy=\"{:.1}\" r=\"3.6\" fill=\"{colour}\"><title>{} · {} pts</title></circle>",
+            "<circle class=\"dot\" cx=\"{:.1}\" cy=\"{:.1}\" r=\"4.5\" fill=\"{colour}\"><title>{} · {} pts</title></circle>",
             x(c.points),
             h / 2.0,
             esc(short_model(&c.model)),
@@ -1894,6 +1893,22 @@ fn secondary_line(c: &CareerCell) -> String {
     )
 }
 
+/// R137 C: a card's model name with its effort, so a model with high and
+/// max rows is never ambiguous.
+fn group_name_html(g: &ModelGroup, colours: &HashMap<String, &'static str>) -> String {
+    let effort = if g.effort.is_empty() {
+        String::new()
+    } else {
+        format!(" <span class=\"card-effort\">{}</span>", esc(&g.effort))
+    };
+    format!(
+        "<span class=\"card-name\">{}<b title=\"{}\">{}</b>{effort}</span>",
+        swatch(&g.model, colours),
+        esc(&g.model),
+        model_name_html(&g.model)
+    )
+}
+
 /// R69 F2: the four summary cards answer who wins, what it costs and what
 /// is cheapest per point.
 fn summary_cards(
@@ -1906,48 +1921,60 @@ fn summary_cards(
     // R70 F3 (R69-5): the top model is the board's #1, not a fresh
     // max_by on points; the best points per dollar is each model's
     // median pts/$ across its careers.
-    let top = ranked_groups.first();
+    // R137 C: the top card names every model sharing rank 1.
+    let top: Vec<&&ModelGroup> = ranked_groups
+        .iter()
+        .filter(|g| g.group_start == 0)
+        .collect();
     // R101 C3: the card and the row use one formula: the median career's
     // points per dollar (not the median of the careers' ratios).
     let best_ppd = ranked_groups
         .iter()
         .filter_map(|g| cells[g.median].points_per_dollar().map(|v| (*g, v)))
         .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
-    // R101-1: an incomplete model's career is not a summary winner.
+    // R101-1 / R137 C: the cheapest median career of a ranked model (a
+    // cheap career that scored 0 says nothing).
     let cheapest = ranked_groups
         .iter()
-        .flat_map(|g| g.careers.iter().map(|i| &cells[*i]))
-        .min_by(|a, b| a.cost.partial_cmp(&b.cost).unwrap_or(Ordering::Equal));
+        .min_by(|a, b| {
+            cells[a.median]
+                .cost
+                .partial_cmp(&cells[b.median].cost)
+                .unwrap_or(Ordering::Equal)
+        })
+        .copied();
     let spend: f64 = ranked.iter().map(|c| c.cost).sum();
-    let top_card = match top {
-        Some(g) => format!(
-            "<div class=\"card\" data-card=\"top-model\"><div class=\"k\">Top model</div><div class=\"v\">{}<b title=\"{}\">{}</b></div><div class=\"s\">{} / {} median</div></div>",
-            swatch(&g.model, colours),
-            esc(&g.model),
-            model_name_html(&g.model),
-            fmt_pts1(cells[g.median].points),
-            cells[g.median].max_points as u32
-        ),
+    let top_card = match top.first() {
+        Some(g) => {
+            let names = top
+                .iter()
+                .map(|g| group_name_html(g, colours))
+                .collect::<Vec<_>>()
+                .join("");
+            format!(
+                "<div class=\"card\" data-card=\"top-model\"><div class=\"k\">Top model</div><div class=\"v\">{names}</div><div class=\"s\">{} / {} median{}</div></div>",
+                fmt_pts1(cells[g.median].points),
+                cells[g.median].max_points as u32,
+                if top.len() > 1 { " · tied" } else { "" }
+            )
+        }
         None => "<div class=\"card\" data-card=\"top-model\"><div class=\"k\">Top model</div><div class=\"v\">—</div><div class=\"s\">no ranked career yet</div></div>".to_string(),
     };
     let ppd_card = match best_ppd {
         Some((g, value)) => format!(
-            "<div class=\"card\" data-card=\"best-ppd\"><div class=\"k\">Best points per dollar (median career)</div><div class=\"v\">{}<b title=\"{}\">{}</b></div><div class=\"s\">{value:.1} pts/$</div></div>",
-            swatch(&g.model, colours),
-            esc(&g.model),
-            model_name_html(&g.model)
+            "<div class=\"card\" data-card=\"best-ppd\"><div class=\"k\">Best points per dollar (median career)</div><div class=\"v\">{}</div><div class=\"s\">{value:.1} pts/$</div></div>",
+            group_name_html(g, colours)
         ),
         None => "<div class=\"card\" data-card=\"best-ppd\"><div class=\"k\">Best points per dollar</div><div class=\"v\">—</div><div class=\"s\">no priced career yet</div></div>".to_string(),
     };
     let cheap_card = match cheapest {
-        Some(c) => format!(
-            "<div class=\"card\" data-card=\"cheapest-career\"><div class=\"k\">Cheapest career</div><div class=\"v\">{}<b title=\"{}\">{}</b></div><div class=\"s\">${:.2}</div></div>",
-            swatch(&c.model, colours),
-            esc(&c.model),
-            model_name_html(&c.model),
-            c.cost
+        Some(g) => format!(
+            "<div class=\"card\" data-card=\"cheapest-career\"><div class=\"k\">Cheapest median career</div><div class=\"v\">{}</div><div class=\"s\">${:.2} for {} points</div></div>",
+            group_name_html(g, colours),
+            cells[g.median].cost,
+            fmt_pts1(cells[g.median].points)
         ),
-        None => "<div class=\"card\" data-card=\"cheapest-career\"><div class=\"k\">Cheapest career</div><div class=\"v\">—</div><div class=\"s\">no ranked career yet</div></div>".to_string(),
+        None => "<div class=\"card\" data-card=\"cheapest-career\"><div class=\"k\">Cheapest median career</div><div class=\"v\">—</div><div class=\"s\">no ranked career yet</div></div>".to_string(),
     };
     let careers = format!(
         "<div class=\"card\" data-card=\"careers\"><div class=\"k\">Careers</div><div class=\"v\">{} across {} {}</div><div class=\"s\">${spend:.2} spent</div></div>",
@@ -2182,6 +2209,28 @@ fn model_spend_text(mc: &ModelCost) -> String {
         }
         None => format!("base ${:.2} / bill —", mc.base_all),
     }
+}
+
+/// R137 C: the board's spend cell: the billed dollars (base when no bill
+/// was recorded), with the ratio to base only when it is off by more than
+/// 5 %; base, bill and ratio stay in the title.
+fn board_spend_html(mc: &ModelCost, title: &str) -> String {
+    let (amount, note) = match (mc.billed, mc.ratio) {
+        (Some(b), Some(r)) if (r - 1.0).abs() > 0.05 => (
+            format!("${b:.2}"),
+            format!("<span class=\"ratio\">{r:.2}× base</span>"),
+        ),
+        (Some(b), _) => (format!("${b:.2}"), String::new()),
+        (None, _) => (
+            format!("${:.2}", mc.base_all),
+            "<span class=\"ratio\">base</span>".to_string(),
+        ),
+    };
+    format!(
+        "<span class=\"spend\" title=\"{} · {}\">{amount}</span>{note}",
+        esc(&model_spend_text(mc)),
+        esc(title)
+    )
 }
 
 /// R110 P1: per-career spend with base and bill labelled; a whole-model
@@ -2426,6 +2475,8 @@ fn model_row(
         )
     );
     let agreement = ticket_agreement(cells, g);
+    // R137 C: the agreement summary moved from its own column into the
+    // range line; the strip stays in the expanded view.
     let link = agreement_link(cells, g);
     let more = format!(
         "<details class=\"more\"><summary>×{} {word} ▸</summary><div class=\"agree\" id=\"agree-{}\">{agreement}</div>{strips}<div class=\"table-scroll\"><table class=\"career-table\">{}{inner}</table></div></details>",
@@ -2437,7 +2488,6 @@ fn model_row(
     // bill beside it; the ratio is over billed careers only.
     let model_cs: Vec<&CareerCell> = g.careers.iter().map(|i| &cells[*i]).collect();
     let mc = model_cost(&g.model, &model_cs);
-    let spend_text = model_spend_text(&mc);
     let spend_title = if mc.billed.is_none() {
         "base-rate scoring cost (no real bill recorded)".to_string()
     } else if mc.whole_model {
@@ -2453,16 +2503,20 @@ fn model_row(
     };
     let range = if g.complete {
         format!(
-            "{} - {} · {} {word}",
+            "{} – {} · {} {word} · {link}",
             fmt_pts(worst.points),
             fmt_pts(best.points),
             g.careers.len()
         )
     } else {
-        format!("{} of {} careers", g.careers.len(), CAREERS_PER_MODEL)
+        format!(
+            "{} of {} careers · {link}",
+            g.careers.len(),
+            CAREERS_PER_MODEL
+        )
     };
     html.push_str(&format!(
-        "<tr class=\"model-row\"><td class=\"num col-rank\">{}</td><td class=\"col-model\"><div class=\"model-name\">{}<b title=\"{}\">{}</b>{}</div>{}<div class=\"mut range\">{range}</div></td><td class=\"num col-points\"><div class=\"hero\">{} / {}</div>{bar}</td><td class=\"num col-perf\">{}</td><td class=\"num col-spend\"><span class=\"badge spend\" title=\"{spend_title}\">{spend_text}</span></td><td class=\"col-agree\">{link}</td></tr>",
+        "<tr class=\"model-row\"><td class=\"num col-rank\">{}</td><td class=\"col-model\"><div class=\"model-name\">{}<b title=\"{}\">{}</b>{}</div>{}<div class=\"mut range\">{range}</div></td><td class=\"num col-points\"><div class=\"hero\">{} / {}</div>{bar}</td><td class=\"num col-perf\">{}</td><td class=\"num col-spend\">{}</td></tr>",
         rank_badge(g, stability),
         swatch(&g.model, colours),
         esc(&g.model),
@@ -2484,10 +2538,11 @@ fn model_row(
         fmt_pts1(med.points),
         med.max_points as u32,
         perf_badge(med),
+        board_spend_html(&mc, &spend_title),
     ));
     // R72 F1: the careers span the board's six columns in their own row.
     html.push_str(&format!(
-        "<tr class=\"more-row\"><td colspan=\"6\">{more}</td></tr>"
+        "<tr class=\"more-row\"><td colspan=\"5\">{more}</td></tr>"
     ));
 }
 
@@ -2545,12 +2600,17 @@ fn render_board(cells: &[CareerCell]) -> String {
             .fold(0.0, f64::max)
             .max(1.0),
     };
+    // R137 C: the harness chip only says something when several run.
+    let harnesses: HashSet<&str> = current_groups.iter().map(|g| g.harness.as_str()).collect();
     let multi_config: HashSet<&str> = current_groups
         .iter()
         .filter(|g| current_groups.iter().filter(|h| h.model == g.model).count() > 1)
         .map(|g| g.model.as_str())
         .collect();
     let mut rows = String::new();
+    // R137 B: a model with fewer careers than a rank needs is listed in its
+    // own table under the ranked one, never between ranked rows.
+    let mut pending = String::new();
     for g in &current_groups {
         let stab = stability.as_ref().and_then(|s| {
             ranked_groups
@@ -2570,8 +2630,8 @@ fn render_board(cells: &[CareerCell]) -> String {
             stab,
             &scales,
             &colours,
-            multi_config.contains(g.model.as_str()),
-            &mut rows,
+            harnesses.len() > 1 && multi_config.contains(g.model.as_str()),
+            if g.complete { &mut rows } else { &mut pending },
         );
     }
     let now = chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
@@ -2604,17 +2664,25 @@ fn render_board(cells: &[CareerCell]) -> String {
         &colours,
     ));
     if !ranked_groups.is_empty() && stability.is_none() {
-        h.push_str("<div class=\"mut\">Rank stability: too many combinations to enumerate; ranks follow the board order.</div>");
+        h.push_str("<div class=\"mut\">Rank stability: the combinations could not be counted; no likely ranges.</div>");
     }
-    h.push_str("<div class=\"wrap\"><table class=\"board-table\"><thead><tr><th class=\"col-rank\">#</th><th class=\"col-model\">Model</th><th class=\"num col-points\">Points <span class=\"mut\">(of 76)</span></th><th class=\"num col-perf\">Perf</th><th class=\"num col-spend\">Spend (base / bill)</th><th class=\"col-agree\">Tickets agreed</th></tr></thead><tbody>");
+    let board_head = "<thead><tr><th class=\"col-rank\">#</th><th class=\"col-model\">Model</th><th class=\"num col-points\">Points <span class=\"mut\">(of 76)</span></th><th class=\"num col-perf\" title=\"speed against the reference server on ticket 0's workloads: 1.00× is as fast, higher is faster; hover a value for each workload\">Perf</th><th class=\"num col-spend\" title=\"the provider's bill for the model's careers; base price and ratio on hover\">Spend</th></tr></thead>";
+    h.push_str(&format!(
+        "<div class=\"wrap\"><table class=\"board-table\">{board_head}<tbody>"
+    ));
     if rows.is_empty() {
-        h.push_str("<tr><td colspan=\"6\" class=\"mut\">No sdb-sql careers yet (run one with <code>scripts/sql-cell.sh &lt;model&gt;</code>).</td></tr>");
+        h.push_str("<tr><td colspan=\"5\" class=\"mut\">No sdb-sql careers yet (run one with <code>scripts/sql-cell.sh &lt;model&gt;</code>).</td></tr>");
     } else {
         h.push_str(&rows);
     }
     h.push_str("</tbody></table>");
     h.push_str(legend_html());
     h.push_str("</div>");
+    if !pending.is_empty() {
+        h.push_str(&format!(
+            "<section id=\"not-ranked\" class=\"not-ranked\"><h2>Not ranked yet</h2><div class=\"mut\">Fewer than {CAREERS_PER_MODEL} careers: shown for reference, never ranked.</div><div class=\"wrap\"><table class=\"board-table\">{board_head}<tbody>{pending}</tbody></table></div></section>"
+        ));
+    }
     if let Some(note) = unranked_note(&marked) {
         h.push_str(&format!("<div class=\"mut note\">{note}</div>"));
     }
@@ -2647,7 +2715,7 @@ fn render_board(cells: &[CareerCell]) -> String {
         }
     }
     let bill_note = bill_explanation(&bill_items, &unbilled_items);
-    h.push_str(&format!("<section class=\"methodology\"><h2>How this board is ranked</h2><ul><li><b>Careers</b>: a career is 4 phases and 21 tickets (0-20); one row per leaf phase cell of a chain. A model's row is its <b>median career</b> by the one shared board order; the best and worst careers are named next to it and the full set sits in <b>×N careers ▸</b>.</li><li><b>Points</b>: difficulty-weighted score. On equal points the <b>Perf</b> score decides (higher first; a career with no score ranks below one with a score), then <b>Pts / $</b> divides by effective spend. The perf contract is ticket 0's <a href=\"https://github.com/lubod/subdollarbench/blob/master/campaigns/sdb-sql/stages/0_genesis/prompt.md\">Performance section</a>; hover a Perf badge for each workload's reference, candidate, ratio and any floor.</li><li><b>Rank</b>: <code>#1</code> with a <code>70%</code> badge means the model holds rank 1 in 70% of all combinations of one career per model, ranked by the board order (points, then perf, then points per dollar); hover the badge for the full distribution. <code>=</code> marks two models that most likely share a rank.</li><li>Only the current rule set is shown. A career still running is counted in the in-progress banner, never shown as a row; a $0 rehearsal is a footnote. An ended or incomplete career is listed under Unranked careers with its phases, points and note, never ranked.</li><li>Hidden, poisoned and harness-fault cells stay out of the points; a career whose only phase is a harness fault is listed as not scored, with no points. The ladder squares merge each phase cell's own tickets; the legend sits under the table.</li><li>{bill_note}</li></ul></section>"));
+    h.push_str(&format!("<section class=\"methodology\"><h2>How this board is ranked</h2><ul><li><b>Careers</b>: a career is 4 phases and 21 tickets (0-20); one row per leaf phase cell of a chain. A model's row is its <b>median career</b> by the one shared board order; the best and worst careers are named next to it and the full set sits in <b>×N careers ▸</b>.</li><li><b>Points</b>: difficulty-weighted score. On equal points the <b>Perf</b> score decides (higher first; a career with no score ranks below one with a score), then <b>Pts / $</b> divides by effective spend. The perf contract is ticket 0's <a href=\"https://github.com/lubod/subdollarbench/blob/master/campaigns/sdb-sql/stages/0_genesis/prompt.md\">Performance section</a>; hover a Perf badge for each workload's reference, candidate, ratio and any floor.</li><li><b>Rank</b>: the model's place by its median career; models with the same median points share a rank (<code>#1=</code>). <b>likely #1–#4</b> under it is the range of ranks the model takes in the middle 80% of all combinations of one career per model, ranked by the board order (points, then perf, then points per dollar); hover it for the full distribution.</li><li>Only the current rule set is shown. A career still running is counted in the in-progress banner, never shown as a row; a $0 rehearsal is a footnote. An ended or incomplete career is listed under Unranked careers with its phases, points and note, never ranked.</li><li>Hidden, poisoned and harness-fault cells stay out of the points; a career whose only phase is a harness fault is listed as not scored, with no points. The ladder squares merge each phase cell's own tickets; the legend sits under the table.</li><li>{bill_note}</li></ul></section>"));
     h.push_str(&footer_html(&now, crate::report::rules::RULES_VERSION));
     h.push_str("</main></body></html>");
     h
@@ -2697,6 +2765,10 @@ pub struct RankStability {
     pub share: f64,
     pub tie_with_above: bool,
     pub tie_with_below: bool,
+    /// R137 A: the 0-based ranks at the 10th and 90th percentile of the
+    /// counts: the model's rank in the middle 80 % of the combinations.
+    pub likely_lo: usize,
+    pub likely_hi: usize,
 }
 
 fn rank_stability(cells: &[CareerCell], groups: &[ModelGroup]) -> Option<Vec<RankStability>> {
@@ -2748,6 +2820,16 @@ fn rank_stability(cells: &[CareerCell], groups: &[ModelGroup]) -> Option<Vec<Ran
                     most = r;
                 }
             }
+            let percentile = |tenths: u128| {
+                let mut cum: u128 = 0;
+                for (r, v) in c.iter().enumerate() {
+                    cum += *v as u128;
+                    if cum * 10 >= tenths * total as u128 {
+                        return r;
+                    }
+                }
+                c.len().saturating_sub(1)
+            };
             RankStability {
                 total,
                 counts: c.clone(),
@@ -2755,6 +2837,8 @@ fn rank_stability(cells: &[CareerCell], groups: &[ModelGroup]) -> Option<Vec<Ran
                 share: c[most] as f64 / total as f64,
                 tie_with_above: false,
                 tie_with_below: false,
+                likely_lo: percentile(1),
+                likely_hi: percentile(9),
             }
         })
         .collect();
@@ -3056,7 +3140,10 @@ fn model_shape(i: usize) -> &'static str {
         "triangle-down",
         "cross",
     ];
-    SHAPES[i % PALETTE_LEN]
+    // R137 D: the shape shifts by one each time the colours wrap, so model
+    // i and model i + 12 never share both colour and shape (ernie had
+    // muse-ember-1.1's blue circle on the .56 chart).
+    SHAPES[(i + i / PALETTE_LEN) % PALETTE_LEN]
 }
 
 /// R71 F3: one survival dash per model, assigned in board order.
@@ -3065,7 +3152,7 @@ fn model_dash(i: usize) -> &'static str {
         "", "6 3", "2 3", "8 3 2 3", "4 4", "1 3", "10 4", "6 3 2 3", "3 2 8 2", "12 4", "2 6",
         "5 2 1 2",
     ];
-    DASHES[i % PALETTE_LEN]
+    DASHES[(i + i / PALETTE_LEN) % PALETTE_LEN]
 }
 
 /// R71 F3: the model order that assigns colour, shape and dash.
@@ -3241,11 +3328,21 @@ fn chart_legend(
     mode: &str,
 ) -> String {
     let mut s = String::from("<div class=\"legend chart-legend\">");
+    let mut seen: HashSet<&str> = HashSet::new();
     for k in models {
         let m = &k.model;
+        // R137 D: the scatter's legend has one entry per model; the mark's
+        // fill tells the effort (filled high, hollow max).
+        if mode == "shape" && !seen.insert(m.as_str()) {
+            continue;
+        }
         let idx = indices.get(m.as_str()).copied().unwrap_or(0);
         let colour = colours.get(m.as_str()).copied().unwrap_or(palette(idx));
-        let note = result_key_note(k);
+        let note = if mode == "shape" {
+            String::new()
+        } else {
+            result_key_note(k)
+        };
         if mode == "shape" {
             let shape = model_shape(idx);
             s.push_str(&format!(
@@ -3260,6 +3357,7 @@ fn chart_legend(
                 esc(m),
                 model_name_html(m),
             ));
+            continue;
         } else {
             let dash = model_dash(idx);
             let dash_attr = if dash.is_empty() {
@@ -3288,6 +3386,7 @@ fn chart_legend(
 /// shared model palette and a 760x560 viewBox (560 px tall on desktop).
 fn svg_scatter(
     cars: &[&CareerCell],
+    frontier_from: &[&CareerCell],
     colours: &HashMap<String, &'static str>,
     indices: &HashMap<String, usize>,
 ) -> String {
@@ -3362,7 +3461,9 @@ fn svg_scatter(
         20.0,
         t + ph / 2.0
     ));
-    let frontier = pareto(cars);
+    // R137 D: the frontier runs through ranked models' careers that
+    // scored; a cheap 0-point career is not a trade-off anyone would take.
+    let frontier = pareto(frontier_from);
     let line: String = frontier
         .iter()
         .map(|c| format!("{:.1},{:.1}", x(c.cost), y(c.points)))
@@ -3378,6 +3479,20 @@ fn svg_scatter(
         let shape = model_shape(idx);
         let colour = colours.get(&c.model).copied().unwrap_or(palette(idx));
         let mark = mark_svg(shape, colour, x(c.cost), y(c.points), 5.0);
+        // R137 D: a max-effort career is the same mark, hollow.
+        let mark = if c.effort == "max" {
+            let filled = format!("fill=\"{colour}\"");
+            if mark.contains(&filled) {
+                mark.replace(
+                    &filled,
+                    &format!("fill=\"none\" stroke=\"{colour}\" stroke-width=\"1.8\""),
+                )
+            } else {
+                mark.replacen("<", "<g opacity=\"0.5\"><", 1) + "</g>"
+            }
+        } else {
+            mark
+        };
         s.push_str(&format!(
             "<g class=\"career-dot\" data-model=\"{}\" data-shape=\"{}\" data-family=\"{}\" data-points=\"{:.1}\" data-cost=\"{:.4}\">{mark}<title>{}: {:.1} pts · ${:.2}</title></g>",
             esc(&c.model),
@@ -3528,6 +3643,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             harness: g.harness.clone(),
             effort: g.effort.clone(),
             show_key: false,
+            show_harness: false,
         };
         if !models.iter().any(|m| m == &k) {
             models.push(k);
@@ -3544,8 +3660,16 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             *acc.entry(k.model.clone()).or_insert(0) += 1;
             acc
         });
+    // R137 D: one harness runs, so the notes name the effort only.
+    let several_harnesses = current
+        .iter()
+        .map(|c| c.harness.as_str())
+        .collect::<HashSet<_>>()
+        .len()
+        > 1;
     for k in &mut models {
         k.show_key = model_key_counts.get(&k.model).copied().unwrap_or(1) > 1;
+        k.show_harness = several_harnesses;
     }
     let caps = current.len();
     let binary_fingerprint = crate::report::rules::fingerprint();
@@ -3752,7 +3876,20 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     }
     let bill_note = bill_explanation(&bill_items, &unbilled_items);
 
-    let scatter = svg_scatter(&current, &colours, &indices);
+    let ranked_keys: HashSet<(&str, &str, &str)> = current_groups
+        .iter()
+        .filter(|g| g.complete)
+        .map(|g| (g.model.as_str(), g.harness.as_str(), g.effort.as_str()))
+        .collect();
+    let frontier_from: Vec<&CareerCell> = current
+        .iter()
+        .copied()
+        .filter(|c| {
+            c.points > 0.0
+                && ranked_keys.contains(&(c.model.as_str(), c.harness.as_str(), c.effort.as_str()))
+        })
+        .collect();
+    let scatter = svg_scatter(&current, &frontier_from, &colours, &indices);
     let survival = svg_survival(&series, &colours, &indices);
     let model_order: HashMap<&str, usize> = groups
         .iter()
@@ -3770,6 +3907,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             .copied()
             .unwrap_or(usize::MAX);
         oa.cmp(&ob)
+            .then_with(|| a.effort.cmp(&b.effort))
             .then_with(|| b.points.partial_cmp(&a.points).unwrap_or(Ordering::Equal))
             .then_with(|| a.campaign_id.cmp(&b.campaign_id))
     });
@@ -3782,8 +3920,9 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             .map(String::as_str)
             .unwrap_or(&c.campaign_id);
         scatter_rows.push_str(&format!(
-            "<tr id=\"{id}\" title=\"{id} · {fp}\">{}<td>{}</td><td class=\"num\">{:.1}</td><td class=\"num\">${:.2}</td></tr>",
+            "<tr id=\"{id}\" title=\"{id} · {fp}\">{}<td>{}</td><td>{}</td><td class=\"num\">{:.1}</td><td class=\"num\">${:.2}</td></tr>",
             model_cell(&c.model, &colours),
+            esc(&c.effort),
             esc(name),
             c.points,
             c.cost
@@ -3818,16 +3957,16 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
         ""
     };
     h.push_str(&format!(
-        "<section id=\"measured\" class=\"methodology measured\"><h2>What it measured</h2><div class=\"wrap\"><table class=\"measured-table\"><tbody><tr><th>Rules</th><td>{}</td></tr>{earlier_row}{fingerprint_rows}<tr><th>SQLite</th><td>{}</td></tr><tr><th>Sandbox image</th><td><code>{}</code></td></tr><tr><th>Harness / effort</th><td>{}</td></tr><tr><th>Cap</th><td>cap policy: at list price for runs from .39; each career records its own; $0.99 per phase × 4 phases = ${:.2}; 21 tickets (0-20)</td></tr><tr><th>Prices</th><td>{}</td></tr><tr><th>Grid dates</th><td>{} → {}</td></tr><tr><th>Careers</th><td>{}</td></tr><tr><th>Methodology</th><td><a href=\"https://github.com/lubod/subdollarbench/blob/master/docs/PROPOSAL-sdb-sql.md\">docs/PROPOSAL-sdb-sql.md</a></td></tr></tbody></table></div>{fingerprint_note}{known_issue}</section>",
+        "<section id=\"measured\" class=\"methodology measured\"><h2>What it measured</h2><div class=\"wrap\"><table class=\"measured-table\"><tbody><tr><th>Rules</th><td>{}</td></tr>{earlier_row}<tr><th>SQLite</th><td>{}</td></tr><tr><th>Harness / effort</th><td>{}</td></tr><tr><th>Cap</th><td>$0.99 per phase × 4 phases = ${:.2} a career, at list price; 21 tickets (0-20)</td></tr><tr><th>Grid dates</th><td>{} → {}</td></tr><tr><th>Careers</th><td>{}</td></tr><tr><th>Methodology</th><td><a href=\"https://github.com/lubod/subdollarbench/blob/master/docs/PROPOSAL-sdb-sql.md\">docs/PROPOSAL-sdb-sql.md</a></td></tr></tbody></table></div>{known_issue}<details class=\"tech\"><summary>Technical details</summary><div class=\"wrap\"><table class=\"measured-table\"><tbody>{fingerprint_rows}<tr><th>Sandbox image</th><td><code>{}</code></td></tr><tr><th>Prices</th><td>{}</td></tr></tbody></table></div>{fingerprint_note}</details></section>",
         esc(rules),
         esc(crate::report::rules::sqlite_version()),
-        esc(image),
         esc(&harness_effort),
         CAREER_CAP_USD,
-        prices,
         esc(&fmt_grid_time(first)),
         esc(&fmt_grid_time(last)),
-        caps
+        caps,
+        esc(image),
+        prices,
     ));
     let marked: Vec<&CareerCell> = cells
         .iter()
@@ -3839,7 +3978,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     let shape_legend = chart_legend(&models, &colours, &indices, "shape");
     let dash_legend = chart_legend(&models, &colours, &indices, "dash");
     h.push_str(&format!(
-        "<section id=\"points\"><h2>Points against dollars</h2><div class=\"mut\">One dot per career; the line is the non-dominated frontier. Career cap ${CAREER_CAP_USD:.2}.</div>{shape_legend}<div class=\"chart-wrap\">{scatter}</div><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>Career</th><th class=\"num\">Points</th><th class=\"num\">Spend</th></tr></thead><tbody>{scatter_rows}</tbody></table></div></section>"
+        "<section id=\"points\"><h2>Points against dollars</h2><div class=\"mut\">One mark per career: filled for effort high, hollow for max. The line is the non-dominated frontier of the ranked models' careers that scored. Career cap ${CAREER_CAP_USD:.2}.</div>{shape_legend}<div class=\"chart-wrap\">{scatter}</div><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>Effort</th><th>Career</th><th class=\"num\">Points</th><th class=\"num\">Spend</th></tr></thead><tbody>{scatter_rows}</tbody></table></div></section>"
     ));
     h.push_str(&format!(
         "<section id=\"survival\"><h2>Survival: P(highest passed ticket ≥ i)</h2><div class=\"mut\">Each line follows the career's highest passed ticket; earlier tickets may have failed. The per-ticket table below shows each one.</div>{dash_legend}<div class=\"chart-wrap\">{survival}</div><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th><th>12</th><th>13</th><th>14</th><th>15</th><th>16</th><th>17</th><th>18</th><th>19</th><th>20</th></tr></thead><tbody>{survival_rows}</tbody></table></div></section>"
@@ -3973,6 +4112,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             harness: g.harness.clone(),
             effort: g.effort.clone(),
             show_key: current_groups.iter().filter(|h| h.model == g.model).count() > 1,
+            show_harness: several_harnesses,
         };
         h.push_str(&format!(
             "<tr><td>{}</td>{}<td class=\"num\">{:.1} / {:.1} / {:.1}</td></tr>",
@@ -4841,7 +4981,7 @@ mod tests {
             "the model row leads with the median points: {html}"
         );
         assert!(
-            html.contains("4 - 12 · 3 careers"),
+            html.contains("4 – 12 · 3 careers"),
             "the model row carries its range and career count: {html}"
         );
         assert!(
@@ -5641,7 +5781,8 @@ mod tests {
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let board = read(&out.join("index.html"));
         // Portal polish: a smoke cell is a footnote, not a row.
-        assert!(board.contains("Not ranked: a smoke cell scored"), "{board}");
+        // R137 D: the smoke cells are one count.
+        assert!(board.contains("1 smoke cell is not ranked"), "{board}");
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -6032,7 +6173,7 @@ mod tests {
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("index.html"));
         assert!(
-            html.contains("class=\"hero\">65.0 / 76") && html.contains("63 - 70 · 3 careers"),
+            html.contains("class=\"hero\">65.0 / 76") && html.contains("63 – 70 · 3 careers"),
             "the model row is median / 76 with its worst-best range: {html}"
         );
         assert!(
@@ -6305,6 +6446,342 @@ mod tests {
             .iter()
             .all(|s| s.total == 117_649 && s.counts[0] == 117_649));
         let _ = fs::remove_dir_all(&base3);
+    }
+
+    /// R137 A: the rank is the position by median career, so the ranks run
+    /// down the page; equal medians share one. Under each, the likely range.
+    #[test]
+    fn r137_a_rank_is_the_position() {
+        let (base, runs, out) = fixture("r137a");
+        for (model, points) in [
+            ("A", [76.0, 76.0, 70.0]),
+            ("B", [76.0, 76.0, 72.0]),
+            ("C", [76.0, 73.0, 70.0]),
+            ("D", [76.0, 70.0, 64.0]),
+        ] {
+            for (k, p) in points.iter().enumerate() {
+                career(
+                    &runs,
+                    &format!("{model}{k}"),
+                    model,
+                    [p / 4.0; 4],
+                    [0.01; 4],
+                );
+            }
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("index.html"));
+        let mut rows: Vec<(usize, String)> = ["A", "B", "C", "D"]
+            .iter()
+            .map(|m| {
+                let row = model_row_html(&html, m);
+                let at = html.find(row).unwrap();
+                let rank = row
+                    .split("<div class=\"rank\">")
+                    .nth(1)
+                    .and_then(|r| r.split("</div>").next())
+                    .unwrap_or("")
+                    .to_string();
+                assert!(
+                    row.contains("class=\"likely\""),
+                    "{m} has no likely range: {row}"
+                );
+                (at, rank)
+            })
+            .collect();
+        rows.sort();
+        let ranks: Vec<&str> = rows.iter().map(|(_, r)| r.as_str()).collect();
+        assert_eq!(ranks, ["#1=", "#1=", "#3", "#4"], "ranks in row order");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R137 A: the likely range is the 10th-90th percentile of the exact
+    /// counts (round 64's 3 x 3 board: A holds #1 in 15 of 27, #2 in 12).
+    #[test]
+    fn r137_a_likely_range() {
+        let (base, runs, _out) = fixture("r137arange");
+        for (prefix, model, points) in [
+            ("a1", "A", 70.0),
+            ("a2", "A", 50.0),
+            ("a3", "A", 40.0),
+            ("b1", "B", 60.0),
+            ("b2", "B", 55.0),
+            ("b3", "B", 35.0),
+            ("c1", "C", 30.0),
+            ("c2", "C", 20.0),
+            ("c3", "C", 10.0),
+        ] {
+            career(&runs, prefix, model, [points / 4.0; 4], [0.01; 4]);
+        }
+        let cells = careers(runs.to_str().unwrap());
+        let groups = model_groups(&cells);
+        let stab = rank_stability(&cells, &groups).unwrap();
+        let of = |m: &str| &stab[groups.iter().position(|g| g.model == m).unwrap()];
+        assert_eq!((of("A").likely_lo, of("A").likely_hi), (0, 1));
+        assert_eq!((of("B").likely_lo, of("B").likely_hi), (0, 1));
+        assert_eq!((of("C").likely_lo, of("C").likely_hi), (2, 2));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R137 B: a model with fewer than three careers is listed in its own
+    /// table under the ranked one.
+    #[test]
+    fn r137_b_not_ranked_table() {
+        let (base, runs, out) = fixture("r137b");
+        for k in 0..3 {
+            career(&runs, &format!("a{k}"), "A", [15.0; 4], [0.01; 4]);
+        }
+        career(&runs, "b0", "B", [17.0; 4], [0.01; 4]);
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("index.html"));
+        let ranked_start = html.find("<table class=\"board-table\">").unwrap();
+        let ranked_end = ranked_start + html[ranked_start..].find("</table>").unwrap();
+        let ranked = &html[ranked_start..ranked_end];
+        assert!(ranked.contains("<b title=\"A\">"), "A is ranked");
+        assert!(
+            !ranked.contains("<b title=\"B\">"),
+            "B (one career) is not in the ranked table"
+        );
+        let pending = html
+            .split("<section id=\"not-ranked\"")
+            .nth(1)
+            .expect("a not-ranked section");
+        assert!(
+            pending.contains("<b title=\"B\">"),
+            "B is in the not-ranked table"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R137 C: one harness, so no harness chip even for a model with high
+    /// and max rows; no Tickets agreed column; Spend is the billed dollars.
+    #[test]
+    fn r137_c_board_columns() {
+        let (base, runs, out) = fixture("r137c");
+        for k in 0..3 {
+            career(&runs, &format!("h{k}"), "m", [15.0; 4], [0.01; 4]);
+            career(&runs, &format!("x{k}"), "m", [16.0; 4], [0.02; 4]);
+            for phase in 1..=4 {
+                set_effort(&runs, &format!("x{k}"), phase, Some("max"));
+                set_billed(&runs, &format!("x{k}"), phase, 0.02);
+            }
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("index.html"));
+        let head = &html[pos(&html, "<thead>")..pos(&html, "</thead>")];
+        assert!(
+            !head.contains("Tickets agreed"),
+            "no agreement column: {head}"
+        );
+        let row = model_row_html(&html, "m");
+        assert!(
+            !row.contains(">harness "),
+            "no harness chip with one harness: {row}"
+        );
+        assert!(
+            row.contains("effort max") || row.contains(">max<"),
+            "the effort chip stays: {row}"
+        );
+        let spend = &row[pos(row, "<td class=\"num col-spend\">")..];
+        let spend = &spend[..spend.find("</td>").unwrap()];
+        assert!(
+            spend.contains("<span class=\"spend\"") && spend.contains(">$0.24</span>"),
+            "Spend shows the billed dollars of the three careers: {spend}"
+        );
+        assert!(
+            !spend.contains(">base $"),
+            "base and ratio stay in the title: {spend}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R137 C: the top card names every model sharing rank 1; the cheapest
+    /// card is the cheapest median career of a ranked model, never a cheap
+    /// 0-point career.
+    #[test]
+    fn r137_c_cards() {
+        let (base, runs, out) = fixture("r137cards");
+        for (model, careers) in [
+            ("A", [(19.0, 0.05), (19.0, 0.05), (17.5, 0.05)]),
+            ("B", [(19.0, 0.04), (19.0, 0.04), (18.0, 0.04)]),
+            ("C", [(10.0, 0.10), (10.0, 0.10), (0.0, 0.001)]),
+        ] {
+            for (k, (p, c)) in careers.iter().enumerate() {
+                career(&runs, &format!("{model}{k}"), model, [*p; 4], [*c; 4]);
+            }
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("index.html"));
+        let card = |name: &str| {
+            let at = pos(&html, &format!("data-card=\"{name}\""));
+            let rest = &html[at..];
+            rest[..rest.find("</div></div>").unwrap()].to_string()
+        };
+        let top = card("top-model");
+        assert!(
+            top.contains("<b title=\"A\">")
+                && top.contains("<b title=\"B\">")
+                && top.contains("tied"),
+            "both models at rank 1 are named: {top}"
+        );
+        let cheap = card("cheapest-career");
+        assert!(
+            cheap.contains("Cheapest median career")
+                && cheap.contains("<b title=\"B\">")
+                && cheap.contains("$0.16 for 76.0 points"),
+            "the cheapest median career, not C's 0-point one: {cheap}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R137 D: the fingerprints, the image digest and the price list fold
+    /// into "Technical details"; the smoke cells are one count.
+    #[test]
+    fn r137_d_measured() {
+        let (base, runs, out) = fixture("r137dm");
+        for k in 0..3 {
+            career(&runs, &format!("a{k}"), "A", [15.0; 4], [0.01; 4]);
+        }
+        for prefix in ["s1", "s2"] {
+            career(&runs, prefix, "A", [10.0; 4], [0.01; 4]);
+            set_mark(&runs, prefix, 1, "smoke");
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("results.html"));
+        let measured = &html[pos(&html, "<section id=\"measured\"")..];
+        let measured = &measured[..pos(measured, "</section>")];
+        let tech_at = pos(measured, "<details class=\"tech\">");
+        let (main, tech) = measured.split_at(tech_at);
+        for row in ["Graded under", "Sandbox image", "Prices"] {
+            assert!(
+                !main.contains(&format!("<th>{row}</th>")),
+                "{row} is not in the main table: {main}"
+            );
+            assert!(
+                tech.contains(&format!("<th>{row}</th>")),
+                "{row} is in the details: {tech}"
+            );
+        }
+        assert!(main.contains("<th>Rules</th>") && main.contains("<th>Cap</th>"));
+        assert!(
+            html.contains("2 smoke cells are not ranked"),
+            "one count: {html}"
+        );
+        assert!(
+            !html.contains("a smoke cell scored"),
+            "no sentence per smoke cell"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R137 D: one legend entry per model; a max career's mark is hollow; a
+    /// cheap 0-point career is not on the frontier.
+    #[test]
+    fn r137_d_chart() {
+        let (base, runs, out) = fixture("r137dc");
+        for k in 0..3 {
+            career(&runs, &format!("h{k}"), "m", [15.0; 4], [0.10; 4]);
+            career(&runs, &format!("x{k}"), "m", [16.0; 4], [0.12; 4]);
+            for phase in 1..=4 {
+                set_effort(&runs, &format!("x{k}"), phase, Some("max"));
+            }
+        }
+        career(&runs, "z0", "z", [0.0; 4], [0.001; 4]);
+        career(&runs, "z1", "z", [10.0; 4], [0.12; 4]);
+        career(&runs, "z2", "z", [10.0; 4], [0.12; 4]);
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("results.html"));
+        let points = &html[pos(&html, "<section id=\"points\">")..];
+        let points = &points[..pos(points, "</section>")];
+        let legend = &points[pos(points, "<div class=\"legend chart-legend\">")..];
+        let legend = &legend[..pos(legend, "<div class=\"chart-wrap\">")];
+        assert_eq!(
+            legend.matches("data-model=\"m\"").count(),
+            1,
+            "one entry for m: {legend}"
+        );
+        assert!(
+            points.contains("fill=\"none\" stroke=\""),
+            "a max career is hollow: {points}"
+        );
+        let line = points
+            .split("<polyline class=\"pareto-frontier\" points=\"")
+            .nth(1)
+            .and_then(|l| l.split('"').next())
+            .expect("a frontier");
+        assert!(
+            !line.split(' ').any(|p| p.ends_with(",478.0")),
+            "no 0-point career on the frontier: {line}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R137 D: the career table has an Effort column, and a model's finished
+    /// careers are numbered 1, 2, 3 per effort; an unfinished one is not.
+    #[test]
+    fn r137_d_career_table() {
+        let (base, runs, out) = fixture("r137dt");
+        for k in 0..3 {
+            career(&runs, &format!("h{k}"), "m", [15.0; 4], [0.10; 4]);
+            career(&runs, &format!("x{k}"), "m", [16.0; 4], [0.12; 4]);
+            for phase in 1..=4 {
+                set_effort(&runs, &format!("x{k}"), phase, Some("max"));
+            }
+        }
+        // An unfinished career of the same model and effort, phase 1 running.
+        write_phase(
+            &runs,
+            "a0",
+            "m",
+            1,
+            None,
+            &["campaign_a0_p1".into()],
+            &[0, 1, 2, 3, 4, 5, 6],
+            1.0,
+            0.01,
+            "running",
+            1.0,
+            0.01,
+        );
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("results.html"));
+        let points = &html[pos(&html, "<section id=\"points\">")..];
+        let table = &points[pos(points, "<table>")..pos(points, "</table>")];
+        assert!(
+            table.contains("<th>Effort</th>"),
+            "an Effort column: {table}"
+        );
+        let text = visible_text(table);
+        for n in 1..=3 {
+            assert_eq!(
+                text.matches(&format!("m · career {n} ·")).count(),
+                2,
+                "career {n} once per effort: {text}"
+            );
+        }
+        assert!(
+            !text.contains("m · career 4"),
+            "the unfinished career is not numbered: {text}"
+        );
+        assert!(
+            text.contains("max") && text.contains("high"),
+            "the effort is shown: {text}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R137 D: no two of the first 144 models share both colour and shape.
+    #[test]
+    fn r137_d_marks_are_unique() {
+        let mut seen = HashSet::new();
+        for i in 0..PALETTE_LEN * PALETTE_LEN {
+            assert!(
+                seen.insert((palette(i), model_shape(i))),
+                "model {i} repeats colour {} and shape {}",
+                palette(i),
+                model_shape(i)
+            );
+        }
     }
 
     /// R136 R1: the old enumeration, kept here as the reference the counts
@@ -6757,8 +7234,8 @@ mod tests {
             assert!(row.contains(cell), "the phone row keeps {cell}: {row}");
         }
         assert!(
-            row.contains("class=\"mut secondary\"") && row.contains("class=\"col-agree\""),
-            "the secondary line and row agreement are the parts the phone rule gives way on: {row}"
+            row.contains("class=\"mut secondary\"") && row.contains("class=\"agree-link\""),
+            "the secondary line and the row's agreement link (R137 C: in the range line) are on the row: {row}"
         );
         assert!(
             html.contains("<details class=\"more\">")
@@ -7995,7 +8472,7 @@ mod tests {
             "the board leads with the plain sentence: {board_text}"
         );
         assert!(
-            results_text.contains("models/registry.json") && results_text.contains("cap policy"),
+            results_text.contains("models/registry.json") && results_text.contains("at list price"),
             "the results page names the price list and the cap basis: {results_text}"
         );
         for (page, html) in [("board", &board), ("results", &results)] {
@@ -8099,15 +8576,16 @@ mod tests {
                 .find("</details>")
                 .expect("the expanded careers")
             + "</details>".len();
+        // R137 C: the agreement link sits in the model's range line.
         let cell_at = rest
-            .find("<td class=\"col-agree\">")
-            .expect("the row agreement cell");
+            .find("<div class=\"mut range\">")
+            .expect("the row's range line");
         assert!(
             cell_at < details_start || cell_at > details_end,
-            "the row agreement cell is outside the expanded careers: {rest}"
+            "the row agreement link is outside the expanded careers: {rest}"
         );
         let cell = &rest[cell_at..];
-        let cell = &cell[..cell.find("</td>").unwrap()];
+        let cell = &cell[..cell.find("</div>").unwrap()];
         assert!(
             cell.contains("<a class=\"agree-link\" href=\"#agree-")
                 && cell.contains("agree 19/20")
@@ -8357,7 +8835,7 @@ mod tests {
         let html = read(&out.join("index.html"));
         let head = &html[pos(&html, "<thead>")..pos(&html, "</thead>")];
         let columns = head.matches("</th>").count();
-        assert_eq!(columns, 6, "the board has six columns: {head}");
+        assert_eq!(columns, 5, "the board has five columns (R137 C): {head}");
         for model in ["vendor/a", "vendor/b"] {
             let row = model_row_html(&html, model);
             let model_end = pos(row, "</tr>");
@@ -8379,8 +8857,8 @@ mod tests {
         }
         let css = include_str!("portal_board.css");
         assert!(
-            css.contains(".more-row summary { padding: 4px 10px 4px 111px; }")
-                && css.contains(".more-row summary { padding-left: 33px; }"),
+            css.contains(".more-row summary { padding: 0 10px 8px 111px; }")
+                && css.contains(".more-row summary { padding: 0 0 6px 0; }"),
             "the toggle sits under the model name at 1440 and 390 px"
         );
         let _ = fs::remove_dir_all(&base);
@@ -9042,8 +9520,8 @@ mod tests {
                 "{page} repeats the rehearsal footnote: {html}"
             );
             assert!(
-                html.contains("Not ranked: a smoke cell scored 40 / 76."),
-                "{page} must keep the smoke line: {html}"
+                html.contains("1 smoke cell is not ranked."),
+                "{page} must keep the smoke count (R137 D): {html}"
             );
         }
         let _ = fs::remove_dir_all(&base);
