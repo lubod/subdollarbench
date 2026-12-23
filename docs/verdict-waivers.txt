@@ -315,3 +315,8 @@ campaign_sdb-sql_openrouter_mistralai_mistral-5-flash_20261222_114657_w1 18
 campaign_sdb-sql_openrouter_mistralai_mistral-5-nano_20261222_144705_w2 7
 campaign_sdb-sql_openrouter_mistralai_mistral-5-nano_20261222_153359_w2 19
 campaign_sdb-sql_openrouter_mistralai_mistral-5-nano_20261222_153359_w2 20
+# 2026-12-23, mistral-5-flash career 3 phase 4 ticket 16: model. Its ticket-16
+# work broke ticket 11: on the perf gate's fresh scratch store the server
+# answered no rows to `SELECT v FROM t WHERE k = 0` after loading the data
+# (expected "r0"), a wrong result; the same career passed ticket 11 in phase 3.
+campaign_sdb-sql_openrouter_mistralai_mistral-5-flash_20261223_064605_w1 16
