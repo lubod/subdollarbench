@@ -941,4 +941,17 @@ not planned.
   cost before perf). Round 129 unchanged. Proposed `.57` line-up (operator's
   word pending): high only; models below about 40 on `.56` only if B1/B2 is
   what is being tested.
+- **2026-12-23 (operator "merge" x2, "1 3 yes"):** rounds 135 (a rerun's live
+  monitor reads its own folder) and 136 (the rank badge counts any number of
+  careers; 3^14 combinations had dropped the board to chained "#1=" ties)
+  merged. mistral-5-flash careers 2-3: 54, 57 (median 57). Screen of
+  gpt-6-luna-pro 54.0 (one point under 55; stops) and hy4 0 (its own
+  ticket-0 build error, then catch-ups from empty; the zero stood by
+  DECISIONS #50). `docs/audit-waivers.txt` written (the publish check's run
+  audit had never been waived). `target/release` rebuilt with round 136;
+  publish dry run PASS (40 findings, all waived; 309 KB and 327 KB pages).
+  Waiting: the operator's publish target and URL. Finding for `.57` review:
+  luna-pro phase 4 metered $0.97 (under the $0.99 cap) but was billed $1.13
+  (1.16x, under the 1.25x guard), so a phase can cost the provider more than
+  $0.99.
 
