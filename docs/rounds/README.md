@@ -138,3 +138,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [137](137.md) | A board in rank order, and two cleaner pages | merged |
 | [138](138.md) | The portal shows ranked, validated results only | merged |
 | [139](139.md) | The public site: right counts, clear marks, its own tags | open |
+| [140](140.md) | Publishing: an audit cannot pass on nothing; a laptop archive | draft |
