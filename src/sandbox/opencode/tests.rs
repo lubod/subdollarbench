@@ -296,7 +296,7 @@ fn r105_g5_agents_md_port_matches_the_brief() {
                 OpenCodeRunner::agents_md_inputs(Some(task), "", worker);
             let off = crate::web::server::worker_port(base, worker);
             assert_eq!(port, off, "task {task}, worker {worker}");
-            OpenCodeRunner::write_agents_md(&dir, &snippet, port, &test_cmd, "high");
+            OpenCodeRunner::write_agents_md(task, &dir, &snippet, port, &test_cmd, "high");
             let content = std::fs::read_to_string(dir.join("AGENTS.md")).unwrap();
             let off = off.to_string();
             assert!(
@@ -565,7 +565,7 @@ fn test_workspace_has_content_ignores_our_agents_md() {
 
 #[test]
 fn test_cutoff_nudge_is_tool_first_and_names_port() {
-    let n = OpenCodeRunner::cutoff_nudge(8090);
+    let n = OpenCodeRunner::cutoff_nudge(crate::config::TaskType::Sql, 8090);
     assert!(n.contains("8090"), "must restate the action contract");
     assert!(n.contains("`write`"), "must name tools, not plans");
     assert!(
@@ -2211,7 +2211,10 @@ fn run_oc_scenario_opts(
             limits,
             effort: Some("high"),
             network,
-            task: None,
+            // R142 C3: a child can play an sdb-os session.
+            task: std::env::var("SDB_COVTEST_TASK")
+                .ok()
+                .and_then(|t| crate::config::TaskType::from_name(&t)),
             run_id: Some(&run_id),
             cancel_flag: cancel,
             worker: 0,
@@ -2757,6 +2760,94 @@ fn r86_f3_the_session_states_the_scaled_limit() {
         "{stdout}\n{stderr}"
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// R142 C3: the model of an sdb-os cell works in the sdb-os image and gets
+/// its instructions; an sdb-sql cell keeps its own. The fake `docker` notes
+/// its arguments.
+#[test]
+fn r142_c3_each_campaign_starts_its_own_image() {
+    let _env = r85_env_lock();
+    const DRIVER: &str = "SDB_COVTEST_R142_DRIVER";
+    if std::env::var(DRIVER).ok().as_deref() == Some("1") {
+        let bin = std::env::var(BIN_ENV).unwrap();
+        let work = PathBuf::from(std::env::var(WORK_ENV).unwrap());
+        let old_path = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{bin}:{old_path}"));
+        std::env::set_var("HOME", work.join("home"));
+        std::fs::create_dir_all(work.join("home")).unwrap();
+        let (res, _) = run_oc_scenario("success", &work, covtest_limits(10, 1.0, 10), None);
+        res.expect("the fake session must succeed");
+        println!("r142-c3 session passed");
+        return;
+    }
+    for (task, image, other, says, never) in [
+        (
+            "sql",
+            "subdollar-sandbox",
+            "subdollar-sandbox-os",
+            "ref-sql",
+            "qemu",
+        ),
+        (
+            "os",
+            "subdollar-sandbox-os",
+            "subdollar-sandbox",
+            "qemu",
+            "5480",
+        ),
+    ] {
+        let root =
+            std::env::temp_dir().join(format!("covtest-oc-r142c3-{task}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let noted = FAKE_DOCKER.replacen(
+            "#!/bin/sh\n",
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> \"$SDB_COVTEST_OC_WORK/args\"; done\n",
+            1,
+        );
+        let docker = root.join("bin/docker");
+        std::fs::write(&docker, noted).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sandbox::opencode::tests::r142_c3_each_campaign_starts_its_own_image",
+                "--nocapture",
+            ])
+            .env(DRIVER, "1")
+            .env("SDB_COVTEST_TASK", task)
+            .env(BIN_ENV, root.join("bin"))
+            .env(WORK_ENV, &root)
+            .output()
+            .expect("spawn the r142 child");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("r142-c3 session passed"),
+            "{task}: the child failed:\n{stdout}\n{stderr}"
+        );
+        let args = std::fs::read_to_string(root.join("args")).unwrap();
+        assert!(
+            args.lines().any(|l| l == image),
+            "{task}: not {image}: {args}"
+        );
+        assert!(!args.lines().any(|l| l == other), "{task}: ran {other}");
+        // The session removes its AGENTS.md; write one from the same inputs.
+        let kind = crate::config::TaskType::from_name(task).unwrap();
+        let (port, cmd, snippet) = OpenCodeRunner::agents_md_inputs(Some(kind), "", 0);
+        OpenCodeRunner::write_agents_md(kind, &root, &snippet, port, &cmd, "high");
+        let md = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+        for text in [&args, &md] {
+            assert!(text.contains(says), "{task} never says {says}: {text}");
+            assert!(!text.contains(never), "{task} says {never}: {text}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 /// R82 F2/F3: the stub-backed session helpers. The stub is the local
