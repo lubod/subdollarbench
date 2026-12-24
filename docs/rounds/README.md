@@ -136,4 +136,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [135](135.md) | A rerun's live monitor reads its own folder | merged |
 | [136](136.md) | The rank badge counts any number of careers | merged |
 | [137](137.md) | A board in rank order, and two cleaner pages | merged |
-| [138](138.md) | The portal shows ranked, validated results only | open |
+| [138](138.md) | The portal shows ranked, validated results only | merged |
