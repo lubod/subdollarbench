@@ -320,3 +320,11 @@ campaign_sdb-sql_openrouter_mistralai_mistral-5-nano_20261222_153359_w2 20
 # answered no rows to `SELECT v FROM t WHERE k = 0` after loading the data
 # (expected "r0"), a wrong result; the same career passed ticket 11 in phase 3.
 campaign_sdb-sql_openrouter_mistralai_mistral-5-flash_20261223_064605_w1 16
+# 2026-12-24, particle-1 #1 (screen) phase 4 ticket 16: model. Its ticket-16
+# work broke ticket 11: a table over 4096 rows or 400 KB moves to disk, and
+# exec_select then returns exec_select_stream before it reaches
+# try_indexed_select, so a point lookup scans the table (38.07 ms indexed vs
+# 39.1 ms scan, 1.0x; budget 5 ms). Not load from the round-145 gate that ran
+# beside it: load slows both numbers, and ticket 17, which went on from the
+# ticket-15 code, measured 0.19 vs 52.6 ms (282x).
+campaign_sdb-sql_openrouter_particle-ai_particle-1_20261224_133910_w2 16
