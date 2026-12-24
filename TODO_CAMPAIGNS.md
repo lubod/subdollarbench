@@ -963,4 +963,17 @@ not planned.
   target folder, so a pushed site would be unreadable by a web server; the
   export should be chmod 755/644 first, and an archive mode (`--archive`)
   would fit the laptop route.
+- **2026-12-24 (operator: "merge", then "yes", "do it", "merge"):** round 138
+  merged (`484b123`): the portal shows ranked, validated results only.
+  gpt-6-luna-pro (54) is dropped; no more careers. Five models registered
+  (hy4.1-flash, particle-1, intellect-4, beam-1.0, solar-mini-4-5) and the
+  chain `sdb-new5` started at 07:46 CET: a rehearsal and a canary on the new
+  key, one career each at high, haiku careers 2-3 at max, then the standing
+  screening rule (>= 55, >= 70). Its three deepseek rehearsal careers wait for
+  the off-peak window (11:00 CET), so paid cells start about 3 h later than
+  first estimated. The `.56` site is live at `https://subdollarbench.org`;
+  round 139 (counts, marks, the site's own tags) merged. After the chain:
+  rebuild `target/release`, refresh the site with haiku at max
+  (`SDB_PUBLISH_URL=https://subdollarbench.org/`), and pack a new archive.
+  `.57` has no start date yet (operator).
 
