@@ -3113,7 +3113,7 @@ mod tests {
         .unwrap();
 
         let summary =
-            PortalExporter::export_sql_board(runs.to_str().unwrap(), out.to_str().unwrap())
+            crate::report::grid::export_all(runs.to_str().unwrap(), out.to_str().unwrap())
                 .expect("sql board");
         assert_eq!(
             summary.run_count, 7,
@@ -3224,7 +3224,7 @@ mod tests {
             "",
         )
         .unwrap();
-        PortalExporter::export_sql_board(runs.to_str().unwrap(), out.to_str().unwrap())
+        crate::report::grid::export_all(runs.to_str().unwrap(), out.to_str().unwrap())
             .expect("sql board");
         let html = fs::read_to_string(out.join("index.html")).unwrap();
         let pos = |m: &str| {
@@ -3309,7 +3309,7 @@ mod tests {
             "running",
             &chrono::Utc::now().to_rfc3339(),
         );
-        PortalExporter::export_sql_board(runs.to_str().unwrap(), out.to_str().unwrap())
+        crate::report::grid::export_all(runs.to_str().unwrap(), out.to_str().unwrap())
             .expect("sql board");
         let html = fs::read_to_string(out.join("index.html")).unwrap();
         let row_end = |at: usize| {
@@ -3697,8 +3697,7 @@ mod tests {
         fs::write(d.join("campaign.json"), rollup.to_string()).unwrap();
         stamp(&d, crate::report::rules::RULES_VERSION);
         let board = || {
-            PortalExporter::export_sql_board(runs.to_str().unwrap(), out.to_str().unwrap())
-                .unwrap();
+            crate::report::grid::export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
             fs::read_to_string(out.join("index.html")).unwrap()
         };
         assert!(board().contains("flag-model"));
