@@ -1185,3 +1185,18 @@ careers for every model that should appear on it.
 - **Instead of harder tickets on the same ladder,** the operator wants to think
   about a second career: `docs/PROPOSAL-second-career.md`, nothing decided.
 Amends #46 item 5.
+
+## 53. The second career is sdb-os: a microkernel that ends by running a 3D game (2026-12-24)
+
+Operator, 2026-12-24: a new product ("C"), "a small microkernel operating
+system or 3D game", then "yes" to the microkernel with the 3D game as its last
+ticket, first five tickets first (`docs/PROPOSAL-sdb-os.md`).
+- **Why not the game alone:** no outside reference grades it. Linux grades a
+  kernel: the same RISC-V program runs on both.
+- **Order:** a campaign gets its own rules version, key and image, so sdb-sql's
+  `.56` season does not move; then tickets 0-4 with a reference kernel; then a
+  pilot of three models, one phase each, at most $0.99 a phase. The pilot is
+  paid and needs its own go-ahead.
+- **Go on after the pilot only if** the three models separate and their
+  failures are their own.
+Amends #11's "one campaign".

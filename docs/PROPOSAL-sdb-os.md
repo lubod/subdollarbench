@@ -1,8 +1,7 @@
 # Proposal: sdb-os, a microkernel that ends by running a 3D game
 
-Drafted 2026-12-24. Status: **proposal; the operator has chosen a new product
-(shape C of `docs/PROPOSAL-second-career.md`) and named two ideas, a small
-microkernel or a 3D game.** Nothing is built.
+Drafted 2026-12-24. Status: **chosen by the operator on 2026-12-24 (DECISIONS
+#53): the microkernel, with the 3D game as its last ticket; tickets 0-4 first.**
 
 ## TL;DR
 
@@ -99,6 +98,7 @@ source), a user program on a microkernel, a disk, several cores.
 4. Phases 2-4, one at a time, each with its reference and its seen-failing
    kernels.
 
-## For the operator
+## Decided
 
-- Is this the product: a microkernel, with the 3D game as its last ticket?
+- The product: a microkernel, with the 3D game as its last ticket (#53).
+- Still open: the pilot's three models, and its go-ahead (paid).
