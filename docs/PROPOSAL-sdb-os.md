@@ -64,7 +64,7 @@ yet: a disk, several cores.
 | Phase | Tickets | Graded by |
 |---|---|---|
 | 1 Core (order changed in round 143) | 0 boot and list the bundle; 1 run programs in turn; 2 a wrong access stops only its program; 3 bad calls and bad pointers; 4 several programs share the processor | Linux; the harness's memory probes |
-| 2 Processes | 5 to be chosen (time slices moved to 4); 6 start, wait, exit codes; 7 memory on request; 8 messages; 9 shared memory and rights; 10 a crash stops only its program | Linux; message rules checked by a model of the queue |
+| 2 Processes (changed in round 144) | 5 programs that sleep; 6 start a copy, wait, exit codes; 7 memory on request; 8 messages; 9 shared memory and rights; 10 a partner that dies | Linux; message rules checked by a model of the queue |
 | 3 Servers | 11 console server; 12 file server in memory; 13 pipes; 14 disk driver as a program; 15 files that survive a restart | Linux; the disk image read back |
 | 4 Hard | 16 power cut during writes; 17 a killed server comes back; 18 hostile programs and no memory left; 19 four cores; **20 the 3D game**, pixel-exact, within an instruction budget | acknowledged writes; the scripted scenario; Linux, pixel by pixel |
 

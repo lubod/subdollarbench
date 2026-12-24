@@ -1211,3 +1211,11 @@ gate while a cell runs", so that round 143 needn't wait for the chain.
   recorded and is outside its wall cap (round 48 F2).
 - **Unchanged:** image builds, the full and `--ready` gates, sdb-sql's live
   proofs and the flake bar still wait for a gap.
+
+## 55. sdb-os: the next tickets come before the pilot (2026-12-24)
+
+Operator, 2026-12-24: "do next tickets". Tickets 5-7 are round 144, 8-10 round
+145. The pilot stays paid and needs its own go-ahead.
+- **Risk taken:** the pilot may still change tickets 0-4, and later tickets
+  build on them.
+Amends the order in #53.
