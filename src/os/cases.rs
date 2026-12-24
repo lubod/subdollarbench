@@ -1,7 +1,7 @@
 //! What each ticket boots, and the comparison with Linux. Pure code: the
 //! containers are in `lab.rs`.
 
-use super::programs::{Program, Ptr, Rng, Step, Wrong};
+use super::programs::{Program, Ptr, Rng, Step, Wrong, BAD_MAPS};
 
 /// Boots per ticket in one verification.
 pub const CASES: usize = 8;
@@ -9,12 +9,15 @@ pub const CASES: usize = 8;
 pub const READY: &str = "sdb-os: ready";
 
 /// The tickets that exist so far.
-pub const TITLES: [&str; 5] = [
+pub const TITLES: [&str; 8] = [
     "Boot and list the bundle",
     "Run programs one after the other",
     "A wrong access stops only its program",
     "Bad calls and bad pointers get an error",
     "Several programs share the processor",
+    "Programs that sleep",
+    "Start a copy and wait for it",
+    "Memory on request",
 ];
 
 #[derive(Debug, Clone)]
@@ -23,8 +26,20 @@ pub struct Case {
     pub programs: Vec<Program>,
     /// Plain files, in bundle order after `init`.
     pub files: Vec<(String, Vec<u8>)>,
-    /// The programs run at the same time (ticket 4).
-    pub together: bool,
+    pub order: Order,
+}
+
+/// Which order of the lines is right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    /// `run`: the programs one after the other.
+    Turn,
+    /// `together`: only each program's own lines are in order.
+    Free,
+    /// As `Free`, and none ends before all have printed a line (ticket 4).
+    Share,
+    /// As `Free`, and sleepers wake in time (ticket 5).
+    Wake,
 }
 
 /// How a program ended on Linux.
@@ -115,6 +130,203 @@ fn bad_call(rng: &mut Rng) -> Step {
         },
         _ => Step::Unknown(rng.pick(&[1000, 2000, 4095, 99_999])),
     }
+}
+
+/// Ticket 5. The first program of every other boot computes instead: the
+/// sleepers must wake although it is always ready.
+fn sleeper(rng: &mut Rng, busy: bool) -> Vec<Step> {
+    let mut steps = vec![Step::Say(text(rng))];
+    if busy {
+        for _ in 0..6 {
+            steps.push(Step::Mix {
+                rounds: rng.range(1_000_000, 1_400_000),
+                seed: rng.draw(),
+            });
+        }
+        return steps;
+    }
+    for _ in 0..rng.range(2, 3) {
+        steps.push(Step::Nap(60 * rng.range(0, 3) + rng.range(1, 9)));
+        match rng.range(0, 6) {
+            0 => steps.push(Step::Yield(rng.range(1, 40))),
+            1 => steps.push(Step::BadNapAt(rng.pick(&FORBIDDEN))),
+            2 => steps.push(Step::BadNap(
+                0,
+                rng.pick(&[1_000_000_000, 5_000_000_000, -1]),
+            )),
+            3 => steps.push(Step::BadNap(rng.pick(&[-1, -7]), 0)),
+            _ => {}
+        }
+    }
+    steps
+}
+
+/// Ticket 6. Every program waits for all its children, so Linux always gives
+/// the same lines.
+fn parent(rng: &mut Rng) -> Vec<Step> {
+    let mut steps = Vec::new();
+    for _ in 0..rng.range(2, 4) {
+        match rng.range(0, 8) {
+            0..=2 => {
+                // The child spoils its memory; the parent then looks at its own.
+                let mut child: Vec<Step> = (0..rng.range(1, 3)).map(|_| ordinary(rng)).collect();
+                child.extend([Step::Zero, Step::Words(rng.range(0, 3), rng.range(0, 3))]);
+                if rng.range(0, 4) == 0 {
+                    let last = ordinary(rng);
+                    child.push(Step::Child(vec![last, exit(rng)]));
+                }
+                child.push(if rng.range(0, 1) == 0 {
+                    Step::Access(wrong(rng))
+                } else {
+                    exit(rng)
+                });
+                steps.push(Step::Child(child));
+                steps.push(Step::Zero);
+                steps.push(Step::Words(rng.range(0, 3), rng.range(0, 3)));
+            }
+            3 | 4 => {
+                let jobs: Vec<(u64, u64)> = (0..rng.range(2, 8))
+                    .map(|_| (rng.range(1, 300_000), rng.draw()))
+                    .collect();
+                let mut order: Vec<usize> = (0..jobs.len()).collect();
+                rng.shuffle(&mut order);
+                let order = (rng.range(0, 1) == 0).then_some(order);
+                steps.push(Step::Family { jobs, order });
+            }
+            5 => steps.push(Step::Tree {
+                depth: rng.range(1, 3),
+                seed: rng.range(1, 200),
+            }),
+            // Two slices of 10 ms at least, so it still runs when it is asked for.
+            6 => steps.push(Step::Poll {
+                rounds: rng.range(2_000_000, 2_500_000),
+            }),
+            7 => steps.push(Step::NoChild(rng.pick(&[-1, 999_999]))),
+            _ => steps.push(Step::Ids),
+        }
+    }
+    let at = rng.range(0, steps.len() as u64) as usize;
+    if rng.range(0, 3) == 0 {
+        steps.insert(at, Step::Many(rng.range(60, 90)));
+    }
+    steps
+}
+
+/// Ticket 7. New areas come first and holes last, so no new area can land in a
+/// hole that is tested afterwards.
+fn mapper(rng: &mut Rng) -> Vec<Step> {
+    const PAGE: u64 = 4096;
+    let mut steps = Vec::new();
+    // The protection of each page; `None` once it is given back.
+    let mut areas: Vec<Vec<Option<u64>>> = Vec::new();
+    for slot in 0..rng.range(1, 3) {
+        let any = rng.range(1, 150_000);
+        let len = rng.pick(&[1, 4095, 4096, 4097, 65_536, any, any, any]);
+        let prot = rng.pick(&[3, 3, 3, 1]);
+        steps.push(Step::Map { slot, len, prot });
+        // The rest of the last page belongs to the area too.
+        let whole = len.next_multiple_of(PAGE);
+        if prot == 3 {
+            steps.push(Step::Fill {
+                slot,
+                at: 0,
+                len: whole,
+                seed: rng.draw() | 1,
+            });
+        }
+        areas.push(vec![Some(prot); (whole / PAGE) as usize]);
+    }
+    let large = rng.range(0, 3);
+    if large == 0 {
+        steps.push(Step::Churn {
+            len: rng.range(6 << 20, 8 << 20),
+            times: rng.range(10, 14),
+        });
+    } else if large == 1 {
+        steps.push(Step::Sparse {
+            len: rng.range(256 << 20, 1 << 30),
+            touches: rng.range(3, 60),
+            seed: rng.draw(),
+        });
+    }
+    for _ in 0..rng.range(3, 6) {
+        let slot = rng.range(0, areas.len() as u64 - 1);
+        let pages = &mut areas[slot as usize];
+        let from = rng.range(0, pages.len() as u64 - 1);
+        let to = rng.range(from + 1, (from + 8).min(pages.len() as u64));
+        let range = from as usize..to as usize;
+        let at = from * PAGE;
+        // A length counts up to the end of its last page.
+        let len = (to - from) * PAGE - rng.pick(&[0, 0, 1, 4095]);
+        let whole = pages[range.clone()].iter().all(Option::is_some);
+        match rng.range(0, 5) {
+            0 => {
+                steps.push(Step::Unmap { slot, at, len });
+                pages[range].fill(None);
+            }
+            1 | 2 if whole => {
+                let prot = rng.pick(&[0, 1, 1, 3]);
+                steps.push(Step::Protect {
+                    slot,
+                    at,
+                    len,
+                    prot,
+                });
+                if prot == 0 && rng.range(0, 1) == 0 {
+                    // What was in it is still there afterwards.
+                    steps.push(Step::Protect {
+                        slot,
+                        at,
+                        len,
+                        prot: 3,
+                    });
+                    pages[range].fill(Some(3));
+                } else {
+                    pages[range].fill(Some(prot));
+                }
+            }
+            3 => steps.push(Step::MapBad(rng.range(0, BAD_MAPS.len() as u64 - 1))),
+            _ => {}
+        }
+        // Everything that is still readable has kept its contents.
+        let pages = &areas[slot as usize];
+        let readable = |p: &Option<u64>| p.is_some_and(|p| p & 1 == 1);
+        if let Some(first) = pages.iter().position(readable) {
+            let n = pages[first..].iter().take_while(|p| readable(p)).count() as u64;
+            steps.push(Step::Sum {
+                slot,
+                at: first as u64 * PAGE,
+                len: n * PAGE,
+            });
+        }
+    }
+    // Half the programs end by touching a page they may not touch.
+    if rng.range(0, 1) == 0 {
+        let mut wrong: Vec<Step> = Vec::new();
+        for (slot, pages) in areas.iter().enumerate() {
+            for (i, prot) in pages.iter().enumerate() {
+                let (slot, at) = (slot as u64, i as u64 * PAGE + rng.range(0, PAGE - 1));
+                match prot {
+                    None | Some(0) => wrong.push(Step::Reach {
+                        slot,
+                        at,
+                        write: rng.range(0, 1) == 0,
+                    }),
+                    Some(1) => wrong.push(Step::Reach {
+                        slot,
+                        at,
+                        write: true,
+                    }),
+                    _ => {}
+                }
+            }
+        }
+        if !wrong.is_empty() {
+            let i = rng.range(0, wrong.len() as u64 - 1) as usize;
+            steps.push(wrong.swap_remove(i));
+        }
+    }
+    steps
 }
 
 fn exit(rng: &mut Rng) -> Step {
@@ -218,7 +430,7 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
             init: "list\n".into(),
             programs: Vec::new(),
             files,
-            together: false,
+            order: Order::Turn,
         };
     }
     let sweeping = ticket == 2 && n < 2;
@@ -240,7 +452,13 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
     } else {
         for _ in 0..rng.range(2, 5) {
             let mut steps: Vec<Step> = Vec::new();
-            if ticket == 4 {
+            if ticket == 5 {
+                steps = sleeper(rng, n.is_multiple_of(2) && all.is_empty());
+            } else if ticket == 6 {
+                steps = parent(rng);
+            } else if ticket == 7 {
+                steps = mapper(rng);
+            } else if ticket == 4 {
                 // A line at once, then at least 40 ms of work. With slices of
                 // up to 10 ms every program prints its first line in its first
                 // slice, and none can end before its fourth, so any fair
@@ -269,7 +487,9 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
                     steps.push(Step::Access(wrong(rng)));
                 }
             }
-            steps.push(exit(rng));
+            if !matches!(steps.last(), Some(Step::Reach { .. })) {
+                steps.push(exit(rng));
+            }
             all.push(steps);
         }
     }
@@ -278,7 +498,13 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
         .map(|steps| Program::new(name(rng), steps, rng))
         .collect();
     let names: Vec<String> = programs.iter().map(|p| p.name.clone()).collect();
-    let init = if ticket == 4 {
+    let order = match (ticket, n) {
+        (4, _) => Order::Share,
+        (5, 1..) => Order::Wake,
+        (6, 5..) => Order::Free,
+        _ => Order::Turn,
+    };
+    let init = if order != Order::Turn {
         format!("together {}\n", names.join(" "))
     } else {
         script("run", &names, rng)
@@ -287,7 +513,7 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
         init,
         programs,
         files: Vec::new(),
-        together: ticket == 4,
+        order,
     }
 }
 
@@ -335,7 +561,7 @@ pub fn judge(case: &Case, answers: &[Answer], serial: &[u8], ended: &str) -> Res
     };
     let got = &serial[at + ready.len()..];
     let lines: Vec<&str> = got.lines().collect();
-    let verdict = if case.together {
+    let verdict = if case.order != Order::Turn {
         interleaved(case, answers, &lines)
     } else {
         let want: String = if case.programs.is_empty() {
@@ -360,7 +586,11 @@ pub fn judge(case: &Case, answers: &[Answer], serial: &[u8], ended: &str) -> Res
         };
         in_order(case, &want.lines().collect::<Vec<_>>(), &lines)
     };
-    verdict?;
+    // A line can be missing because the time was up.
+    verdict.map_err(|e| match ended {
+        "rc 0" => e,
+        _ => format!("{e}\n  {}", how(ended)),
+    })?;
     if ended != "rc 0" {
         return Err(format!(
             "every line is right, but {} after the last one",
@@ -429,12 +659,14 @@ fn blame(case: &Case, line: &str) -> String {
     out
 }
 
-/// Ticket 4: each program's own lines are Linux's, in order; no program
-/// finishes before every other has printed its first line.
+/// `together`: each program's own lines are Linux's, in order. Ticket 4: no
+/// program finishes before every other has printed its first line. Ticket 5:
+/// sleepers wake in time.
 fn interleaved(case: &Case, answers: &[Answer], got: &[&str]) -> Result<(), String> {
     let mut first = 0;
     let mut last = usize::MAX;
     let mut known = 0;
+    let mut places: Vec<Vec<usize>> = Vec::new();
     for (p, a) in case.programs.iter().zip(answers) {
         let (own, end) = (format!("{}: ", p.name), format!("[{}] ", p.name));
         let mine: Vec<(usize, &str)> = got
@@ -465,6 +697,7 @@ fn interleaved(case: &Case, answers: &[Answer], got: &[&str]) -> Result<(), Stri
         }
         first = first.max(mine[0].0);
         last = last.min(mine[mine.len() - 1].0);
+        places.push(mine.iter().map(|m| m.0).collect());
     }
     if known != got.len() {
         let stray = got.iter().find(|l| {
@@ -478,11 +711,66 @@ fn interleaved(case: &Case, answers: &[Answer], got: &[&str]) -> Result<(), Stri
             blame(case, "")
         ));
     }
-    if first > last {
+    if case.order == Order::Wake {
+        return in_time(case, &places, got);
+    }
+    if case.order == Order::Share && first > last {
         return Err(format!(
             "one program ended before another had printed its first line: they did not share the processor\n{}",
             blame(case, "")
         ));
+    }
+    Ok(())
+}
+
+/// When each line of each program is due, in ms: the earliest, and for a
+/// program that only sleeps the latest. Every step prints one line, and the
+/// `exit` line comes with the last. Slack: 25 ms for starting the programs, and
+/// 10 ms per wake-up for each program that computes.
+pub fn due(case: &Case) -> Vec<Vec<(f64, Option<f64>)>> {
+    let computes = |p: &Program| p.steps.iter().any(|s| matches!(s, Step::Mix { .. }));
+    let busy = case.programs.iter().filter(|p| computes(p)).count() as f64;
+    case.programs
+        .iter()
+        .map(|p| {
+            let (mut at, mut naps) = (0.0, 0.0);
+            p.steps
+                .iter()
+                .map(|s| {
+                    at += s.at_least();
+                    if matches!(s, Step::Nap(_)) {
+                        naps += 1.0;
+                    }
+                    let latest = at + 25.0 + 10.0 * busy * (naps + 1.0);
+                    (at, (!computes(p)).then_some(latest))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Ticket 5: a line that is due before another program's line can come at the
+/// earliest is printed before it.
+fn in_time(case: &Case, places: &[Vec<usize>], got: &[&str]) -> Result<(), String> {
+    let due = due(case);
+    for (a, first) in due.iter().enumerate() {
+        for (b, second) in due.iter().enumerate() {
+            for (i, x) in first.iter().enumerate() {
+                for (j, y) in second.iter().enumerate() {
+                    if a != b && x.1.is_some_and(|l| l < y.0) && places[a][i] > places[b][j] {
+                        return Err(format!(
+                            "a sleeper woke too late: `{}` was due {:.0} ms after the start and came after `{}`, which cannot come before {:.0} ms\n{}\n  {}",
+                            clip(got[places[a][i]]),
+                            x.0,
+                            clip(got[places[b][j]]),
+                            y.0,
+                            blame(case, got[places[a][i]]),
+                            case.programs[b].story()
+                        ));
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

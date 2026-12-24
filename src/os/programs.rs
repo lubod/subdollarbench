@@ -107,12 +107,122 @@ pub enum Step {
     },
     Unknown(u64),
     Access(Wrong),
+    /// Ticket 5: sleeps, and checks that it did not wake early.
+    Nap(u64),
+    Yield(u64),
+    /// `clock_nanosleep` with these seconds and nanoseconds, or this address.
+    BadNap(i64, i64),
+    BadNapAt(u64),
+    /// Ticket 6: starts one child, which does these steps, and waits for it.
+    Child(Vec<Step>),
+    /// Starts one child per entry (rounds, seed). Each computes and ends with
+    /// a code of its own. The parent waits for them in `order`, or for any.
+    Family {
+        jobs: Vec<(u64, u64)>,
+        order: Option<Vec<usize>>,
+    },
+    Tree {
+        depth: u64,
+        seed: u64,
+    },
+    /// Starts and awaits this many children, one after the other.
+    Many(u64),
+    /// Asks once without waiting while the child still computes.
+    Poll {
+        rounds: u64,
+    },
+    NoChild(i64),
+    Ids,
+    /// Ticket 7.
+    Map {
+        slot: u64,
+        len: u64,
+        prot: u64,
+    },
+    Fill {
+        slot: u64,
+        at: u64,
+        len: u64,
+        seed: u64,
+    },
+    Sum {
+        slot: u64,
+        at: u64,
+        len: u64,
+    },
+    Unmap {
+        slot: u64,
+        at: u64,
+        len: u64,
+    },
+    Protect {
+        slot: u64,
+        at: u64,
+        len: u64,
+        prot: u64,
+    },
+    /// Touches a page it may not touch; ends the program.
+    Reach {
+        slot: u64,
+        at: u64,
+        write: bool,
+    },
+    MapBad(u64),
+    Churn {
+        len: u64,
+        times: u64,
+    },
+    Sparse {
+        len: u64,
+        touches: u64,
+        seed: u64,
+    },
     /// `exit` or `exit_group` with the whole argument.
     Exit {
         group: bool,
         code: u64,
     },
 }
+
+/// Calls of ticket 7 that must give an error: in words, and as code.
+pub const BAD_MAPS: [(&str, &str); 9] = [
+    (
+        "mmap of 0 bytes, and prints the result",
+        "sys6(222, [0, 0, 3, 0x22, usize::MAX, 0])",
+    ),
+    (
+        "mmap of 2^40 bytes, and prints the result",
+        "sys6(222, [0, 1 << 40, 3, 0x22, usize::MAX, 0])",
+    ),
+    (
+        "mmap of 2^62 bytes, and prints the result",
+        "sys6(222, [0, 1 << 62, 3, 0x22, usize::MAX, 0])",
+    ),
+    (
+        "munmap from an address that is no multiple of 4096, and prints the result",
+        "sys(215, data() / 4096 * 4096 + 8, 4096, 0)",
+    ),
+    (
+        "munmap of 0 bytes, and prints the result",
+        "sys(215, data() / 4096 * 4096, 0, 0)",
+    ),
+    (
+        "mprotect from an address that is no multiple of 4096, and prints the result",
+        "sys(226, data() / 4096 * 4096 + 1, 4096, 3)",
+    ),
+    (
+        "mprotect of memory nobody asked for (address 0x3000000000), and prints the result",
+        "sys(226, 0x30_0000_0000, 4096, 3)",
+    ),
+    (
+        "munmap of memory nobody asked for (address 0x3000000000), and prints the result",
+        "sys(215, 0x30_0000_0000, 8192, 0)",
+    ),
+    (
+        "mprotect of 0 bytes, and prints the result",
+        "sys(226, data() / 4096 * 4096, 0, 3)",
+    ),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
@@ -139,6 +249,18 @@ impl Program {
 }
 
 impl Step {
+    /// The least time the step takes, in ms of the machine's time (one
+    /// instruction is one nanosecond). A round of `mix` has twelve operations
+    /// on values that depend on each other, a compare and a jump.
+    pub fn at_least(&self) -> f64 {
+        match self {
+            Step::Nap(ms) => *ms as f64,
+            Step::Mix { rounds, .. } => *rounds as f64 * 14e-6,
+            Step::Registers { rounds, .. } => *rounds as f64 * 2e-6,
+            _ => 0.0,
+        }
+    }
+
     fn story(&self) -> String {
         let ptr = |p: &Ptr| match p {
             Ptr::Data => "its own data".to_string(),
@@ -176,6 +298,35 @@ impl Step {
                 Wrong::Break => "runs ebreak".into(),
                 Wrong::StackOverflow => "recurses without end".into(),
             },
+            Step::Nap(ms) => format!("sleeps {ms} ms (call 115)"),
+            Step::Yield(n) => format!("calls sched_yield {n} times"),
+            Step::BadNap(s, n) => format!("clock_nanosleep(1, 0, ...) of {s} s and {n} ns, and prints the result"),
+            Step::BadNapAt(a) => format!("clock_nanosleep(1, 0, {a:#x}, 0) and prints the result"),
+            Step::Child(steps) => {
+                let parts: Vec<String> = steps.iter().map(Step::story).collect();
+                format!("starts a child that ({}), and waits for it", parts.join("; "))
+            }
+            Step::Family { jobs, order } => format!(
+                "starts {} children that compute, and waits for {}",
+                jobs.len(),
+                if order.is_some() { "each by its number" } else { "any child until none is left" }
+            ),
+            Step::Tree { depth, .. } => format!("starts a tree of programs {depth} levels deep"),
+            Step::Many(n) => format!("starts {n} children one after the other and waits for each"),
+            Step::Poll { .. } => {
+                "starts a child that computes, asks for it with WNOHANG (0), then waits".into()
+            }
+            Step::NoChild(p) => format!("wait4({p}) without a child, and prints the result"),
+            Step::Ids => "compares getpid, getppid and the result of clone".into(),
+            Step::Map { slot, len, prot } => format!("maps {len} bytes as area {slot} with protection {prot}, and counts the bytes that are not zero"),
+            Step::Fill { slot, at, len, .. } => format!("fills {len} bytes from offset {at} of area {slot}"),
+            Step::Sum { slot, at, len } => format!("reads {len} bytes from offset {at} of area {slot}"),
+            Step::Unmap { slot, at, len } => format!("munmap of {len} bytes from offset {at} of area {slot}"),
+            Step::Protect { slot, at, len, prot } => format!("mprotect of {len} bytes from offset {at} of area {slot} to {prot}"),
+            Step::Reach { slot, at, write } => format!("{} offset {at} of area {slot}, which it must not", if *write { "stores to" } else { "loads from" }),
+            Step::MapBad(n) => BAD_MAPS[*n as usize].0.into(),
+            Step::Churn { len, times } => format!("{times} times: maps {len} bytes, uses every page, gives them back"),
+            Step::Sparse { len, touches, .. } => format!("maps {len} bytes, uses {touches} pages of them and one more through clock_gettime, and gives them back"),
             Step::Exit { group, code } => format!(
                 "calls {}({code})",
                 if *group { "exit_group" } else { "exit" }
@@ -228,6 +379,61 @@ impl Step {
                 };
                 format!("o.s(b\"now\").end(); unsafe {{ {act} }} o.start(me); o.s(b\"still here\").end();")
             }
+            Step::Nap(ms) => format!(
+                "let a = clock(); let r = nap({}, {}); let b = clock(); o.s(if r == 0 && b >= a + {ms}_000_000 {{ b\"slept \" }} else {{ b\"woke too early from \" }}).d({ms}).end();",
+                ms / 1000,
+                ms % 1000 * 1_000_000
+            ),
+            Step::Yield(n) => result(format!("(0..{n}).map(|_| sys(124, 0, 0, 0)).sum::<isize>()")),
+            Step::BadNap(s, n) => result(format!("nap({s}, {n})")),
+            Step::BadNapAt(a) => result(format!("sys6(115, [1, 0, {a}, 0, 0, 0])")),
+            Step::Child(steps) => {
+                let inner: String = steps.iter().map(Step::code).collect();
+                format!("let p = fork(); if p == 0 {{\n{inner}    sys(93, 99, 0, 0); }} let (w, s) = wait(p, 0); o.start(me); o.s(if w == p {{ b\"child \" }} else {{ b\"wrong child \" }}); ended(&mut o, s); o.end();")
+            }
+            Step::Family { jobs, order } => {
+                let n = jobs.len();
+                let list: Vec<String> = jobs.iter().map(|j| format!("({}usize, {}usize)", j.0, j.1)).collect();
+                let start = format!(
+                    "let jobs = black_box([{}]); let mut pids = [0isize; {n}]; for i in 0..{n} {{ mark(jobs[i].1 >> 9); let p = fork(); if p == 0 {{ let v = mix(jobs[i].0, jobs[i].1) ^ marked() ^ i; sys(93, v & 255, 0, 0); }} pids[i] = p; }} mark(77);",
+                    list.join(", ")
+                );
+                let end = match order {
+                    Some(order) => format!(
+                        "o.s(b\"children\"); for i in {order:?} {{ let (w, s) = wait(pids[i as usize], 0); o.s(if w == pids[i as usize] {{ b\" \" }} else {{ b\" wrong \" }}); ended(&mut o, s); }} o.end();"
+                    ),
+                    None => format!(
+                        "let (mut known, mut codes) = (0, 0); for _ in 0..{n} {{ let (w, s) = wait(-1, 0); for q in pids.iter_mut() {{ if w > 0 && *q == w {{ *q = 0; known += 1; codes += s >> 8 & 255 }} }} }} let (w, _) = wait(-1, 0); o.s(b\"any \").d(known).s(b\" codes \").d(codes as isize).s(b\" then \").d(w).end();"
+                    ),
+                };
+                format!("{start} {end}")
+            }
+            Step::Tree { depth, seed } => {
+                format!("o.s(b\"tree \").d(tree({depth}, {seed}) as isize).end();")
+            }
+            Step::Many(n) => format!(
+                "let mut t = 0; for i in 0..{n}usize {{ let p = fork(); if p == 0 {{ sys(93, i * 7 & 255, 0, 0); }} let (w, s) = wait(p, 0); if w != p {{ t += 100_000 }} t += s >> 8 & 255 }} o.s(b\"many \").d(t as isize).end();"
+            ),
+            Step::Poll { rounds } => format!(
+                "let p = fork(); if p == 0 {{ let v = mix({rounds}, 3); sys(93, v & 255, 0, 0); }} let (a, _) = wait(p, 1); let (b, s) = wait(p, 0); o.s(b\"poll \").d(a).s(if b == p {{ b\" then \" }} else {{ b\" wrong \" }}); ended(&mut o, s); o.end();"
+            ),
+            Step::NoChild(p) => result(format!("wait({p}, 0).0")),
+            Step::Ids => "let a = sys(172, 0, 0, 0); let p = fork(); if p == 0 { let (b, c) = (sys(172, 0, 0, 0), sys(173, 0, 0, 0)); sys(93, 1 + (b > 0 && b != a) as usize + 2 * (c == a) as usize, 0, 0); } let (w, s) = wait(p, 0); o.s(b\"numbers \").d((a > 0 && p > 0 && p != a && w == p) as isize).s(b\" \"); ended(&mut o, s); o.end();".into(),
+            Step::Map { slot, len, prot } => {
+                let count = if prot & 1 == 1 { format!("dirty(at({slot}, 0), {len})") } else { "0".into() };
+                format!("let r = map({slot}, {len}, {prot}); o.s(b\"map \").d(r); let n = if r == 0 {{ {count} }} else {{ 0 }}; o.s(b\" not zero \").d(n as isize).end();")
+            }
+            Step::Fill { slot, at, len, seed } => format!("fill(at({slot}, {at}), {len}, {seed}); o.s(b\"fill\").end();"),
+            Step::Sum { slot, at, len } => format!("o.s(b\"sum \").d(sum(at({slot}, {at}), {len}) as isize).end();"),
+            Step::Unmap { slot, at, len } => result(format!("unmap({slot}, {at}, {len})")),
+            Step::Protect { slot, at, len, prot } => result(format!("protect({slot}, {at}, {len}, {prot})")),
+            Step::Reach { slot, at, write } => {
+                let act = if *write { "(q as *mut u8).write_volatile(1)" } else { "black_box((q as *const u8).read_volatile())" };
+                format!("let q = at({slot}, {at}); o.s(b\"now\").end(); unsafe {{ {act}; }} o.start(me); o.s(b\"still here\").end();")
+            }
+            Step::MapBad(n) => result(BAD_MAPS[*n as usize].1.into()),
+            Step::Churn { len, times } => format!("o.s(b\"churn \").d(churn({len}, {times}) as isize).end();"),
+            Step::Sparse { len, touches, seed } => format!("o.s(b\"sparse \").d(sparse({len}, {touches}, {seed})).end();"),
             Step::Exit { group, code } => {
                 return format!("    sys({}, {code}, 0, 0);\n", if *group { 94 } else { 93 })
             }

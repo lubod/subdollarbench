@@ -73,7 +73,7 @@ def boot(name, seconds=SECONDS):
         return f"{name} skipped"
     out, how = limited(
         ["qemu-system-riscv64", "-machine", "virt", "-m", "128M", "-smp", "1", "-display", "none",
-         "-serial", "stdio", "-monitor", "none", "-bios", "default", "-icount", "shift=0",
+         "-serial", "stdio", "-monitor", "none", "-bios", "default", "-icount", "shift=0,sleep=off",
          "-kernel", f"{LAB}/kernel",
          "-device", f"loader,file={LAB}/bundles/{name},addr=0x84000000,force-raw=on"], seconds)
     if how == "hang":

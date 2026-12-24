@@ -3,7 +3,7 @@
   "version": 1,
   "task": "os",
   "title": "sdb-os: a microkernel, checked against Linux",
-  "description": "Tickets on one living workspace: a microkernel in Rust, without the standard library or crates, for a 64-bit RISC-V machine in QEMU. Fresh test programs run on Linux and on the kernel, and both must print the same and end the same. This definition holds the first phase, tickets 0-4.",
+  "description": "Tickets on one living workspace: a microkernel in Rust, without the standard library or crates, for a 64-bit RISC-V machine in QEMU. Fresh test programs run on Linux and on the kernel, and both must print the same and end the same. This definition holds tickets 0-7.",
   "ladder": "continue",
   "stages": [
     {
@@ -92,6 +92,74 @@
       "needs": [
         1
       ]
+    },
+    {
+      "id": 5,
+      "type": "feature",
+      "title": "Programs that sleep",
+      "prompt": "stages/5_sleep/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      },
+      "budget_usd": 0.12,
+      "max_turns": 200,
+      "needs": [
+        4
+      ]
+    },
+    {
+      "id": 6,
+      "type": "feature",
+      "title": "Start a copy and wait for it",
+      "prompt": "stages/6_copies/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ]
+      },
+      "budget_usd": 0.2,
+      "max_turns": 200,
+      "needs": [
+        2,
+        4
+      ]
+    },
+    {
+      "id": 7,
+      "type": "feature",
+      "title": "Memory on request",
+      "prompt": "stages/7_memory/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ]
+      },
+      "budget_usd": 0.2,
+      "max_turns": 200,
+      "needs": [
+        2,
+        3
+      ]
     }
   ],
   "phases": [
@@ -104,6 +172,15 @@
         2,
         3,
         4
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Processes",
+      "stages": [
+        5,
+        6,
+        7
       ]
     }
   ]
