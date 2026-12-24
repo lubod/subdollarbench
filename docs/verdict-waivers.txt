@@ -328,3 +328,11 @@ campaign_sdb-sql_openrouter_mistralai_mistral-5-flash_20261223_064605_w1 16
 # beside it: load slows both numbers, and ticket 17, which went on from the
 # ticket-15 code, measured 0.19 vs 52.6 ms (282x).
 campaign_sdb-sql_openrouter_particle-ai_particle-1_20261224_133910_w2 16
+# 2026-12-24, beam-1.0 #1 (screen) phase 2 ticket 10: model, not harness. The
+# audit's contract check says "table 'zz_gone' is used but not created", but
+# that is the test: `SELECT * FROM t WHERE EXISTS (SELECT * FROM zz_gone)` asks
+# for a missing table on purpose (generator.rs:2554). SQLite 3.46.1 answers no
+# such table, ticket 0's prompt names the class (no_table, unknown table), and
+# the candidate answered ERR no_column. Next round: the audit should know a
+# missing-table probe inside EXISTS when ERR no_table is expected.
+campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_184053_w2 10
