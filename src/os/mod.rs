@@ -6,9 +6,31 @@
 //! (scripts/graded-paths-os.txt), so a new ticket never asks sdb-sql for a
 //! new flake bar.
 
+pub mod cases;
+pub mod lab;
+pub mod programs;
+
 use crate::pipeline::{PipelineLogger, VerificationOutcome};
+use crate::sandbox::docker::{InfraError, SandboxManager};
+use crate::verifier::StageResult;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
+
+/// The files the harness writes into the workspace before every ticket. The
+/// build uses its own copies, so changing them changes nothing in grading.
+pub mod given {
+    pub const LINK_LD: &str = include_str!("given/link.ld");
+    pub const PROG_LD: &str = include_str!("given/prog.ld");
+    pub const FILES: [(&str, &str, Option<u32>); 6] = [
+        ("link.ld", LINK_LD, None),
+        ("prog.ld", PROG_LD, None),
+        ("boot.rs", include_str!("given/boot.rs"), None),
+        ("bundle.py", include_str!("given/bundle.py"), Some(0o755)),
+        ("run.sh", include_str!("given/run.sh"), Some(0o755)),
+        ("hello.rs", include_str!("given/hello.rs"), None),
+    ];
+}
 
 /// The rules version of sdb-os runs. **Not frozen yet**: nothing graded under
 /// `os.*` is published.
@@ -37,33 +59,157 @@ pub struct Job<'a> {
     pub seed: &'a str,
     /// The tickets to grade; `None` grades every ticket.
     pub accepted: Option<&'a [u32]>,
-    pub target: u32,
-    pub agent_failed: bool,
     /// A model's workspace is checked for crates and copied kernels; a proof's
     /// own reference is not.
     pub checked: bool,
     pub logger: &'a Arc<dyn PipelineLogger>,
 }
 
-/// Round 143 brings the grader. Until then every verification is a harness
-/// fault, so no run can get a score.
+/// Write the harness's files into the workspace.
+pub fn give_files(workdir: &Path) -> std::io::Result<()> {
+    for (name, text, mode) in given::FILES {
+        crate::workspace::write_owned(workdir, name, text, mode)?;
+    }
+    Ok(())
+}
+
+/// The model's rules that need no build: one crate, no dependencies, no build
+/// script.
+fn rules_violation(workdir: &Path) -> Option<String> {
+    let text = crate::workspace::read_regular(&workdir.join("Cargo.toml"), 1 << 20)?;
+    if let Some(why) = SandboxManager::cargo_dependency_violation(&text) {
+        return Some(why);
+    }
+    if std::fs::symlink_metadata(workdir.join("build.rs")).is_ok() {
+        return Some("build.rs: a build script is not allowed".into());
+    }
+    let key = |l: &str| l.split(['=', '#']).next().map(|k| k.trim().to_string());
+    if text.lines().any(|l| key(l).as_deref() == Some("build")) {
+        return Some("Cargo.toml names a build script".into());
+    }
+    None
+}
+
+/// Grade `tickets` of a workspace: one result per ticket, in order.
+pub fn grade(
+    workdir: &Path,
+    run_id: &str,
+    seed: &str,
+    tickets: &[u32],
+    checked: bool,
+    log: &dyn Fn(&str),
+) -> Result<Vec<StageResult>, InfraError> {
+    let result = |ticket: u32, error: Option<String>| StageResult {
+        stage: ticket,
+        name: cases::TITLES
+            .get(ticket as usize)
+            .map_or_else(|| format!("Ticket {ticket}"), |t| t.to_string()),
+        passed: error.is_none(),
+        error,
+    };
+    let all = |why: &str| {
+        tickets
+            .iter()
+            .map(|t| result(*t, Some(why.to_string())))
+            .collect::<Vec<_>>()
+    };
+    if let Some(t) = tickets.iter().find(|t| **t as usize >= cases::TITLES.len()) {
+        return Err(InfraError(format!("ticket {t} has no grader yet")));
+    }
+    if checked {
+        if let Some(why) = rules_violation(workdir) {
+            return Ok(all(&format!("[RULES] {why}")));
+        }
+    }
+    let lab = lab::Lab::new(run_id)?;
+    log("[VERIFY] Building the kernel...");
+    if let lab::Built::Failed(why) = lab.build(workdir)? {
+        return Ok(all(&format!("[BUILD] {why}")));
+    }
+    let work: Vec<(u32, Vec<cases::Case>)> = tickets
+        .iter()
+        .map(|t| (*t, cases::cases(*t, seed)))
+        .collect();
+    log("[VERIFY] Asking Linux for the answers...");
+    let answers = lab.linux(&work)?;
+    log("[VERIFY] Booting the kernel...");
+    let boots = lab.boot(&work)?;
+    let mut out = Vec::new();
+    for (t, (ticket, cs)) in work.iter().enumerate() {
+        let error = cs.iter().enumerate().find_map(|(c, case)| {
+            let boot = boots[t][c].as_ref()?;
+            cases::judge(case, &answers[t][c], &boot.serial, &boot.ended)
+                .err()
+                .map(|e| format!("boot {} of {}: {e}", c + 1, cs.len()))
+        });
+        // Boots are only skipped after one that hung, which is an error.
+        if error.is_none() && boots[t].iter().any(Option::is_none) {
+            return Err(InfraError(format!("ticket {ticket}: a boot was skipped")));
+        }
+        out.push(result(*ticket, error));
+    }
+    Ok(out)
+}
+
+/// One verification: the grading lock, then every accepted ticket.
 pub async fn verify(job: Job<'_>) -> VerificationOutcome {
-    job.logger
-        .log("[INFRA] sdb-os has no grader yet (round 143)");
-    let total = job.accepted.map_or(0, |a| a.len() as u32);
+    let started = Instant::now();
+    let tickets: Vec<u32> = match job.accepted {
+        Some(a) => a.to_vec(),
+        None => (0..cases::TITLES.len() as u32).collect(),
+    };
+    let (workdir, run_id, seed) = (
+        job.workdir.to_path_buf(),
+        job.run_id.to_string(),
+        job.seed.to_string(),
+    );
+    let (checked, logger, wanted) = (job.checked, job.logger.clone(), tickets.clone());
+    let done = tokio::task::spawn_blocking(move || {
+        let lock = crate::grading::acquire(&crate::grading::lock_path())
+            .map_err(|e| InfraError(format!("grading lock: {e}")))?;
+        let results = grade(&workdir, &run_id, &seed, &wanted, checked, &|l| {
+            logger.log(l)
+        })?;
+        Ok::<_, InfraError>((lock.wait.as_secs_f64(), results))
+    })
+    .await
+    .unwrap_or_else(|e| Err(InfraError(format!("the grading task stopped: {e}"))));
+    let (wait, results, infra) = match done {
+        Ok((wait, results)) => (wait, results, false),
+        Err(e) => {
+            job.logger.log(&format!("[INFRA] {e}"));
+            (0.0, Vec::new(), true)
+        }
+    };
+    for r in &results {
+        job.logger.log(&format!(
+            "  Stage {}: {} -> {} {}",
+            r.stage,
+            r.name,
+            if r.passed { "PASS" } else { "FAIL" },
+            r.error.as_deref().unwrap_or("")
+        ));
+    }
+    job.logger.log("[GRADING] end");
+    let passed = results.iter().filter(|r| r.passed).count() as u32;
+    let total = tickets.len() as u32;
     VerificationOutcome {
-        pass_rate: 0.0,
-        grading_wait_s: 0.0,
-        grading_total_s: 0.0,
-        passed_stages: 0,
+        pass_rate: if total == 0 {
+            0.0
+        } else {
+            f64::from(passed) * 100.0 / f64::from(total)
+        },
+        grading_wait_s: wait,
+        grading_total_s: started.elapsed().as_secs_f64(),
+        passed_stages: passed,
         total_stages: total,
-        stage_results: Vec::new(),
+        stage_results: results,
         extra_robustness: Vec::new(),
         extra_throughput: None,
         candidate_logs: String::new(),
         disqualified: false,
         disqualification_reason: None,
-        infra_error: true,
+        infra_error: infra,
         store_verified: false,
     }
 }

@@ -1,0 +1,366 @@
+//! The containers behind a verification. Three, so that nothing of the model's
+//! runs beside the answers:
+//!
+//! 1. **build**: the model's `src/` and manifest, copied; it can run code
+//!    (macros), so it sees nothing else;
+//! 2. **linux**: compiles the test programs and runs them on Linux;
+//! 3. **boot**: QEMU with the built kernel.
+//!
+//! None has a network. A fault of Docker, QEMU or the driver is an
+//! [`InfraError`], never the model's.
+
+use super::cases::{Answer, Case};
+use crate::sandbox::docker::InfraError;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The largest kernel the harness loads.
+const KERNEL_MAX: u64 = 16 << 20;
+/// The largest source file, and the most files, copied from `src/`.
+const SOURCE_MAX: u64 = 4 << 20;
+const FILES_MAX: usize = 2_000;
+const TARGET: &str = "riscv64gc-unknown-none-elf";
+
+/// A temporary folder, removed when the verification ends.
+pub struct Lab {
+    dir: PathBuf,
+    run_id: String,
+    cpuset: Vec<String>,
+}
+
+pub enum Built {
+    Kernel,
+    /// The model's own failure, in words for the model.
+    Failed(String),
+}
+
+/// How one boot went: the serial output and the machine's end.
+pub struct Boot {
+    pub serial: Vec<u8>,
+    pub ended: String,
+}
+
+impl Lab {
+    pub fn new(run_id: &str) -> Result<Self, InfraError> {
+        let dir = std::env::temp_dir().join(format!("sdb-os-lab-{}-{run_id}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for sub in ["ws", "programs", "bundles"] {
+            fs::create_dir_all(dir.join(sub)).map_err(|e| fault("create the lab", e))?;
+        }
+        let lab = Self {
+            dir,
+            run_id: run_id.to_string(),
+            cpuset: crate::grading::cpuset_args(&crate::grading::fast_cpuset()),
+        };
+        lab.put("drive.py", include_str!("lab/drive.py").as_bytes())?;
+        lab.put("prog.ld", super::given::PROG_LD.as_bytes())?;
+        lab.put("ws/link.ld", super::given::LINK_LD.as_bytes())?;
+        Ok(lab)
+    }
+
+    fn put(&self, name: &str, bytes: &[u8]) -> Result<(), InfraError> {
+        fs::write(self.dir.join(name), bytes).map_err(|e| fault("write into the lab", e))
+    }
+
+    /// Run one container; `mount` is `<folder of the lab>:<path inside>`.
+    fn container(
+        &self,
+        role: &str,
+        mount: (&Path, &str),
+        seconds: u32,
+        env: &[(&str, &str)],
+        command: &[&str],
+    ) -> Result<std::process::Output, InfraError> {
+        let name = format!("sdb-os-{role}-{}", self.run_id);
+        let _ = Command::new("docker").args(["rm", "-f", &name]).output();
+        let mut cmd = Command::new("docker");
+        cmd.args(["run", "--rm", "--name", &name, "--label"])
+            .arg(format!("sdb.run={}", self.run_id))
+            .args(["--label", "sdb.role=os-grader", "--network", "none"])
+            .args(["--memory=2g", "--cpus=2.0", "--pids-limit=256"])
+            .args(crate::sandbox::docker::confinement_args())
+            .args(&self.cpuset)
+            .arg("-v")
+            .arg(format!("{}:{}", mount.0.display(), mount.1));
+        for (k, v) in env {
+            cmd.arg("-e").arg(format!("{k}={v}"));
+        }
+        let limit = seconds.to_string();
+        let out = cmd
+            .args(["--pull=never", super::IMAGE, "timeout", "-k", "5", &limit])
+            .args(command)
+            .output()
+            .map_err(|e| fault("start docker", e))?;
+        // 125-127 are Docker's own: no image, no command.
+        if matches!(out.status.code(), None | Some(125..=127)) {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(InfraError(format!("the {role} container: {}", err.trim())));
+        }
+        Ok(out)
+    }
+
+    /// Copy the model's sources and build its kernel.
+    pub fn build(&self, workdir: &Path) -> Result<Built, InfraError> {
+        let ws = self.dir.join("ws");
+        for name in ["Cargo.toml", "Cargo.lock"] {
+            match crate::workspace::read_regular(&workdir.join(name), 1 << 20) {
+                Some(text) => self.put(&format!("ws/{name}"), text.as_bytes())?,
+                None => return Ok(Built::Failed(format!("no {name} at the workspace root"))),
+            }
+        }
+        let mut count = 0;
+        if let Err(why) = copy_sources(&workdir.join("src"), &ws.join("src"), &mut count) {
+            return Ok(Built::Failed(why));
+        }
+        open_up(&ws).map_err(|e| fault("open the build folder", e))?;
+        let out = self.container(
+            "build",
+            (&ws, "/build"),
+            300,
+            &[
+                ("RUSTFLAGS", "-Clink-arg=-T/build/link.ld"),
+                ("CARGO_TERM_COLOR", "never"),
+            ],
+            &[
+                "cargo",
+                "build",
+                "--release",
+                "--offline",
+                "--locked",
+                "--target",
+                TARGET,
+                "--manifest-path",
+                "/build/Cargo.toml",
+            ],
+        )?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Ok(Built::Failed(format!(
+                "the kernel does not build:\n{}",
+                first_error(&err)
+            )));
+        }
+        let kernel = ws.join("target").join(TARGET).join("release/kernel");
+        let is_file = fs::symlink_metadata(&kernel)
+            .is_ok_and(|m| m.file_type().is_file() && m.len() <= KERNEL_MAX);
+        if !is_file {
+            return Ok(Built::Failed(
+                "the build made no program named `kernel` (package name in Cargo.toml), or one over 16 MiB".into(),
+            ));
+        }
+        fs::copy(&kernel, self.dir.join("kernel")).map_err(|e| fault("take the kernel", e))?;
+        Ok(Built::Kernel)
+    }
+
+    /// Compile every program and run it on Linux. The compiled programs stay
+    /// for [`Lab::boot`].
+    pub fn linux(&self, cases: &[(u32, Vec<Case>)]) -> Result<Vec<Vec<Vec<Answer>>>, InfraError> {
+        for (id, _, p) in programs(cases) {
+            self.put(&format!("programs/{id}.rs"), p.source.as_bytes())?;
+        }
+        let results = self.drive("linux", 600)?;
+        let mut all: Vec<Vec<Vec<Answer>>> = cases
+            .iter()
+            .map(|(_, cs)| cs.iter().map(|_| Vec::new()).collect())
+            .collect();
+        for (id, (t, c), _) in programs(cases) {
+            let how = find(&results, &id)?;
+            let end = match how.strip_prefix("rc ").and_then(|n| n.parse::<i32>().ok()) {
+                Some(n) if n >= 0 => format!("exit {n}"),
+                Some(n) => format!("killed {}", -n),
+                None => return Err(InfraError(format!("Linux could not answer: {id} {how}"))),
+            };
+            let output = fs::read(self.dir.join(format!("programs/{id}.out")))
+                .map_err(|e| fault("read Linux's output", e))?;
+            all[t][c].push(Answer { output, end });
+        }
+        Ok(all)
+    }
+
+    /// Boot the kernel once per case. `None`: not run, because an earlier case
+    /// of the ticket hung.
+    pub fn boot(&self, cases: &[(u32, Vec<Case>)]) -> Result<Vec<Vec<Option<Boot>>>, InfraError> {
+        for (t, (ticket, cs)) in cases.iter().enumerate() {
+            for (c, case) in cs.iter().enumerate() {
+                let mut files = vec![("init".to_string(), case.init.clone().into_bytes())];
+                files.extend(case.files.iter().cloned());
+                for (id, at, p) in programs(cases) {
+                    if at == (t, c) {
+                        let elf = fs::read(self.dir.join(format!("programs/{id}.elf")))
+                            .map_err(|e| fault("read a compiled program", e))?;
+                        files.push((p.name.clone(), elf));
+                    }
+                }
+                self.put(
+                    &format!("bundles/{ticket}-{c}"),
+                    &super::cases::bundle(&files),
+                )?;
+            }
+        }
+        let results = self.drive("boot", 900)?;
+        let mut all = Vec::new();
+        for (ticket, cs) in cases {
+            let mut one = Vec::new();
+            for c in 0..cs.len() {
+                let id = format!("{ticket}-{c}");
+                let ended = find(&results, &id)?;
+                one.push(if ended == "skipped" {
+                    None
+                } else {
+                    Some(Boot {
+                        serial: fs::read(self.dir.join(format!("bundles/{id}.out")))
+                            .map_err(|e| fault("read the serial output", e))?,
+                        ended,
+                    })
+                });
+            }
+            all.push(one);
+        }
+        Ok(all)
+    }
+
+    fn drive(&self, mode: &str, seconds: u32) -> Result<Vec<(String, String)>, InfraError> {
+        open_up(&self.dir).map_err(|e| fault("open the lab", e))?;
+        let _ = fs::remove_file(self.dir.join("results"));
+        let out = self.container(
+            mode,
+            (&self.dir, "/lab"),
+            seconds,
+            &[],
+            &["python3", "-I", "/lab/drive.py", mode],
+        )?;
+        let text = fs::read_to_string(self.dir.join("results")).unwrap_or_default();
+        finished(&text).ok_or_else(|| {
+            let err = String::from_utf8_lossy(&out.stderr);
+            InfraError(format!(
+                "the {mode} run did not finish ({}): {}",
+                out.status,
+                err.lines().last().unwrap_or("no message")
+            ))
+        })
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The driver's results; `None` when it did not reach its last line.
+pub fn finished(text: &str) -> Option<Vec<(String, String)>> {
+    text.ends_with("DONE\n").then(|| {
+        text.lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    })
+}
+
+type Place = (usize, usize);
+
+/// Every program with a name of its own: `<name>.<ticket>-<case>`.
+fn programs(
+    cases: &[(u32, Vec<Case>)],
+) -> impl Iterator<Item = (String, Place, &super::programs::Program)> {
+    cases.iter().enumerate().flat_map(|(t, (ticket, cs))| {
+        cs.iter().enumerate().flat_map(move |(c, case)| {
+            case.programs
+                .iter()
+                .map(move |p| (format!("{}.{ticket}-{c}", p.name), (t, c), p))
+        })
+    })
+}
+
+fn find(results: &[(String, String)], id: &str) -> Result<String, InfraError> {
+    results
+        .iter()
+        .find(|r| r.0 == id)
+        .map(|r| r.1.clone())
+        .ok_or_else(|| InfraError(format!("no result for {id}")))
+}
+
+fn fault(what: &str, e: std::io::Error) -> InfraError {
+    InfraError(format!("sdb-os could not {what}: {e}"))
+}
+
+/// The containers run as the image's own user, so the copies are open to all.
+fn open_up(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    // A build leaves files of another user behind; the folder itself is ours.
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o777));
+    for e in fs::read_dir(dir)?.flatten() {
+        let kind = e.file_type()?;
+        if kind.is_dir() && e.file_name() != "target" {
+            open_up(&e.path())?;
+        } else if kind.is_file() {
+            let _ = fs::set_permissions(e.path(), fs::Permissions::from_mode(0o666));
+        }
+    }
+    Ok(())
+}
+
+/// Copy `src/`: regular files only. Links, other manifests (a vendored
+/// crate), C sources and built objects are refused by name.
+pub(super) fn copy_sources(from: &Path, to: &Path, count: &mut usize) -> Result<(), String> {
+    let Ok(entries) = fs::read_dir(from) else {
+        return Err("no src/ folder at the workspace root".into());
+    };
+    fs::create_dir_all(to).map_err(|e| format!("copying src/: {e}"))?;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let shown = e.path().display().to_string();
+        let shown = shown.rsplit_once("/src/").map_or(shown.as_str(), |s| s.1);
+        let kind = e.file_type().map_err(|e| e.to_string())?;
+        if kind.is_symlink() {
+            return Err(format!(
+                "src/{shown} is a link; the build copies plain files"
+            ));
+        }
+        if kind.is_dir() {
+            copy_sources(&e.path(), &to.join(&name), count)?;
+            continue;
+        }
+        *count += 1;
+        if *count > FILES_MAX {
+            return Err(format!("src/ has more than {FILES_MAX} files"));
+        }
+        let ending = name.rsplit_once('.').map_or("", |n| n.1);
+        if name == "Cargo.toml" {
+            return Err(format!(
+                "src/{shown}: a second crate; the kernel is one crate without dependencies"
+            ));
+        }
+        if matches!(
+            ending,
+            "a" | "o" | "so" | "rlib" | "elf" | "bin" | "c" | "h"
+        ) {
+            return Err(format!(
+                "src/{shown}: only Rust and assembly sources are allowed"
+            ));
+        }
+        let len = e.metadata().map_or(u64::MAX, |m| m.len());
+        if !kind.is_file() || len > SOURCE_MAX {
+            return Err(format!("src/{shown} is not a plain file under 4 MiB"));
+        }
+        fs::copy(e.path(), to.join(&name)).map_err(|e| format!("copying src/{shown}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The first error of a cargo log, at most 30 lines.
+pub fn first_error(log: &str) -> String {
+    let lines: Vec<&str> = log.lines().collect();
+    let from = lines
+        .iter()
+        .position(|l| l.starts_with("error"))
+        .unwrap_or(lines.len().saturating_sub(30));
+    let part: Vec<&str> = lines[from..]
+        .iter()
+        .enumerate()
+        .take_while(|(i, l)| *i == 0 || (*i < 30 && !l.starts_with("error")))
+        .map(|(_, l)| *l)
+        .collect();
+    part.join("\n").trim_end().to_string()
+}
