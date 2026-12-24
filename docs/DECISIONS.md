@@ -1200,3 +1200,22 @@ ticket, first five tickets first (`docs/PROPOSAL-sdb-os.md`).
 - **Go on after the pilot only if** the three models separate and their
   failures are their own.
 Amends #11's "one campaign".
+
+## 54. The sdb-os proofs may run beside a cell (2026-12-24)
+
+Operator, 2026-12-24: "yes" to an exception from "only unit tests and the fast
+gate while a cell runs", so that round 143 needn't wait for the chain.
+- **Limits:** only `scripts/os-proofs.sh`; at most 2 cores; a few minutes at a
+  time; the grading lock of every running cell held while containers run.
+- **Cost to a cell:** it may wait a few minutes for the lock. That wait is
+  recorded and is outside its wall cap (round 48 F2).
+- **Unchanged:** image builds, the full and `--ready` gates, sdb-sql's live
+  proofs and the flake bar still wait for a gap.
+
+## 55. sdb-os: the next tickets come before the pilot (2026-12-24)
+
+Operator, 2026-12-24: "do next tickets". Tickets 5-7 are round 144, 8-10 round
+145. The pilot stays paid and needs its own go-ahead.
+- **Risk taken:** the pilot may still change tickets 0-4, and later tickets
+  build on them.
+Amends the order in #53.
