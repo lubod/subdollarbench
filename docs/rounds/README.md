@@ -144,4 +144,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [142](142.md) | A second campaign can run beside sdb-sql | open |
 | [143](143.md) | sdb-os, tickets 0-4 | open |
 | [144](144.md) | sdb-os, tickets 5-7 | open |
-| [145](145.md) | sdb-os, tickets 8-10 | draft |
+| [145](145.md) | sdb-os, tickets 8-10 | open |
