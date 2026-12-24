@@ -1219,3 +1219,13 @@ Operator, 2026-12-24: "do next tickets". Tickets 5-7 are round 144, 8-10 round
 - **Risk taken:** the pilot may still change tickets 0-4, and later tickets
   build on them.
 Amends the order in #53.
+
+## 56. A discounted bill is accepted for solar-mini-4-5 (2026-12-25)
+
+Operator, 2026-12-25: "yes to both". OpenRouter bills `upstage/solar-mini-4-5`
+at 30% of its list price (discount 0.7), and the model check had recorded that
+ratio, so the grid's "bill under half the list" hold is confirmed for every
+phase of its screening career. Scores and the cap use the list price as before.
+- The same answer closed the two audit items of intellect-4's faulted phase 3
+  (`docs/verdict-waivers.txt`): not scored, rerun once (#49).
+- Round 140 A4 (draft) teaches the guard a recorded discount.
