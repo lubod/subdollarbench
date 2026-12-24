@@ -1976,11 +1976,18 @@ fn summary_cards(
         ),
         None => "<div class=\"card\" data-card=\"cheapest-career\"><div class=\"k\">Cheapest median career</div><div class=\"v\">—</div><div class=\"s\">no ranked career yet</div></div>".to_string(),
     };
+    // R139 S1: a group is a model at one effort on one harness; the tile
+    // counts models, so a model with high and max rows counts once.
+    let models = groups
+        .iter()
+        .map(|g| g.model.as_str())
+        .collect::<HashSet<_>>()
+        .len();
     let careers = format!(
         "<div class=\"card\" data-card=\"careers\"><div class=\"k\">Careers</div><div class=\"v\">{} across {} {}</div><div class=\"s\">${spend:.2} spent</div></div>",
         ranked.len(),
-        groups.len(),
-        if groups.len() == 1 { "model" } else { "models" }
+        models,
+        if models == 1 { "model" } else { "models" }
     );
     format!("<div class=\"cards\">{top_card}{ppd_card}{cheap_card}{careers}</div>")
 }
@@ -3135,7 +3142,7 @@ fn model_shape(i: usize) -> &'static str {
         "plus",
         "hexagon",
         "pentagon",
-        "ring",
+        "hourglass",
         "bar",
         "triangle-down",
         "cross",
@@ -3185,7 +3192,7 @@ fn shape_scale(shape: &str) -> f64 {
         "plus" | "cross" => 1.2,
         "hexagon" => 1.1,
         "pentagon" => 1.15,
-        "ring" => 1.1,
+        "hourglass" => 1.1,
         "bar" => 1.3,
         _ => 1.0,
     }
@@ -3264,9 +3271,21 @@ fn mark_svg(shape: &str, colour: &str, cx: f64, cy: f64, r: f64) -> String {
             "<polygon points=\"{}\" fill=\"{colour}\"/>",
             poly(5, -std::f64::consts::FRAC_PI_2)
         ),
-        "ring" => format!(
-            "<circle cx=\"{cx:.1}\" cy=\"{cy:.1}\" r=\"{r:.1}\" fill=\"none\" stroke=\"{colour}\" stroke-width=\"2\"/>"
-        ),
+        // R139 S2: this was a ring, which reads as a hollow (max) circle.
+        "hourglass" => {
+            let (w, t) = (0.95 * r, 1.05 * r);
+            format!(
+                "<polygon points=\"{:.1},{:.1} {:.1},{:.1} {:.1},{:.1} {:.1},{:.1}\" fill=\"{colour}\"/>",
+                cx - w,
+                cy - t,
+                cx + w,
+                cy - t,
+                cx - w,
+                cy + t,
+                cx + w,
+                cy + t
+            )
+        }
         "bar" => format!(
             "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"3\" rx=\"1\" fill=\"{colour}\"/>",
             cx - r,
@@ -3276,6 +3295,25 @@ fn mark_svg(shape: &str, colour: &str, cx: f64, cy: f64, r: f64) -> String {
         _ => format!(
             "<circle cx=\"{cx:.1}\" cy=\"{cy:.1}\" r=\"{r:.1}\" fill=\"{colour}\"/>"
         ),
+    }
+}
+
+/// R137 D: a career's mark on the chart: the model's shape, filled for
+/// effort high and hollow for max. A plus or a cross is only strokes, so at
+/// max it is faded instead.
+fn career_mark(shape: &str, colour: &str, cx: f64, cy: f64, effort: &str) -> String {
+    let mark = mark_svg(shape, colour, cx, cy, 5.0);
+    if effort != "max" {
+        return mark;
+    }
+    let filled = format!("fill=\"{colour}\"");
+    if mark.contains(&filled) {
+        mark.replace(
+            &filled,
+            &format!("fill=\"none\" stroke=\"{colour}\" stroke-width=\"1.8\""),
+        )
+    } else {
+        mark.replacen('<', "<g opacity=\"0.5\"><", 1) + "</g>"
     }
 }
 
@@ -3478,21 +3516,7 @@ fn svg_scatter(
         let idx = indices.get(&c.model).copied().unwrap_or(0);
         let shape = model_shape(idx);
         let colour = colours.get(&c.model).copied().unwrap_or(palette(idx));
-        let mark = mark_svg(shape, colour, x(c.cost), y(c.points), 5.0);
-        // R137 D: a max-effort career is the same mark, hollow.
-        let mark = if c.effort == "max" {
-            let filled = format!("fill=\"{colour}\"");
-            if mark.contains(&filled) {
-                mark.replace(
-                    &filled,
-                    &format!("fill=\"none\" stroke=\"{colour}\" stroke-width=\"1.8\""),
-                )
-            } else {
-                mark.replacen("<", "<g opacity=\"0.5\"><", 1) + "</g>"
-            }
-        } else {
-            mark
-        };
+        let mark = career_mark(shape, colour, x(c.cost), y(c.points), &c.effort);
         s.push_str(&format!(
             "<g class=\"career-dot\" data-model=\"{}\" data-shape=\"{}\" data-family=\"{}\" data-points=\"{:.1}\" data-cost=\"{:.4}\">{mark}<title>{}: {:.1} pts · ${:.2}</title></g>",
             esc(&c.model),
@@ -6817,6 +6841,33 @@ mod tests {
         }
     }
 
+    /// R139 S2: the chart's caption says filled is high and hollow is max,
+    /// so no shape is hollow at high. A plus and a cross are only strokes.
+    #[test]
+    fn r139_s2_high_marks_are_filled() {
+        let colour = "#123456";
+        let mut closed = 0;
+        for i in 0..PALETTE_LEN {
+            let shape = model_shape(i);
+            if matches!(shape, "plus" | "cross") {
+                continue;
+            }
+            closed += 1;
+            let high = career_mark(shape, colour, 50.0, 50.0, "high");
+            assert!(
+                high.contains("fill=\"#123456\"") && !high.contains("fill=\"none\""),
+                "{shape} at high is not filled: {high}"
+            );
+            let max = career_mark(shape, colour, 50.0, 50.0, "max");
+            assert!(
+                max.contains("fill=\"none\" stroke=\"#123456\"")
+                    && !max.contains("fill=\"#123456\""),
+                "{shape} at max is not hollow: {max}"
+            );
+        }
+        assert_eq!(closed, PALETTE_LEN - 2, "every other shape was checked");
+    }
+
     /// R138 P1: the portal shows ranked careers only: a single-career model,
     /// a rehearsal and an earlier-rules model are on neither page nor in
     /// grid.json, and no results-45.html is written.
@@ -8635,6 +8686,30 @@ mod tests {
         assert!(
             careers.contains("15 across 5 models") && careers.contains("$1.23 spent"),
             "fifteen careers across five models: {careers}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R139 S1: the careers tile counts models, not rows: a model with a
+    /// high and a max row is one model.
+    #[test]
+    fn r139_s1_tile_counts_models() {
+        let (base, runs, out) = fixture("r139s1");
+        for k in 0..3 {
+            career(&runs, &format!("h{k}"), "m", [15.0; 4], [0.10; 4]);
+            career(&runs, &format!("x{k}"), "m", [16.0; 4], [0.12; 4]);
+            for phase in 1..=4 {
+                set_effort(&runs, &format!("x{k}"), phase, Some("max"));
+            }
+            career(&runs, &format!("n{k}"), "n", [12.0; 4], [0.10; 4]);
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("index.html"));
+        let card = &html[pos(&html, "data-card=\"careers\"")..];
+        let card = &card[..pos(card, "</div></div>")];
+        assert!(
+            card.contains("9 across 2 models"),
+            "three rows, two models: {card}"
         );
         let _ = fs::remove_dir_all(&base);
     }
