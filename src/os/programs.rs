@@ -78,6 +78,12 @@ pub enum Step {
         rounds: u64,
         seed: u64,
     },
+    /// Every register but `sp` holds a value of its own through a call and
+    /// `rounds` turns of a loop. A compiled loop need not use them all.
+    Registers {
+        rounds: u64,
+        seed: u64,
+    },
     /// Recursion with 256-byte frames.
     Deep {
         levels: u64,
@@ -143,6 +149,9 @@ impl Step {
             Step::Mix { rounds, .. } => {
                 format!("computes in 12 registers for {rounds} rounds and prints the result")
             }
+            Step::Registers { rounds, .. } => format!(
+                "fills every register but sp, loops {rounds} times, calls write(1, its own data, 0), and prints a hash of all registers"
+            ),
             Step::Deep { levels, .. } => format!("recurses {levels} levels (about 300 bytes each)"),
             Step::Zero => {
                 "counts the non-zero bytes of its .bss (0 the first time) and fills it".into()
@@ -187,6 +196,9 @@ impl Step {
             }
             Step::Deep { levels, seed } => {
                 format!("o.s(b\"deep \").d(deep({levels}, {seed}) as isize).end();")
+            }
+            Step::Registers { rounds, seed } => {
+                format!("o.s(b\"registers \").d(kept({seed}, {rounds}) as isize).end();")
             }
             Step::Zero => "o.s(b\"not zero \").d(zero() as isize).end();".into(),
             Step::Words(a, b) => format!("o.s(b\"word \").d(word({a}, {b}) as isize).end();"),

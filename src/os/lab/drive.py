@@ -52,7 +52,7 @@ def limited(cmd, seconds):
 def linux(name):
     base = f"{LAB}/programs/{name}"
     r = subprocess.run(
-        ["rustc", "--edition", "2021", "-Copt-level=2", "-Cpanic=abort", "-Clink-arg=-s",
+        ["rustc", "--crate-name", "program", "--edition", "2021", "-Copt-level=2", "-Cpanic=abort", "-Clink-arg=-s",
          f"-Clink-arg=-T{LAB}/prog.ld", "--target", TARGET, base + ".rs", "-o", base + ".elf"],
         capture_output=True, text=True)
     if r.returncode:
@@ -88,6 +88,9 @@ def main():
         names = sorted(f[:-3] for f in os.listdir(f"{LAB}/programs") if f.endswith(".rs"))
         work = linux
     else:
+        # The output of an earlier kernel must not count for this one.
+        for old in [f for f in os.listdir(f"{LAB}/bundles") if f.endswith(".out")]:
+            os.remove(f"{LAB}/bundles/{old}")
         names = sorted(os.listdir(f"{LAB}/bundles"), key=lambda n: [int(x) for x in n.split("-")])
         work = boot
     with ThreadPoolExecutor(JOBS) as pool:

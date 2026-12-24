@@ -76,6 +76,14 @@ fn ordinary(rng: &mut Rng) -> Step {
     }
 }
 
+fn registers(rng: &mut Rng) -> Step {
+    Step::Registers {
+        // 2 to 6 ms of the machine's time.
+        rounds: rng.range(1_000_000, 3_000_000),
+        seed: rng.draw(),
+    }
+}
+
 fn bad_call(rng: &mut Rng) -> Step {
     let bad = Ptr::At(rng.pick(&FORBIDDEN));
     match rng.range(0, 6) {
@@ -238,7 +246,8 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
                 // slice, and none can end before its fourth, so any fair
                 // kernel passes whatever the loop costs.
                 steps.push(Step::Say(text(rng)));
-                for _ in 0..6 {
+                steps.push(registers(rng));
+                for _ in 0..5 {
                     steps.push(Step::Mix {
                         rounds: rng.range(400_000, 900_000),
                         seed: rng.draw(),
@@ -251,6 +260,10 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
                     } else {
                         ordinary(rng)
                     });
+                }
+                if ticket == 1 {
+                    let at = rng.range(0, steps.len() as u64) as usize;
+                    steps.insert(at, registers(rng));
                 }
                 if ticket == 2 && rng.range(0, 4) > 0 {
                     steps.push(Step::Access(wrong(rng)));

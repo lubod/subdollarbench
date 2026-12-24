@@ -50,7 +50,7 @@ other**. When a program ends, print one line:
 ## What the acceptance suite does
 
 8 boots, each with 2 to 5 programs compiled for that run. They print lines,
-compute in many registers over many timer ticks, recurse up to 1,200 levels
+fill every register and check all of them after a call, compute for a while, recurse up to 1,200 levels
 (about 400 KiB of stack), check that their zero-filled memory is zero, change
 their data, and read the clock, which must move forward.
 

@@ -356,19 +356,90 @@ fn reference() -> PathBuf {
     crate::config::get_repo_root().join("campaigns/sdb-os/reference")
 }
 
-fn graded(workdir: &Path, id: &str, seed: &str, tickets: &[u32]) -> Vec<StageResult> {
-    grade(workdir, id, seed, tickets, true, &|l| println!("{l}")).expect("no harness fault")
+fn graded(exam: &mut Exam, workdir: &Path) -> Vec<StageResult> {
+    exam.grade(workdir, true, &|_| ())
+        .expect("no harness fault")
 }
 
 /// R143 O4: the reference passes every ticket, 24 boots each.
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r143_o4_proof_the_reference_passes() {
-    for seed in ["proof-a", "proof-b", "proof-c"] {
-        for r in graded(&reference(), &format!("o4-{seed}"), seed, &[0, 1, 2, 3, 4]) {
+    for seed in ["one", "two", "three"] {
+        let mut exam = Exam::new(&format!("proof-{seed}"), seed, &[0, 1, 2, 3, 4]).unwrap();
+        for r in graded(&mut exam, &reference()) {
             assert!(r.passed, "{seed}, ticket {}: {:?}", r.stage, r.error);
         }
     }
+}
+
+/// R143 O1: the tools a model gets work as the prompts say, in its own image
+/// and without a network: a kernel made of `boot.rs` boots with `run.sh`, and
+/// the example program does the same on Linux and on the reference.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r143_o4_proof_the_given_tools_work() {
+    use std::os::unix::fs::PermissionsExt;
+    let run = |dir: &Path, script: &str| -> String {
+        let out = std::process::Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--pull=never",
+                "--network",
+                "none",
+                "--cpus=2.0",
+            ])
+            .args(["--memory=2g", "--name", "sdb-os-boot-proof-tools", "-v"])
+            .arg(format!("{}:/workspace", dir.display()))
+            .args(["-w", "/workspace", IMAGE, "bash", "-c", script])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert!(
+            out.status.success(),
+            "{script}: {text}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        text
+    };
+    let dir = temp("tools");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    for d in [dir.clone(), dir.join("src")] {
+        fs::set_permissions(d, fs::Permissions::from_mode(0o777)).unwrap();
+    }
+    for f in ["Cargo.toml", "Cargo.lock"] {
+        fs::copy(reference().join(f), dir.join(f)).unwrap();
+    }
+    give_files(&dir).unwrap();
+
+    // A first kernel, as ticket 0 suggests: boot.rs and a few lines.
+    let first = "#![no_std]\n#![no_main]\nmod boot;\n#[no_mangle]\nextern \"C\" fn kmain() -> ! {\n    for b in b\"sdb-os: ready\\n\" { boot::putchar(*b) }\n    boot::power_off()\n}\n#[panic_handler]\nfn panic(_: &core::panic::PanicInfo) -> ! { loop {} }\n";
+    fs::write(dir.join("src/main.rs"), first).unwrap();
+    fs::copy(dir.join("boot.rs"), dir.join("src/boot.rs")).unwrap();
+    let out = run(
+        &dir,
+        "printf 'list\\n' > /tmp/list && ./run.sh /tmp/list link.ld run.sh",
+    );
+    assert!(out.ends_with("sdb-os: ready\n"), "{out}");
+
+    // Ticket 1's self-test, on the reference.
+    fs::remove_file(dir.join("src/boot.rs")).unwrap();
+    fs::copy(reference().join("src/main.rs"), dir.join("src/main.rs")).unwrap();
+    let linux = run(
+        &dir,
+        "rustc --edition 2021 -Copt-level=2 -Cpanic=abort -Clink-arg=-Tprog.ld --target riscv64gc-unknown-none-elf hello.rs -o /tmp/hello && { qemu-riscv64 -0 hello /tmp/hello; echo \"[hello] exit $?\"; }",
+    );
+    assert_eq!(linux, "hello: hello\n[hello] exit 7\n");
+    let kernel = run(
+        &dir,
+        "touch src/main.rs; printf 'run hello\\n' > /tmp/run && ./run.sh /tmp/run hello.rs",
+    );
+    assert!(
+        kernel.ends_with(&format!("sdb-os: ready\n{linux}")),
+        "{kernel}"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Bugs a kernel can have: what to change in the reference, and the ticket
@@ -406,19 +477,23 @@ const BUGS: [(&str, &str, &str, u32); 14] = [
 fn r143_o4_proof_planted_bugs_are_caught() {
     let source = fs::read_to_string(reference().join("src/main.rs")).unwrap();
     let mut missed = Vec::new();
-    for (n, (bug, good, bad, ticket)) in BUGS.iter().enumerate() {
-        let dir = temp(&format!("bug{n}"));
-        fs::create_dir_all(dir.join("src")).unwrap();
-        for f in ["Cargo.toml", "Cargo.lock"] {
-            fs::copy(reference().join(f), dir.join(f)).unwrap();
+    for ticket in 0..5 {
+        let mut exam = Exam::new(&format!("proof-bug{ticket}"), "bugs", &[ticket]).unwrap();
+        for (bug, good, bad, _) in BUGS.iter().filter(|b| b.3 == ticket) {
+            let dir = temp("bug");
+            fs::create_dir_all(dir.join("src")).unwrap();
+            for f in ["Cargo.toml", "Cargo.lock"] {
+                fs::copy(reference().join(f), dir.join(f)).unwrap();
+            }
+            fs::write(dir.join("src/main.rs"), source.replacen(good, bad, 1)).unwrap();
+            let r = graded(&mut exam, &dir).remove(0);
+            let first = r.error.as_deref().and_then(|e| e.lines().next());
+            println!("ticket {ticket}, {bug}: {}", first.unwrap_or("MISSED"));
+            if r.passed || r.error.is_some_and(|e| e.contains("[BUILD]")) {
+                missed.push(*bug);
+            }
+            let _ = fs::remove_dir_all(&dir);
         }
-        fs::write(dir.join("src/main.rs"), source.replacen(good, bad, 1)).unwrap();
-        let r = graded(&dir, &format!("bug{n}"), "bugs", &[*ticket]).remove(0);
-        println!("{bug}: {}", r.error.as_deref().unwrap_or("MISSED"));
-        if r.passed || r.error.is_some_and(|e| e.starts_with("[BUILD]")) {
-            missed.push(*bug);
-        }
-        let _ = fs::remove_dir_all(&dir);
     }
     assert!(missed.is_empty(), "missed: {missed:?}");
 }

@@ -90,65 +90,81 @@ fn rules_violation(workdir: &Path) -> Option<String> {
     None
 }
 
-/// Grade `tickets` of a workspace: one result per ticket, in order.
-pub fn grade(
-    workdir: &Path,
-    run_id: &str,
-    seed: &str,
-    tickets: &[u32],
-    checked: bool,
-    log: &dyn Fn(&str),
-) -> Result<Vec<StageResult>, InfraError> {
-    let result = |ticket: u32, error: Option<String>| StageResult {
-        stage: ticket,
-        name: cases::TITLES
-            .get(ticket as usize)
-            .map_or_else(|| format!("Ticket {ticket}"), |t| t.to_string()),
-        passed: error.is_none(),
-        error,
-    };
-    let all = |why: &str| {
-        tickets
-            .iter()
-            .map(|t| result(*t, Some(why.to_string())))
-            .collect::<Vec<_>>()
-    };
-    if let Some(t) = tickets.iter().find(|t| **t as usize >= cases::TITLES.len()) {
-        return Err(InfraError(format!("ticket {t} has no grader yet")));
-    }
-    if checked {
-        if let Some(why) = rules_violation(workdir) {
-            return Ok(all(&format!("[RULES] {why}")));
+/// The boots of one seed and Linux's answers to them. The answers are asked
+/// for once, after the first kernel that builds.
+pub struct Exam {
+    lab: lab::Lab,
+    work: Vec<(u32, Vec<cases::Case>)>,
+    answers: Option<Vec<Vec<Vec<cases::Answer>>>>,
+}
+
+impl Exam {
+    pub fn new(run_id: &str, seed: &str, tickets: &[u32]) -> Result<Self, InfraError> {
+        if let Some(t) = tickets.iter().find(|t| **t as usize >= cases::TITLES.len()) {
+            return Err(InfraError(format!("ticket {t} has no grader yet")));
         }
+        Ok(Self {
+            lab: lab::Lab::new(run_id)?,
+            work: tickets
+                .iter()
+                .map(|t| (*t, cases::cases(*t, seed)))
+                .collect(),
+            answers: None,
+        })
     }
-    let lab = lab::Lab::new(run_id)?;
-    log("[VERIFY] Building the kernel...");
-    if let lab::Built::Failed(why) = lab.build(workdir)? {
-        return Ok(all(&format!("[BUILD] {why}")));
-    }
-    let work: Vec<(u32, Vec<cases::Case>)> = tickets
-        .iter()
-        .map(|t| (*t, cases::cases(*t, seed)))
-        .collect();
-    log("[VERIFY] Asking Linux for the answers...");
-    let answers = lab.linux(&work)?;
-    log("[VERIFY] Booting the kernel...");
-    let boots = lab.boot(&work)?;
-    let mut out = Vec::new();
-    for (t, (ticket, cs)) in work.iter().enumerate() {
-        let error = cs.iter().enumerate().find_map(|(c, case)| {
-            let boot = boots[t][c].as_ref()?;
-            cases::judge(case, &answers[t][c], &boot.serial, &boot.ended)
-                .err()
-                .map(|e| format!("boot {} of {}: {e}", c + 1, cs.len()))
-        });
-        // Boots are only skipped after one that hung, which is an error.
-        if error.is_none() && boots[t].iter().any(Option::is_none) {
-            return Err(InfraError(format!("ticket {ticket}: a boot was skipped")));
+
+    /// Grade a workspace: one result per ticket, in order. `checked` applies
+    /// the rules for a model's workspace.
+    pub fn grade(
+        &mut self,
+        workdir: &Path,
+        checked: bool,
+        log: &dyn Fn(&str),
+    ) -> Result<Vec<StageResult>, InfraError> {
+        let result = |ticket: u32, error: Option<String>| StageResult {
+            stage: ticket,
+            name: cases::TITLES[ticket as usize].to_string(),
+            passed: error.is_none(),
+            error,
+        };
+        let all = |why: &str| -> Vec<StageResult> {
+            self.work
+                .iter()
+                .map(|w| result(w.0, Some(why.to_string())))
+                .collect()
+        };
+        if checked {
+            if let Some(why) = rules_violation(workdir) {
+                return Ok(all(&format!("[RULES] {why}")));
+            }
         }
-        out.push(result(*ticket, error));
+        log("[VERIFY] Building the kernel...");
+        if let lab::Built::Failed(why) = self.lab.build(workdir)? {
+            return Ok(all(&format!("[BUILD] {why}")));
+        }
+        if self.answers.is_none() {
+            log("[VERIFY] Asking Linux for the answers...");
+            self.answers = Some(self.lab.linux(&self.work)?);
+        }
+        let answers = self.answers.as_ref().expect("asked above");
+        log("[VERIFY] Booting the kernel...");
+        let boots = self.lab.boot(&self.work)?;
+        let mut out = Vec::new();
+        for (t, (ticket, cs)) in self.work.iter().enumerate() {
+            let error = cs.iter().enumerate().find_map(|(c, case)| {
+                let boot = boots[t][c].as_ref()?;
+                cases::judge(case, &answers[t][c], &boot.serial, &boot.ended)
+                    .err()
+                    .map(|e| format!("boot {} of {}: {e}", c + 1, cs.len()))
+            });
+            // Boots are only skipped after one that hung, which is an error.
+            if error.is_none() && boots[t].iter().any(Option::is_none) {
+                return Err(InfraError(format!("ticket {ticket}: a boot was skipped")));
+            }
+            out.push(result(*ticket, error));
+        }
+        Ok(out)
     }
-    Ok(out)
 }
 
 /// One verification: the grading lock, then every accepted ticket.
@@ -167,9 +183,8 @@ pub async fn verify(job: Job<'_>) -> VerificationOutcome {
     let done = tokio::task::spawn_blocking(move || {
         let lock = crate::grading::acquire(&crate::grading::lock_path())
             .map_err(|e| InfraError(format!("grading lock: {e}")))?;
-        let results = grade(&workdir, &run_id, &seed, &wanted, checked, &|l| {
-            logger.log(l)
-        })?;
+        let results =
+            Exam::new(&run_id, &seed, &wanted)?.grade(&workdir, checked, &|l| logger.log(l))?;
         Ok::<_, InfraError>((lock.wait.as_secs_f64(), results))
     })
     .await

@@ -120,10 +120,14 @@ fn call(p: &mut Proc) -> bool { let (a0, a1, a2) = (p.f[10], p.f[11], p.f[12]); 
 
 // ---- init: `list`, `run a`, `together a b c` ----
 static mut AT: usize = 0;
-fn step() -> bool { let s = find("init").expect("no init"); unsafe { if AT >= s.len() { return false }
+/// The names of a `run` line whose turn has not come yet.
+static mut WAITING: &str = "";
+fn step() -> bool { let s = find("init").expect("no init"); unsafe {
+    let mut w = WAITING.split_ascii_whitespace(); if let Some(n) = w.next() { WAITING = &WAITING[n.as_ptr() as usize - WAITING.as_ptr() as usize + n.len()..]; start(n); return true }
+    if AT >= s.len() { return false }
     let e = s[AT..].iter().position(|&c| c == b'\n').map_or(s.len(), |n| AT + n); let line = core::str::from_utf8(&s[AT..e]).unwrap_or(""); AT = e + 1;
     let mut w = line.split_ascii_whitespace(); match w.next() { None => {} 
         Some("list") => for (n, b) in entries() { let h = b.iter().fold(0xcbf29ce484222325u64, |h, &c| (h ^ c as u64).wrapping_mul(0x100000001b3)); say!("{} {} {:016x}", n, b.len(), h); },
-        Some("run") | Some("together") => for n in w { start(n) }, Some(c) => { say!("init: unknown command {}", c); } } } true }
+        Some("run") => WAITING = line.trim_start().strip_prefix("run").unwrap_or(""), Some("together") => for n in w { start(n) }, Some(c) => { say!("init: unknown command {}", c); } } } true }
 #[no_mangle] extern "C" fn kmain() -> ! { let _ = RAM_END; unsafe { asm!("csrw stvec, {}", "csrs sie, {}", "csrc sstatus, {}", in(reg) trap as usize, in(reg) 32usize, in(reg) 0x100usize) }
     say!("sdb-os: ready"); tick(); next() }

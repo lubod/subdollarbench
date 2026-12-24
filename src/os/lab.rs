@@ -103,6 +103,17 @@ impl Lab {
     /// Copy the model's sources and build its kernel.
     pub fn build(&self, workdir: &Path) -> Result<Built, InfraError> {
         let ws = self.dir.join("ws");
+        // Nothing of an earlier kernel may survive into this build.
+        for old in [ws.join("src"), ws.join("target"), self.dir.join("kernel")] {
+            let gone = if old.is_dir() {
+                fs::remove_dir_all(&old)
+            } else if old.exists() {
+                fs::remove_file(&old)
+            } else {
+                Ok(())
+            };
+            gone.map_err(|e| fault("clear the last build", e))?;
+        }
         for name in ["Cargo.toml", "Cargo.lock"] {
             match crate::workspace::read_regular(&workdir.join(name), 1 << 20) {
                 Some(text) => self.put(&format!("ws/{name}"), text.as_bytes())?,

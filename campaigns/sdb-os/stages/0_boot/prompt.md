@@ -65,7 +65,8 @@ script: one command per line, words separated by spaces.
 3. After the last command it switches the machine off.
 
 Everything after `sdb-os: ready` is compared **byte for byte**: no debug
-output, no extra lines. A line ends with `\n`.
+output, no extra lines. A line ends with `\n`. A boot that prints more than
+1 MiB fails.
 
 ## This ticket's contract
 
@@ -93,7 +94,7 @@ switched off after 10 seconds is a failure; a good one takes about 0.1 s.
 - Self-test before finishing:
 
   ```bash
-  printf 'list\n' > /tmp/list && ./run.sh /tmp/list link.ld boot.rs
+  printf 'list\n' > /tmp/list && ./run.sh /tmp/list link.ld run.sh
   ```
 
 - `SPEC.md` in the workspace holds the whole contract so far. The harness
