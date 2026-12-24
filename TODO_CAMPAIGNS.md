@@ -976,4 +976,8 @@ not planned.
   rebuild `target/release`, refresh the site with haiku at max
   (`SDB_PUBLISH_URL=https://subdollarbench.org/`), and pack a new archive.
   `.57` has no start date yet (operator).
+- **2026-12-24 (operator "yes"):** `.57` on hold with no date (DECISIONS #52);
+  rounds 111 and 127-129 wait. Round 141 drafted: `.56` maintenance that needs
+  no rerun. First think on a second career:
+  `docs/PROPOSAL-second-career.md` (nothing decided).
 

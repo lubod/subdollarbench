@@ -55,6 +55,7 @@ from `TEMPLATE.md`.
 
 - `draft`: being written, and may still change.
 - `open`: frozen; the implementer works on it.
+- `on hold`: the operator stopped it with no date; nobody works on it.
 - `ready <commit>`: implemented and gated.
 - `review`: under review.
 - `blocked`: review blockers are open.
@@ -109,7 +110,7 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [108](108.md) | Host safety | merged |
 | [109](109.md) | The web UI | merged |
 | [110](110.md) | Reporting and statistics (before `.56` is published) | merged |
-| [111](111.md) | Budgets and requests (rules `.57`, first of four; merges after `.56` is published) | open |
+| [111](111.md) | Budgets and requests (rules `.57`, first of four) | on hold |
 | [112](112.md) | omp gets its own home per run (R102-18) | dropped (omp retired, round 124) |
 | [113](113.md) | The regrade replays each ticket on its own code (R104-3) | draft |
 | [114](114.md) | Split the large modules | draft |
@@ -125,9 +126,9 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [124](124.md) | Retire omp; the harness is opencode only | merged |
 | [125](125.md) | The grid's lanes and the operator's decisions | merged |
 | [126](126.md) | The watchdog, second pass | merged |
-| [127](127.md) | Anti-cheat (rules `.57`, second of four) | draft |
-| [128](128.md) | Ticket rigour and room at the top (rules `.57`, third of four) | draft |
-| [129](129.md) | The proxy and grader hardening (rules `.57`, last of four) | draft |
+| [127](127.md) | Anti-cheat (rules `.57`, second of four) | on hold |
+| [128](128.md) | Ticket rigour and room at the top (rules `.57`, third of four) | on hold |
+| [129](129.md) | The proxy and grader hardening (rules `.57`, last of four) | on hold |
 | [130](130.md) | The board's size budget fits three careers a model (R110-1) | merged |
 | [131](131.md) | The operator's standing rules for faults and haiku's bill | merged |
 | [132](132.md) | Two board fixes before `.56` is published | merged |

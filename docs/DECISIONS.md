@@ -1169,3 +1169,19 @@ Operator, 2026-12-16 ("plan to remove omp"), after round 124:
 - Supersedes round 44 D2 (chained ties) and round 64 D1's most-likely badge
   for the label; the exact counts stay (round 136). Round 137 implements it.
 
+## 52. `.57` is on hold; `.56` gets a maintenance round (2026-12-24)
+
+Operator, 2026-12-24, "yes": `.57` has no date, because a bump means new
+careers for every model that should appear on it.
+- **On hold:** rounds 111, 127, 128 and 129. Nothing in them is built. Their
+  specs stay as they are for a later season.
+- **`.56` goes on:** models are still added to it. The parts of `.57` that
+  change no score, no prompt and no ranked model's request go into round 141.
+- **What `.56` keeps:** a full top (6 of 49 careers at 76) and 109 failed
+  tickets that never got a repair round. Both hold for every model alike.
+- **If `.57` comes later:** the line-up can be small, and the site first needs a
+  page that keeps the `.56` results, because the portal shows the current rules
+  only (round 138).
+- **Instead of harder tickets on the same ladder,** the operator wants to think
+  about a second career: `docs/PROPOSAL-second-career.md`, nothing decided.
+Amends #46 item 5.
