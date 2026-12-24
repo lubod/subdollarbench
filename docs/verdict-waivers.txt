@@ -336,3 +336,12 @@ campaign_sdb-sql_openrouter_particle-ai_particle-1_20261224_133910_w2 16
 # the candidate answered ERR no_column. Next round: the audit should know a
 # missing-table probe inside EXISTS when ERR no_table is expected.
 campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_184053_w2 10
+# 2026-12-24, hy4.1-flash #1 (screen) phase 4 ticket 16: model, not harness.
+# Its ticket-16 work broke ticket 11, twice: the server closed the connection
+# on INSERT ... SELECT, and after the repair INSERT ... SELECT put duplicates
+# into a UNIQUE index (OK 6). Both lists replayed on SQLite 3.46.1 give the
+# expected answers (OK 0; UNIQUE constraint failed). The audit's "INSERT has 1
+# value(s) for 5 column(s)" is statement 17, a wrong insert on purpose, which
+# SQLite refuses too. Next round: the audit should skip such a statement when
+# it is not the one that was answered wrongly.
+campaign_sdb-sql_openrouter_tencent_hy4.1-flash_20261224_170703_w1 16
