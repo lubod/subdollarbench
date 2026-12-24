@@ -43,8 +43,9 @@ In a throwaway container without network, QEMU 7.2, no KVM
 - a fixed-point 3D maze gives the same picture, byte for byte, on the bare kernel
   and on Linux, for three seeds.
 
-Not tried yet: one binary on both sides (the maze was built twice from one
-source), a user program on a microkernel, a disk, several cores.
+Later the same day: one binary gives the same output and exit code on Linux and
+on a small reference kernel, for tickets 0-4 (`docs/rounds/143.md`). Not tried
+yet: a disk, several cores.
 
 ## The contract, in short
 
@@ -62,8 +63,8 @@ source), a user program on a microkernel, a disk, several cores.
 
 | Phase | Tickets | Graded by |
 |---|---|---|
-| 1 Core | 0 boot and print; 1 traps and the timer; 2 page tables; 3 run a program; 4 bad calls and bad pointers | Linux; the harness's memory probes |
-| 2 Processes | 5 many programs, time slices; 6 start, wait, exit codes; 7 memory on request; 8 messages; 9 shared memory and rights; 10 a crash stops only its program | Linux; message rules checked by a model of the queue |
+| 1 Core (order changed in round 143) | 0 boot and list the bundle; 1 run programs in turn; 2 a wrong access stops only its program; 3 bad calls and bad pointers; 4 several programs share the processor | Linux; the harness's memory probes |
+| 2 Processes | 5 to be chosen (time slices moved to 4); 6 start, wait, exit codes; 7 memory on request; 8 messages; 9 shared memory and rights; 10 a crash stops only its program | Linux; message rules checked by a model of the queue |
 | 3 Servers | 11 console server; 12 file server in memory; 13 pipes; 14 disk driver as a program; 15 files that survive a restart | Linux; the disk image read back |
 | 4 Hard | 16 power cut during writes; 17 a killed server comes back; 18 hostile programs and no memory left; 19 four cores; **20 the 3D game**, pixel-exact, within an instruction budget | acknowledged writes; the scripted scenario; Linux, pixel by pixel |
 

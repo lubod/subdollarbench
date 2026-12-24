@@ -141,3 +141,5 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [139](139.md) | The public site: right counts, clear marks, its own tags | merged |
 | [140](140.md) | Publishing: an audit cannot pass on nothing; a laptop archive | draft |
 | [141](141.md) | `.56` maintenance: what needs no rerun | open |
+| [142](142.md) | A second campaign can run beside sdb-sql | open |
+| [143](143.md) | sdb-os, tickets 0-4 | open |
