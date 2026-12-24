@@ -40,6 +40,26 @@ pub fn parse(manifest: &str) -> Vec<(Kind, &str)> {
         .collect()
 }
 
+/// R142 C2: another campaign's manifest: the shared one without the paths
+/// `own` drops, then `own`'s entries.
+pub fn campaign_manifest(shared: &str, own: &str) -> String {
+    let drops: Vec<&str> = own
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("drop "))
+        .map(str::trim)
+        .collect();
+    shared
+        .lines()
+        .filter(|l| {
+            !l.trim()
+                .split_once(' ')
+                .is_some_and(|(_, rel)| drops.contains(&rel))
+        })
+        .chain(own.lines().filter(|l| !l.trim().starts_with("drop ")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn collect_dir(root: &Path, rel_dir: &Path, out: &mut Vec<PathBuf>) {
     let dir = root.join(rel_dir);
     let Ok(entries) = fs::read_dir(&dir) else {
