@@ -1976,11 +1976,18 @@ fn summary_cards(
         ),
         None => "<div class=\"card\" data-card=\"cheapest-career\"><div class=\"k\">Cheapest median career</div><div class=\"v\">—</div><div class=\"s\">no ranked career yet</div></div>".to_string(),
     };
+    // R139 S1: a group is a model at one effort on one harness; the tile
+    // counts models, so a model with high and max rows counts once.
+    let models = groups
+        .iter()
+        .map(|g| g.model.as_str())
+        .collect::<HashSet<_>>()
+        .len();
     let careers = format!(
         "<div class=\"card\" data-card=\"careers\"><div class=\"k\">Careers</div><div class=\"v\">{} across {} {}</div><div class=\"s\">${spend:.2} spent</div></div>",
         ranked.len(),
-        groups.len(),
-        if groups.len() == 1 { "model" } else { "models" }
+        models,
+        if models == 1 { "model" } else { "models" }
     );
     format!("<div class=\"cards\">{top_card}{ppd_card}{cheap_card}{careers}</div>")
 }
@@ -8635,6 +8642,30 @@ mod tests {
         assert!(
             careers.contains("15 across 5 models") && careers.contains("$1.23 spent"),
             "fifteen careers across five models: {careers}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// R139 S1: the careers tile counts models, not rows: a model with a
+    /// high and a max row is one model.
+    #[test]
+    fn r139_s1_tile_counts_models() {
+        let (base, runs, out) = fixture("r139s1");
+        for k in 0..3 {
+            career(&runs, &format!("h{k}"), "m", [15.0; 4], [0.10; 4]);
+            career(&runs, &format!("x{k}"), "m", [16.0; 4], [0.12; 4]);
+            for phase in 1..=4 {
+                set_effort(&runs, &format!("x{k}"), phase, Some("max"));
+            }
+            career(&runs, &format!("n{k}"), "n", [12.0; 4], [0.10; 4]);
+        }
+        export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+        let html = read(&out.join("index.html"));
+        let card = &html[pos(&html, "data-card=\"careers\"")..];
+        let card = &card[..pos(card, "</div></div>")];
+        assert!(
+            card.contains("9 across 2 models"),
+            "three rows, two models: {card}"
         );
         let _ = fs::remove_dir_all(&base);
     }
