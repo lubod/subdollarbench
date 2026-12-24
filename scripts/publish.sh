@@ -7,7 +7,8 @@
 #
 # The target and public URL come from SDB_PUBLISH_TARGET and
 # SDB_PUBLISH_URL (environment or .env). Only those two values are ever
-# printed; the rest of .env is never sourced or echoed.
+# printed; the rest of .env is never sourced or echoed. With a public URL
+# the pages also get the site's own tags and files (R139 S3).
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
@@ -222,6 +223,116 @@ for f in d.get("findings") or []:
     fi
     rm -f "$out"
     return "$rc"
+}
+
+# R139 S3: what the public site has and the export does not: the canonical
+# link, the icons, the link-preview tags and the JSON-LD in each <head>, the
+# files they name (deploy/site/), robots.txt and sitemap.xml. They are added
+# here because the exported pages stay free of external links (the R69 F4
+# test) and the GUI serves those pages too. No public URL: no change.
+site_extras() {
+    local dir="$1" url="$2" assets="$PWD/deploy/site" f
+    [[ -n "$url" ]] || return 0
+    for f in og-preview.png favicon.ico favicon.png; do
+        [[ -s "$assets/$f" ]] || {
+            echo "[publish] refusal: the site file $f is missing" >&2; return 1; }
+    done
+    python3 -I - "$dir" "$url" "$(date -u +%F)" <<'PY' || return 1
+import html, json, os, re, sys
+
+out, url, day = sys.argv[1:4]
+if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?", url):
+    print("[publish] refusal: SDB_PUBLISH_URL is not a plain http(s) URL", file=sys.stderr)
+    raise SystemExit(1)
+url = url.rstrip("/") + "/"
+repo = "https://github.com/lubod/subdollarbench"
+image = url + "og-preview.png"
+pages = {
+    "index.html": {
+        "url": url,
+        "title": "SubDollarBench \u2014 Autonomous Under-$1 LLM Benchmark",
+        "description": "Budget LLMs build a SQL database, ticket by ticket, for at most "
+                       "$0.99 per phase. Graded against SQLite.",
+        "data": {
+            "@context": "https://schema.org",
+            "@type": "WebSite",
+            "name": "SubDollarBench",
+            "url": url,
+            "description": "Autonomous under-$1 systems benchmark evaluating budget LLMs "
+                           "building a SQL database from raw TCP sockets, graded against "
+                           "SQLite.",
+            "publisher": {"@type": "Organization", "name": "SubDollarBench", "url": repo},
+        },
+    },
+    "results.html": {
+        "url": url + "results.html",
+        "title": "SubDollarBench Results & Rankings \u2014 Budget LLM Performance Graded "
+                 "Against SQLite",
+        "description": "What the sdb-sql career grid measured: points against dollars, "
+                       "survival by ticket, per-ticket pass share, head-to-head results "
+                       "and rank stability.",
+        "data": {
+            "@context": "https://schema.org",
+            "@type": "Dataset",
+            "name": "SubDollarBench sdb-sql Results",
+            "description": "Comprehensive benchmark evaluation results for budget LLMs "
+                           "building an SQLite-compatible database server under strict "
+                           "budget caps.",
+            "url": url + "results.html",
+            "license": repo + "/blob/master/LICENSE",
+            "distribution": {
+                "@type": "DataDownload",
+                "encodingFormat": "application/json",
+                "contentUrl": url + "grid.json",
+            },
+        },
+    },
+}
+root = re.sub(r"^https?://[^/]+", "", url)
+q = lambda s: html.escape(s, quote=True)
+done = {}
+for name, page in pages.items():
+    path = os.path.join(out, name)
+    with open(path, encoding="utf-8", newline="") as f:
+        text = f.read()
+    if text.count("</head>") != 1:
+        print("[publish] refusal: %s has no single </head>" % name, file=sys.stderr)
+        raise SystemExit(1)
+    if 'rel="canonical"' in text:
+        print("[publish] refusal: %s already has the site's tags" % name, file=sys.stderr)
+        raise SystemExit(1)
+    tags = ['<link rel="canonical" href="%s">' % q(page["url"]),
+            '<link rel="icon" href="%sfavicon.ico" sizes="any">' % q(root),
+            '<link rel="icon" href="%sfavicon.png" type="image/png">' % q(root)]
+    tags += ['<meta property="%s" content="%s">' % (k, q(v)) for k, v in (
+        ("og:type", "website"), ("og:url", page["url"]),
+        ("og:site_name", "SubDollarBench"), ("og:image", image),
+        ("og:image:width", "1200"), ("og:image:height", "630"))]
+    tags += ['<meta name="%s" content="%s">' % (k, q(v)) for k, v in (
+        ("twitter:card", "summary_large_image"), ("twitter:title", page["title"]),
+        ("twitter:description", page["description"]), ("twitter:image", image))]
+    data = json.dumps(page["data"], indent=2, ensure_ascii=False).replace("</", "<\\/")
+    tags += ['<script type="application/ld+json">', data, "</script>"]
+    done[path] = text.replace("</head>", "\n".join(tags) + "\n</head>")
+# Both pages are checked before either is written.
+for path, text in done.items():
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+with open(os.path.join(out, "robots.txt"), "w") as f:
+    f.write("User-agent: *\nAllow: /\n\nSitemap: %ssitemap.xml\n" % url)
+with open(os.path.join(out, "sitemap.xml"), "w") as f:
+    f.write('<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n')
+    for name, priority in (("index.html", "1.0"), ("results.html", "0.8")):
+        f.write("  <url>\n    <loc>%s</loc>\n    <lastmod>%s</lastmod>\n"
+                "    <changefreq>daily</changefreq>\n    <priority>%s</priority>\n"
+                "  </url>\n" % (pages[name]["url"], day, priority))
+    f.write("</urlset>\n")
+PY
+    for f in og-preview.png favicon.ico favicon.png; do
+        cp "$assets/$f" "$dir/$f" || return 1
+    done
+    echo "[publish] site tags and files added for the public URL"
 }
 
 # R44-9: a mistyped target must never be wiped by --delete. The target
@@ -538,6 +649,87 @@ OPENROUTER_API_KEY=sk-live-value|sk-live-value
 EOF
     echo '[self-test] planted secrets refused without values'
 
+    # R139 S3: the public site's tags and files.
+    site="$root/site"
+    mkdir -p "$site"
+    for f in index results; do
+        printf '<!DOCTYPE html><html><head><title>%s</title></head><body>x</body></html>\n' "$f" \
+            > "$site/$f.html"
+    done
+    cp "$good/grid.json" "$site/grid.json"
+    cp -a "$site" "$root/site-plain"
+    cp -a "$site" "$root/site-slash"
+    site_extras "$root/site-plain" ""
+    diff -r "$site" "$root/site-plain" >/dev/null || {
+        echo '[self-test] an export without a public URL was changed' >&2; exit 1; }
+    echo '[self-test] R139 S3: no public URL, no change'
+    site_extras "$site" "https://bench.example/sub" >/dev/null
+    site_extras "$root/site-slash" "https://bench.example/sub/" >/dev/null
+    diff -r "$site" "$root/site-slash" >/dev/null || {
+        echo '[self-test] a trailing slash in the public URL changed the site' >&2; exit 1; }
+    python3 -I - "$site" <<'PY' || exit 1
+import json, os, re, sys
+
+site, base = sys.argv[1], "https://bench.example/sub/"
+
+def fail(why):
+    print("[self-test] the public site: " + why, file=sys.stderr)
+    raise SystemExit(1)
+
+for name in ("og-preview.png", "favicon.ico", "favicon.png", "robots.txt", "sitemap.xml"):
+    path = os.path.join(site, name)
+    if not os.path.isfile(path) or not os.path.getsize(path):
+        fail(name + " is missing")
+own = {"index.html": base, "results.html": base + "results.html"}
+every = ""
+for name, page_url in own.items():
+    text = open(os.path.join(site, name), encoding="utf-8").read()
+    every += text
+    head = text[:text.index("</head>")]
+    for tag in ('rel="canonical"', 'href="/sub/favicon.ico"', 'href="/sub/favicon.png"',
+                '"og:type"', '"og:url"', '"og:site_name"', '"og:image"', '"og:image:width"',
+                '"og:image:height"', '"twitter:card"', '"twitter:title"',
+                '"twitter:description"', '"twitter:image"', "application/ld+json"):
+        if head.count(tag) != 1 or text.count(tag) != 1:
+            fail("%s has %d of %s" % (name, text.count(tag), tag))
+    if '<link rel="canonical" href="%s">' % page_url not in head:
+        fail(name + " has the wrong canonical link")
+    if re.search(r"&(?!amp;|quot;|#x27;|lt;|gt;)", re.sub(r"<script.*?</script>", "", head, flags=re.S)):
+        fail(name + " has an unescaped &")
+    data = json.loads(re.search(r'ld\+json">(.*?)</script>', head, re.S).group(1))
+    if data["url"] != page_url:
+        fail(name + " has the wrong JSON-LD url")
+for name in ("robots.txt", "sitemap.xml"):
+    every += open(os.path.join(site, name), encoding="utf-8").read()
+for link in re.findall(r'https?://[^\s"<]+', every):
+    if not link.startswith((base, "https://schema.org", "http://www.sitemaps.org/schemas/",
+                            "https://github.com/lubod/subdollarbench")):
+        fail("a link leaves the public URL: " + link)
+PY
+    echo '[self-test] R139 S3: each page has the site tags once, and the files are there'
+    for bad in again nohead badurl; do
+        rm -rf "$root/site-bad" "$root/site-before"
+        cp -a "$root/site-plain" "$root/site-bad"
+        bad_url="https://bench.example/"
+        case "$bad" in
+            again) cp "$site/results.html" "$root/site-bad/results.html"
+                want="results.html already has" ;;
+            nohead) printf '<html>x</html>\n' > "$root/site-bad/results.html"
+                want="results.html has no single </head>" ;;
+            badurl) bad_url='https://bench.example/"><b>'
+                want="not a plain http(s) URL" ;;
+        esac
+        cp -a "$root/site-bad" "$root/site-before"
+        rc=0
+        out="$(site_extras "$root/site-bad" "$bad_url" 2>&1)" || rc=$?
+        if [[ "$rc" -eq 0 ]] || ! grep -qF "$want" <<<"$out"; then
+            echo "[self-test] the site tags ($bad) were not refused: $out" >&2; exit 1
+        fi
+        diff -r "$root/site-bad" "$root/site-before" >/dev/null || {
+            echo "[self-test] a refused export ($bad) was changed" >&2; exit 1; }
+    done
+    echo '[self-test] R139 S3: a tagged page, a page without a head and a bad URL are refused'
+
     # R44-9: the export writes the marker; an unmarked target refuses a
     # push and is left untouched.
     printf 'sdb-publish\n' > "$good/.sdb-publish"
@@ -667,6 +859,7 @@ trap 'rm -rf "$export"' EXIT
 runs="${SDB_RUNS_DIR:-$PWD/runs}"
 "$bin" portal --runs-dir "$runs" --out "$export" >/dev/null
 printf 'sdb-publish\n' > "$export/.sdb-publish"
+site_extras "$export" "$url" || exit 1
 bar="$(bar_record)"
 validate_export "$export" "$bar" || exit 1
 echo "[publish] export checks passed"
