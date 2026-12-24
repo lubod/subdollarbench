@@ -140,4 +140,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [138](138.md) | The portal shows ranked, validated results only | merged |
 | [139](139.md) | The public site: right counts, clear marks, its own tags | merged |
 | [140](140.md) | Publishing: an audit cannot pass on nothing; a laptop archive | draft |
-| [141](141.md) | `.56` maintenance: what needs no rerun | draft |
+| [141](141.md) | `.56` maintenance: what needs no rerun | open |
