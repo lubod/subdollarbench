@@ -2174,10 +2174,9 @@ pub struct VerificationOutcome {
 /// R81-1: the one place the `.47` language rule's production wiring is
 /// decided. A model attempt on the SQL task is checked; an eval-only run
 /// (the SQL live proofs present the Python reference as the candidate)
-/// is not. `TaskType` has one variant today; the match keeps the rule
-/// scoped if another task returns.
+/// is not. sdb-os reads the same flag for its own checks (R142 C4).
 fn lang_check_enabled(config: &BenchmarkConfig) -> bool {
-    !config.eval_only && matches!(config.task, TaskType::Sql)
+    !config.eval_only
 }
 
 pub struct BenchmarkPipeline;
@@ -2332,6 +2331,21 @@ impl BenchmarkPipeline {
             // closes an open turn at this marker, so a long verification
             // never shows up as a slow model turn.
             logger.log("[GRADING] start");
+            // R142 C4: sdb-os has no server, port or data directory; its
+            // whole verification is in src/os/.
+            if matches!(task, TaskType::Os) {
+                return crate::os::verify(crate::os::Job {
+                    workdir,
+                    run_id: &sandbox.instance_id,
+                    seed: verifier_seed,
+                    accepted,
+                    target,
+                    agent_failed,
+                    checked: lang_check,
+                    logger,
+                })
+                .await;
+            }
             logger
                 .log("[VERIFY] Checking anti-cheat compliance (no prebuilt frameworks/daemons)...");
             let mut disqualified = false;
@@ -2602,6 +2616,7 @@ impl BenchmarkPipeline {
                 drop(phase_candidate);
 
                 match task {
+                    TaskType::Os => unreachable!("sdb-os returned above"),
                     TaskType::Sql => {
                         // The differential suite: one script per accepted
                         // stage with the cumulative profile, a fresh
@@ -4364,6 +4379,7 @@ impl BenchmarkPipeline {
                     ));
                 }
             }
+            TaskType::Os => logger.log("[SETUP] Linux is the reference; no server to start."),
         }
         drop(phase_ref);
 
@@ -4959,7 +4975,7 @@ impl BenchmarkPipeline {
                     // sdb-sql only: every other task keeps re-verifying on
                     // the run seed, so its grading (and RULES stamp) is
                     // unchanged.
-                    let repair_seed = if matches!(config.task, TaskType::Sql) {
+                    let repair_seed = if matches!(config.task, TaskType::Sql | TaskType::Os) {
                         format!("{verifier_seed}-repair{round}")
                     } else {
                         verifier_seed.clone()
@@ -5296,10 +5312,10 @@ impl BenchmarkPipeline {
             cutoff_turn1: None,
             env: None,
             git_commit: None,
-            rules_version: Some(crate::report::rules_fingerprint()),
+            rules_version: Some(crate::report::rules::fingerprint_for(config.task)),
             sqlite_version: Some(crate::report::rules::sqlite_version().to_string()),
             cap_price_basis: Some(crate::report::rules::CAP_PRICE_BASIS.to_string()),
-            sandbox_image: crate::sandbox::omp_updater::sandbox_image_id(),
+            sandbox_image: crate::sandbox::omp_updater::image_id(config.task.sandbox_image()),
             // Sampling: OMP passes provider defaults through (no explicit
             // temp/top_p/seed knobs), so None = reproducible-by-default.
             // Prompt hash pins the graded input for this run.
@@ -5399,8 +5415,8 @@ impl BenchmarkPipeline {
             method_version: Some(env!("CARGO_PKG_VERSION").to_string()),
             subruns: Vec::new(),
             total_trials: Some(1),
-            rules_version: Some(crate::report::rules_fingerprint()),
-            graded_under: Some(crate::report::rules_fingerprint()),
+            rules_version: Some(crate::report::rules::fingerprint_for(config.task)),
+            graded_under: Some(crate::report::rules::fingerprint_for(config.task)),
             pass_at_1: Some(if pass_rate >= 100.0 { 100.0 } else { 0.0 }),
             pass_at_k: Some(if pass_rate >= 100.0 { 100.0 } else { 0.0 }),
             avg_pass_rate: Some(pass_rate),

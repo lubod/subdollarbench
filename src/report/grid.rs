@@ -7485,6 +7485,88 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// R142 C4: an sdb-os career beside a published sdb-sql one shows in no
+    /// file of the portal and in no count, on the public and the full export.
+    #[test]
+    fn r142_c4_an_os_career_never_reaches_the_sql_board() {
+        fn files(dir: &Path, base: &Path, all: &mut HashMap<String, String>) {
+            for e in fs::read_dir(dir).unwrap().flatten() {
+                if e.path().is_dir() {
+                    files(&e.path(), base, all);
+                } else {
+                    let rel = e.path().strip_prefix(base).unwrap().display().to_string();
+                    let bytes = fs::read(e.path()).unwrap();
+                    all.insert(rel, String::from_utf8_lossy(&bytes).into_owned());
+                }
+            }
+        }
+        let (base, runs, out) = fixture("r142c4");
+        for n in 1..=CAREERS_PER_MODEL {
+            let id = format!("sdb-sql_a{n}");
+            career(
+                &runs,
+                &id,
+                "openrouter/a/model",
+                [18.0, 12.0, 9.0, 6.0],
+                [0.5; 4],
+            );
+        }
+        let boards = |tag: &str| {
+            let (p, a) = (
+                out.join(format!("{tag}-public")),
+                out.join(format!("{tag}-all")),
+            );
+            export(runs.to_str().unwrap(), p.to_str().unwrap()).unwrap();
+            export_all(runs.to_str().unwrap(), a.to_str().unwrap()).unwrap();
+            [p, a].map(|d| {
+                let mut all = HashMap::new();
+                files(&d, &d, &mut all);
+                all
+            })
+        };
+        let before = boards("before");
+        assert!(
+            before[0]["index.html"].contains("a/model"),
+            "the fixture is not on the board"
+        );
+        // The same careers as perfect sdb-os ones.
+        for n in 1..=CAREERS_PER_MODEL {
+            let id = format!("sdb-os_z{n}");
+            career(&runs, &id, "openrouter/z/kernel", [19.0; 4], [0.1; 4]);
+        }
+        for cell in (1..=CAREERS_PER_MODEL).flat_map(|n| (1..=4).map(move |p| (n, p))) {
+            let dir = runs.join(format!("campaign_sdb-os_z{}_p{}", cell.0, cell.1));
+            for file in ["campaign.json", "status.json"] {
+                let text = read(&dir.join(file))
+                    .replace("\"name\":\"sdb-sql\"", "\"name\":\"sdb-os\"")
+                    .replace("\"task\":\"sql\"", "\"task\":\"os\"");
+                assert!(text.contains("\"name\":\"sdb-os\""), "{text}");
+                fs::write(dir.join(file), text).unwrap();
+            }
+        }
+        for (was, is) in before.iter().zip(boards("after").iter()) {
+            let names = |m: &HashMap<String, String>| {
+                let mut n: Vec<_> = m.keys().cloned().collect();
+                n.sort();
+                n
+            };
+            assert_eq!(names(was), names(is), "the list of files changed");
+            for (rel, text) in is {
+                assert!(
+                    !text.contains("z/kernel") && !text.contains("sdb-os"),
+                    "{rel} shows the sdb-os career"
+                );
+            }
+            let counts = |m: &HashMap<String, String>| {
+                let v: Value = serde_json::from_str(&m["grid.json"]).unwrap();
+                assert!(v["fingerprint_careers"].is_object(), "{v}");
+                v["fingerprint_careers"].clone()
+            };
+            assert_eq!(counts(was), counts(is), "a count moved");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
     /// R85 F2: the model-level backfill reads the key's spend at each
     /// model's first campaign start; two models in turn give each bill,
     /// overlapping paid models are refused, and the board shows the

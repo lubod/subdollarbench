@@ -633,7 +633,9 @@ pub async fn run(
     // R36-3: the Board's live stub reads this cell's own image from
     // status.json. One inspect at launch (a CLI path) replaces one inspect
     // per Board request.
-    let launch_image = subdollarbench::sandbox::omp_updater::sandbox_image_id();
+    let launch_image = subdollarbench::sandbox::omp_updater::image_id(
+        subdollarbench::config::TaskType::parse(&lc.spec.task)?.sandbox_image(),
+    );
     // One campaign at a time, CLI or GUI: the lock covers every path and
     // is released when this process ends (round-7 finding 1).
     let _campaign_lock = campaign::CampaignLock::acquire(&campaign_id, worker)
@@ -675,7 +677,7 @@ pub async fn run(
                 &model,
                 &harness.to_string(),
                 &effort,
-                subdollarbench::report::rules::RULES_VERSION,
+                campaign::rules_version_of(&lc.spec.task),
                 launch_image.as_deref(),
                 budget_usd,
                 wall_min.unwrap_or(0),
@@ -1373,7 +1375,7 @@ async fn run_one_stage(
     }
     // sdb-sql: the harness-owned contract so far. The pipeline writes it
     // once the workspace is prepared (genesis wipes it first).
-    let spec_md = if lc.spec.task == "sql" {
+    let spec_md = if campaign::Acceptance::living_ladder(&lc.spec.task) {
         if job.catch_up {
             Some(lc.render_spec_md_catch_up(stage, &job.prompt_path, &job.outcomes, &job.passed)?)
         } else {
@@ -1382,7 +1384,7 @@ async fn run_one_stage(
     } else {
         None
     };
-    let preamble = if lc.spec.task == "sql" {
+    let preamble = if campaign::Acceptance::living_ladder(&lc.spec.task) {
         campaign::attempt_preamble(
             &lc.spec.stages,
             stage,
@@ -2162,6 +2164,7 @@ mod tests {
                 queue_stages: Vec::new(),
                 http_stages: Vec::new(),
                 sql_stages: Vec::new(),
+                os_stages: vec![],
             },
             budget_usd: 0.1,
             max_turns: 3,
