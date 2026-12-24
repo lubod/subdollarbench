@@ -163,7 +163,7 @@ fn sleeper(rng: &mut Rng, busy: bool) -> Vec<Step> {
 
 /// Ticket 6. Every program waits for all its children, so Linux always gives
 /// the same lines.
-fn parent(rng: &mut Rng) -> Vec<Step> {
+fn parent(rng: &mut Rng, deepest: u64) -> Vec<Step> {
     let mut steps = Vec::new();
     for _ in 0..rng.range(2, 4) {
         match rng.range(0, 8) {
@@ -194,7 +194,7 @@ fn parent(rng: &mut Rng) -> Vec<Step> {
                 steps.push(Step::Family { jobs, order });
             }
             5 => steps.push(Step::Tree {
-                depth: rng.range(1, 3),
+                depth: rng.range(1, deepest),
                 seed: rng.range(1, 200),
             }),
             // Two slices of 10 ms at least, so it still runs when it is asked for.
@@ -450,12 +450,15 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
             }
         }
     } else {
-        for _ in 0..rng.range(2, 5) {
+        // Ticket 6 side by side: fewer programs, each with fewer children, so
+        // that a boot stays within the memory its prompt promises.
+        let side_by_side = ticket == 6 && n > 4;
+        for _ in 0..rng.range(2, if side_by_side { 3 } else { 5 }) {
             let mut steps: Vec<Step> = Vec::new();
             if ticket == 5 {
                 steps = sleeper(rng, n.is_multiple_of(2) && all.is_empty());
             } else if ticket == 6 {
-                steps = parent(rng);
+                steps = parent(rng, if side_by_side { 2 } else { 3 });
             } else if ticket == 7 {
                 steps = mapper(rng);
             } else if ticket == 4 {

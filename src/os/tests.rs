@@ -730,3 +730,32 @@ fn r144_p6_proof_linux_agrees_with_itself() {
     }
     assert!(said[0] == said[1], "Linux gave two different answers");
 }
+
+/// R144 P6: a boot of ticket 6 keeps the promise of its prompt: at most 30
+/// programs at the same time.
+#[test]
+fn r144_p6_a_boot_never_has_too_many_programs() {
+    use programs::Step;
+    fn most(steps: &[Step]) -> u64 {
+        let children = steps.iter().map(|s| match s {
+            Step::Child(inner) => most(inner),
+            Step::Family { jobs, .. } => jobs.len() as u64,
+            Step::Tree { depth, .. } => (2 << depth) - 2,
+            Step::Many(_) | Step::Poll { .. } | Step::Ids => 1,
+            _ => 0,
+        });
+        1 + children.max().unwrap_or(0)
+    }
+    let mut largest = 0;
+    for seed in 0..300 {
+        for case in cases(6, &format!("many{seed}")) {
+            let each = case.programs.iter().map(|p| most(&p.steps));
+            largest = largest.max(if case.order == Order::Turn {
+                each.max().unwrap()
+            } else {
+                each.sum()
+            });
+        }
+    }
+    assert!((20..=30).contains(&largest), "{largest}");
+}

@@ -27,7 +27,7 @@ The parent waits for it and learns how it ended.
 
 ## What the acceptance suite does
 
-8 boots, each with 2 to 5 programs; five boots use `run`, three `together`. A
+8 boots: five `run` 2 to 5 programs, three start 2 or 3 `together`. A
 program does 2 to 5 of these: starts a child that prints lines, spoils its
 memory and ends or is stopped, then looks at its own memory; starts up to 8
 children that compute at the same time, changes its memory meanwhile, and waits
@@ -35,8 +35,7 @@ for them by number in any order, or for any; starts a tree of children three
 levels deep; starts up to 90 children one after the other; asks for a running
 child with `options` 1; waits without a child; compares the numbers.
 
-Every program waits for all its children, no boot has more than 60 programs at
-the same time, and they use less than 90 MiB with a stack of 1 MiB each if
-you copy only what a program uses.
+Every program waits for all its children. At most 30 programs exist at the same
+time, and each uses less than 1.3 MiB, its stack of 1 MiB included.
 
 When done: create `/workspace/READY`.

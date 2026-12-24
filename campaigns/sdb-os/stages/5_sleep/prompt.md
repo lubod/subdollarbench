@@ -37,8 +37,9 @@ the boots one program computes for more than 80 ms and never sleeps.
 
 Each program's own lines must be Linux's, in order. Lines of different programs
 are compared where the order is certain: if a sleeper's line is due (its sleeps
-added up, plus 25 ms for starting, plus 10 ms per wake-up for a program that
-computes) before another program can reach its line, it must come first.
+added up, plus 25 ms for the start; with a program that computes, plus 10 ms for
+each sleep and 10 ms more) before another program can reach its line, it must
+come first.
 
 ## Self-test
 
