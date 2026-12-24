@@ -173,7 +173,7 @@ pub async fn run_cli(cli: Cli) -> Result<()> {
 
         Commands::Sandbox { command } => match command {
             subdollarbench::config::SandboxCommands::Check => {
-                println!("{}", "Checking OMP Sandbox Status...".bold().cyan());
+                println!("{}", "Checking the sandbox image...".bold().cyan());
                 let status = subdollarbench::sandbox::omp_updater::check_status(true).await;
                 let installed = status
                     .installed_version
@@ -189,31 +189,31 @@ pub async fn run_cli(cli: Cli) -> Result<()> {
                         "Missing".red()
                     }
                 );
-                println!("  Installed OMP:   {}", installed.cyan());
-                println!("  Latest on npm:   {}", latest.yellow());
+                println!("  opencode:        {}", installed.cyan());
+                println!("  Pinned:          {}", latest.yellow());
                 println!(
                     "  Status:          {}",
                     if status.up_to_date {
                         "Up to date ✓".green()
                     } else {
-                        "Update available ⚠️".yellow()
+                        "Not the pinned version ⚠️".yellow()
                     }
                 );
                 if let Some(err) = status.last_error {
-                    println!("  Registry Notice: {}", err.dimmed());
+                    println!("  Notice:          {}", err.dimmed());
                 }
                 println!("--------------------------------------------------");
             }
             subdollarbench::config::SandboxCommands::Update { version } => {
                 println!(
                     "{}",
-                    "Updating subdollar-sandbox image with OMP...".bold().cyan()
+                    "Building the subdollar-sandbox image...".bold().cyan()
                 );
                 let new_status =
                     subdollarbench::sandbox::omp_updater::update_sandbox_image(version.as_deref())
                         .await?;
                 println!(
-                    "{} Installed OMP: {}",
+                    "{} opencode: {}",
                     "✅ Sandbox successfully updated!".bold().green(),
                     new_status
                         .installed_version

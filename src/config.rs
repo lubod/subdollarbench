@@ -521,11 +521,11 @@ pub enum Commands {
 
 #[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum SandboxCommands {
-    /// Check current installed vs latest available OMP version
+    /// Compare the opencode version in the sandbox image with the pinned one
     Check,
-    /// Automatically update subdollar-sandbox image to latest (or specified) OMP version
+    /// Build the subdollar-sandbox image with the pinned opencode version
     Update {
-        /// Target OMP version (optional, defaults to latest on npm)
+        /// Must be the pinned version when given (the pin changes in a round)
         #[arg(short, long)]
         version: Option<String>,
     },
@@ -590,10 +590,16 @@ impl Harness {
         }
     }
 
-    /// Parse queue/API/extend strings; every value (including a legacy
-    /// `"omp"` or blank) reads as the opencode harness (omp retired, R124).
-    pub fn parse(_s: &str) -> Self {
-        Harness::Opencode
+    /// The harness a queue, API or extend request names. None or blank is
+    /// opencode. R141 M5: `omp` and any other name is refused; it used to run
+    /// opencode without a word (omp retired, R124).
+    pub fn parse(name: Option<&str>) -> Result<Self, String> {
+        match name.map(str::trim).unwrap_or("") {
+            "" | "opencode" => Ok(Harness::Opencode),
+            other => Err(format!(
+                "unknown harness {other:?}: opencode is the only one (omp was retired in round 124)"
+            )),
+        }
     }
 }
 

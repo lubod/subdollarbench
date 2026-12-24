@@ -2023,6 +2023,10 @@ pub(crate) struct CampaignStartRequest {
     pub wall_min: u64,
     #[serde(default)]
     pub effort: Option<String>,
+    /// R141 M5: opencode, also when absent. A request for omp used to run
+    /// opencode without a word, because the field was not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
     /// Budgets above $5 need an explicit confirmation (round-7 finding 1).
     #[serde(default)]
     pub confirm: bool,
@@ -2062,6 +2066,13 @@ pub(crate) async fn start_campaign(
             .await
             .unwrap_or_default();
         return (status, String::from_utf8_lossy(&bytes).to_string()).into_response();
+    }
+    if let Err(e) = crate::config::Harness::parse(req.harness.as_deref()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response();
     }
     // R53 F1: refuse only when the worker this launch would use is held.
     let worker = req.worker;
@@ -3299,6 +3310,15 @@ pub(crate) async fn update_sandbox_omp(
             return Err((
                 StatusCode::BAD_REQUEST,
                 format!("invalid OMP version {v:?} (want N.N.N)"),
+            ));
+        }
+        if v != crate::sandbox::OPENCODE_VERSION {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "the sandbox runs opencode {}, pinned in the repo; not {v}",
+                    crate::sandbox::OPENCODE_VERSION
+                ),
             ));
         }
     }
@@ -4688,6 +4708,33 @@ mod tests {
             Some(v) => std::env::set_var("SDB_UI_TOKEN", v),
             None => std::env::remove_var("SDB_UI_TOKEN"),
         }
+    }
+
+    /// R141 M5: a request that names no harness means opencode; one that
+    /// names omp is refused. Worker 9 is out of range, so an accepted
+    /// harness is refused by the next check and nothing starts.
+    #[tokio::test]
+    async fn r141_m5_a_request_for_omp_is_refused() {
+        for (harness, want) in [
+            (None, "worker must be 0-7"),
+            (Some("opencode"), "worker must be 0-7"),
+            (Some("omp"), "omp was retired"),
+        ] {
+            let mut body = serde_json::json!({"model": "openrouter/ut/m", "worker": 9});
+            if let Some(name) = harness {
+                body["harness"] = serde_json::json!(name);
+            }
+            let req: CampaignStartRequest = serde_json::from_value(body).unwrap();
+            let res = start_campaign(State(create_test_state()), Json(req)).await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+            let bytes = axum::body::to_bytes(res.into_body(), 65536).await.unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(text.contains(want), "{harness:?}: {text}");
+        }
+        assert_eq!(
+            crate::config::Harness::parse(None),
+            Ok(crate::config::Harness::Opencode)
+        );
     }
 
     /// R109 W2/R109-1: the OMP update takes a version number only at the

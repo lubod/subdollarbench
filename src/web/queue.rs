@@ -606,7 +606,7 @@ pub struct RunRequest {
     pub eval_only: bool,
     #[serde(default)]
     pub effort: Option<String>,
-    /// Agent harness ("omp" | "opencode"); None/absent = omp (back-compat).
+    /// Agent harness: "opencode", also when absent. Anything else is refused.
     #[serde(default)]
     pub harness: Option<String>,
     #[serde(default = "default_timeout_min")]
@@ -810,7 +810,7 @@ pub struct ExtBatchSpec {
     pub(crate) model: String,
     pub(crate) task: TaskType,
     pub(crate) effort: String,
-    pub(crate) harness: String,
+    pub(crate) harness: crate::config::Harness,
     pub(crate) max_turns: u32,
     pub(crate) budget_usd: f64,
     pub(crate) timeout_min: u64,
@@ -906,7 +906,7 @@ pub async fn run_extension_batch(
             model: spec.model.clone(),
             task: spec.task,
             effort: spec.effort.clone(),
-            harness: crate::config::Harness::parse(&spec.harness),
+            harness: spec.harness,
             max_turns: spec.max_turns,
             budget_usd: spec.budget_usd,
             timeout_min: spec.timeout_min,
@@ -1150,7 +1150,14 @@ pub async fn execute_extend_body(
         }
         return;
     }
-    let task_type = match TaskType::parse(&data.task) {
+    // R141 M5: a batch with no harness recorded ran on omp; opencode subruns
+    // would mix two harnesses in one result.
+    let harness = crate::config::Harness::parse(Some(data.harness.as_deref().unwrap_or("omp")));
+    let parsed = TaskType::parse(&data.task).and_then(|t| match harness {
+        Ok(h) => Ok((t, h)),
+        Err(e) => Err(anyhow::anyhow!(e)),
+    });
+    let (task_type, harness) = match parsed {
         Ok(t) => t,
         Err(e) => {
             // Covers unknown tasks (incl. the removed `dns`), so a grid file
@@ -1199,7 +1206,7 @@ pub async fn execute_extend_body(
         model: data.model.clone(),
         task: task_type,
         effort: data.effort.clone().unwrap_or_else(|| "high".to_string()),
-        harness: data.harness.clone().unwrap_or_else(|| "omp".to_string()),
+        harness,
         max_turns: ext.max_turns.unwrap_or(100),
         budget_usd: ext.budget_usd.unwrap_or(1.0),
         timeout_min: ext.timeout_min.unwrap_or(120),
@@ -1345,9 +1352,14 @@ pub fn spawn_run_body(state: &AppState, req: RunRequest, queue_id: Option<String
     // refuses an unknown task: `RunRequest.task` is a String resolved by
     // separate match blocks further down (each defaulting an unknown task to
     // Redis). This is the path a wave actually takes, and the one that spends.
-    match TaskType::parse(&req.task) {
-        Ok(_) => {}
-        Err(e) => {
+    // R141 M5: so is a harness that is not opencode.
+    let refusal = match TaskType::parse(&req.task) {
+        Err(e) => Some(format!("unknown task ({e})")),
+        Ok(_) => crate::config::Harness::parse(req.harness.as_deref()).err(),
+    };
+    match refusal {
+        None => {}
+        Some(e) => {
             // Must unwind exactly like every other early return here:
             // log, finish the queue item, release the slot, pump. Skipping
             // release_slot leaks the worker slot - with a 4-slot grid, four
@@ -1357,7 +1369,7 @@ pub fn spawn_run_body(state: &AppState, req: RunRequest, queue_id: Option<String
             eprintln!("{msg}");
             push_console_line(&state.log_buffer, msg.clone());
             if let Some(id) = &queue_id {
-                park_refused(state, id, &format!("unknown task ({e})"));
+                park_refused(state, id, &e);
             }
             release_slot(state, worker);
             pump_queue(state);
@@ -1521,7 +1533,8 @@ pub async fn execute_run_body(
             model: req.model.clone(),
             task: task_type,
             effort: effort_setting.clone(),
-            harness: crate::config::Harness::parse(req.harness.as_deref().unwrap_or("omp")),
+            // Any other name was refused before this run got its slot.
+            harness: crate::config::Harness::Opencode,
             max_turns: req.max_turns,
             budget_usd: req.budget_usd,
             timeout_min: req.timeout_min.unwrap_or(120),
@@ -1697,7 +1710,7 @@ pub async fn execute_run_body(
                                 model: req.model.clone(),
                                 task: task_type,
                                 effort: effort_setting.clone(),
-                                harness: req.harness.clone().unwrap_or_else(|| "omp".to_string()),
+                                harness: crate::config::Harness::Opencode,
                                 max_turns: req.max_turns,
                                 budget_usd: req.budget_usd,
                                 timeout_min: req.timeout_min.unwrap_or(120),
@@ -1908,7 +1921,7 @@ pub async fn execute_run_body(
                     model: req.model.clone(),
                     task: task_type_ext,
                     effort: effort_setting.clone(),
-                    harness: req.harness.clone().unwrap_or_else(|| "omp".to_string()),
+                    harness: crate::config::Harness::Opencode,
                     max_turns: req.max_turns,
                     budget_usd: req.budget_usd,
                     timeout_min: req.timeout_min.unwrap_or(120),
@@ -2985,7 +2998,7 @@ mod tests {
             model: "m".to_string(),
             task: TaskType::Sql,
             effort: "low".to_string(),
-            harness: "omp".to_string(),
+            harness: crate::config::Harness::Opencode,
             max_turns: 1,
             budget_usd: 0.1,
             timeout_min: 1,
@@ -3030,7 +3043,7 @@ mod tests {
             model: "m".to_string(),
             task: TaskType::Sql,
             effort: "low".to_string(),
-            harness: "omp".to_string(),
+            harness: crate::config::Harness::Opencode,
             max_turns: 1,
             budget_usd: 0.1,
             timeout_min: 1,

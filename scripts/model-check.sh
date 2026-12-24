@@ -46,6 +46,11 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# R141 M5: the limits of a cell's agent container (src/sandbox/opencode.rs,
+# the agent's `docker run`), so the check runs the model the way a cell does.
+CELL_LIMITS=(--memory=3g --cpus=3.0 --pids-limit=512
+    --cap-drop=ALL --security-opt=no-new-privileges)
+
 model_slug() {
     local m="${1#openrouter/}"
     printf '%s' "$m" | tr '[:upper:]' '[:lower:]' \
@@ -1145,7 +1150,7 @@ opencode_check() {
         local cfg_json
         cfg_json="$(opencode_config_json "$id" "$pin" "http://host.docker.internal:$proxy_port/api/v1")"
         set +e
-        timeout 300 docker run --rm --network=bridge \
+        timeout 300 docker run --rm --network=bridge "${CELL_LIMITS[@]}" \
             --add-host=host.docker.internal:host-gateway \
             --name "sdb-model-check-oc-$(model_slug "$model")-$$" \
             -v "$run_dir/ws:/workspace" \
@@ -1273,7 +1278,7 @@ opencode_check() {
             mkdir -p "$neg_dir/ws" "$neg_dir/cfg" "$neg_dir/data"
             neg_cfg="$(opencode_config_json "$id" "$wrong_pin" "http://host.docker.internal:$proxy_port/api/v1")"
             set +e
-            timeout 300 docker run --rm --network=bridge \
+            timeout 300 docker run --rm --network=bridge "${CELL_LIMITS[@]}" \
                 --add-host=host.docker.internal:host-gateway \
                 --name "sdb-model-check-oc-neg-$(model_slug "$model")-$$" \
                 -v "$neg_dir/ws:/workspace" \

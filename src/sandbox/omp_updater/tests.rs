@@ -1,17 +1,18 @@
 use super::*;
+use std::time::Duration;
 
 #[test]
-fn test_parse_omp_version() {
-    assert_eq!(parse_omp_version("omp/18.1.21"), "18.1.21");
-    assert_eq!(parse_omp_version("omp/18.1.12\n"), "18.1.12");
-    assert_eq!(parse_omp_version("v1.2.3"), "1.2.3");
-    assert_eq!(parse_omp_version("  18.1.21  "), "18.1.21");
+fn test_parse_opencode_version() {
+    assert_eq!(parse_opencode_version("opencode v2.0.24\n"), "2.0.24");
+    assert_eq!(parse_opencode_version("  2.0.24 "), "2.0.24");
+    assert_eq!(parse_opencode_version("v2.0.24"), "2.0.24");
+    assert_eq!(parse_opencode_version("opencode v"), "");
+    assert_eq!(parse_opencode_version("   "), "");
 }
 
 #[tokio::test]
 async fn test_check_status_returns_sensible_structure() {
-    // R124 O2: the omp-free image reports no omp version; an older image
-    // still may, but a reported version is never the empty string.
+    // A reported version is never the empty string.
     let status = check_status(false).await;
     assert!(!status.is_updating, "idle status is not updating");
     if status.image_exists {
@@ -21,15 +22,6 @@ async fn test_check_status_returns_sensible_structure() {
             "an installed version is never empty"
         );
     }
-}
-
-#[test]
-fn test_parse_omp_version_edge_cases() {
-    assert_eq!(parse_omp_version("omp/"), "");
-    assert_eq!(parse_omp_version("v"), "");
-    assert_eq!(parse_omp_version("   "), "");
-    assert_eq!(parse_omp_version("omp/v7.0.1"), "7.0.1");
-    assert_eq!(parse_omp_version("x/v9"), "x/v9");
 }
 
 // -----------------------------------------------------------------
@@ -55,14 +47,14 @@ case "$1" in
   image)
     case "$scenario" in
       image_id) printf 'sha256:r36fixture\n'; exit 0 ;;
-      image_yes|build_ok) exit 0 ;;
+      image_yes|image_yes_mute|build_ok) exit 0 ;;
       *) exit 1 ;;
     esac
     ;;
-  run)
+  run) case "$*" in *"omp --version"*) exit 1 ;; esac
     case "$scenario" in
       image_id) printf 'fake-anchor\n'; exit 0 ;;
-      version_ok|image_yes|build_ok) printf 'omp/18.1.21\n'; exit 0 ;;
+      version_ok|image_yes|build_ok) printf 'opencode v%s\n' "${SDB_COVTEST_UPD_VERSION:-2.0.24}"; exit 0 ;;
       version_empty) printf '\n'; exit 0 ;;
       *) exit 1 ;;
     esac
@@ -140,9 +132,12 @@ async fn upd_driver() {
         "the pipeline manifest carries the image ID"
     );
 
-    // Installed version parsing off `docker run ... omp --version`.
+    // Installed version parsing off `docker run ... opencode --version`.
     std::env::set_var(SCENARIO_ENV, "version_ok");
-    assert_eq!(get_installed_sandbox_version().as_deref(), Some("18.1.21"));
+    assert_eq!(
+        get_installed_sandbox_version().as_deref(),
+        Some(OPENCODE_VERSION)
+    );
     std::env::set_var(SCENARIO_ENV, "version_empty");
     assert_eq!(
         get_installed_sandbox_version(),
@@ -162,7 +157,7 @@ async fn upd_driver() {
     std::fs::write(repo.join("Dockerfile.sandbox"), "FROM scratch\n").unwrap();
     std::env::set_var("SDB_HOME", &repo);
     std::env::set_var(SCENARIO_ENV, "build_fail");
-    let err = update_sandbox_image(Some("9.9.9"))
+    let err = update_sandbox_image(None)
         .await
         .expect_err("build failure must propagate");
     std::env::remove_var("SDB_HOME");
@@ -174,7 +169,7 @@ async fn upd_driver() {
     let empty_repo = work.join("repo-empty");
     std::fs::create_dir_all(&empty_repo).unwrap();
     std::env::set_var("SDB_HOME", &empty_repo);
-    let err = update_sandbox_image(Some("1.0.0"))
+    let err = update_sandbox_image(None)
         .await
         .expect_err("missing Dockerfile must fail cleanly");
     std::env::remove_var("SDB_HOME");
@@ -185,7 +180,7 @@ async fn upd_driver() {
 
     // Concurrent update guard.
     IS_UPDATING.store(true, Ordering::SeqCst);
-    let err = update_sandbox_image(Some("1.0.0"))
+    let err = update_sandbox_image(None)
         .await
         .expect_err("second updater must be rejected");
     IS_UPDATING.store(false, Ordering::SeqCst);
@@ -215,36 +210,41 @@ async fn upd_driver() {
         "live updating flag must ride the cache hit"
     );
 
-    // No-cache refresh path: the HTTPS registry fetch is pointed at a
-    // closed loopback port, so it fails instantly without leaving the
-    // host; docker stays faked.
+    // R141 M5: a fresh check compares the image with opencode's pin. The
+    // proxy variables point at a closed port, so a registry call would fail.
     std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:9");
     std::env::set_var("HTTP_PROXY", "http://127.0.0.1:9");
     std::env::set_var(SCENARIO_ENV, "image_yes");
     *STATUS_CACHE.write().await = None;
     let fresh = check_status(true).await;
     assert!(fresh.image_exists);
-    assert_eq!(fresh.installed_version.as_deref(), Some("18.1.21"));
-    assert!(fresh.latest_version.is_none());
-    assert!(!fresh.up_to_date);
-    assert!(
-        fresh.last_error.is_some(),
-        "registry failure must be recorded"
-    );
-    // The fresh result is cached immediately.
-    let again = check_status(false).await;
-    assert_eq!(again.last_error, fresh.last_error);
+    assert_eq!(fresh.installed_version.as_deref(), Some(OPENCODE_VERSION));
+    assert_eq!(fresh.latest_version.as_deref(), Some(OPENCODE_VERSION));
+    assert!(fresh.up_to_date, "the pinned image is up to date");
+    assert_eq!(fresh.last_error, None, "no registry is asked");
+    // An image built from another pin is not.
+    std::env::set_var("SDB_COVTEST_UPD_VERSION", "2.0.7");
+    let old = check_status(true).await;
+    std::env::remove_var("SDB_COVTEST_UPD_VERSION");
+    assert_eq!(old.installed_version.as_deref(), Some("2.0.7"));
+    assert!(!old.up_to_date, "another version is not the pin");
+    // An image that does not answer is named.
+    std::env::set_var(SCENARIO_ENV, "image_yes_mute");
+    let mute = check_status(true).await;
+    assert!(mute.image_exists && !mute.up_to_date);
+    assert!(mute.last_error.is_some(), "a silent image is named");
+    std::env::set_var(SCENARIO_ENV, "image_yes");
     // Cache expiry: a stale timestamp forces the refresh path.
     *STATUS_CACHE.write().await = Some((
         cached.clone(),
         std::time::Instant::now() - Duration::from_secs(700),
     ));
     let expired = check_status(false).await;
-    assert!(
-        expired.last_error.is_some(),
+    assert_eq!(
+        expired.installed_version.as_deref(),
+        Some(OPENCODE_VERSION),
         "stale cache must be replaced by a fresh probe"
     );
-    assert_eq!(expired.installed_version.as_deref(), Some("18.1.21"));
     // Image absent: the installed version is never probed.
     std::env::set_var(SCENARIO_ENV, "image_no");
     *STATUS_CACHE.write().await = None;
@@ -252,12 +252,18 @@ async fn upd_driver() {
     assert!(!missing.image_exists);
     assert_eq!(missing.installed_version, None);
 
-    // Successful build refresh (fake build + failed loopback fetch).
+    // A version that is not the pin is refused before docker is touched.
+    let err = update_sandbox_image(Some("9.9.9"))
+        .await
+        .expect_err("another version needs a change of the pin");
+    assert!(err.to_string().contains("pinned"), "{err}");
+
+    // Successful build refresh (fake build).
     std::env::set_var(SCENARIO_ENV, "build_ok");
     std::env::set_var("SDB_HOME", &repo);
     let args_file = work.join("build-args.txt");
     std::env::set_var(ARGS_ENV, &args_file);
-    let built = update_sandbox_image(Some("2.0.0"))
+    let built = update_sandbox_image(Some(OPENCODE_VERSION))
         .await
         .expect("build ok must converge");
     let args = std::fs::read_to_string(&args_file).unwrap_or_default();
@@ -267,12 +273,10 @@ async fn upd_driver() {
         "the build must pass the bench user's UID/GID; args:\n{args}"
     );
     assert!(built.image_exists);
-    // Target None: the latest fetch fails on the loopback proxy, so the
-    // build falls back to the literal "latest" pin.
-    let built_latest = update_sandbox_image(None)
-        .await
-        .expect("target None must fall back to latest");
-    assert!(built_latest.image_exists);
+    assert!(
+        !args.contains("OMP_VERSION"),
+        "omp's build argument is gone; args:\n{args}"
+    );
     std::env::remove_var("SDB_HOME");
 
     // auto_update_if_needed with the opt-in off: cached status, no work.
