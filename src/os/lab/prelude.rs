@@ -19,7 +19,7 @@ impl Line {
     fn end(&mut self) { self.b[self.n] = b'\n'; sys(64, 1, self.b.as_ptr() as usize, self.n + 1); }
 }
 fn clock() -> usize { let mut t = [0usize; 2]; if sys(113, 1, t.as_mut_ptr() as usize, 0) != 0 { return 0 } t[0] * 1_000_000_000 + t[1] }
-/// registers(out, seed, rounds): give every register but sp a value of its own,
+/// registers(out, base, rounds): give every register but sp a value of its own,
 /// spin through timer ticks, make a call that prints nothing, and store what the
 /// registers hold afterwards. A kernel that loses one changes the result.
 global_asm!(
@@ -51,6 +51,6 @@ global_asm!(
     "ld s4, 56(sp)", "ld s5, 64(sp)", "ld s6, 72(sp)", "ld s7, 80(sp)", "ld s8, 88(sp)", "ld s9, 96(sp)",
     "ld s10, 104(sp)", "ld s11, 112(sp)", "addi sp, sp, 384", "ret",
 );
-extern "C" { fn registers(out: *mut u64, seed: u64, rounds: u64); }
+extern "C" { fn registers(out: *mut u64, base: u64, rounds: u64); }
 static mut KEPT: [u64; 30] = [0; 30];
-fn kept(seed: u64, rounds: u64) -> u64 { unsafe { registers(addr_of_mut!(KEPT) as *mut u64, seed, rounds); KEPT.iter().fold(7, |h, v| (h ^ *v).wrapping_mul(0x100000001b3)) } }
+fn kept(base: u64, rounds: u64) -> u64 { unsafe { registers(addr_of_mut!(KEPT) as *mut u64, base, rounds); KEPT.iter().fold(7, |h, v| (h ^ *v).wrapping_mul(0x100000001b3)) } }
