@@ -186,6 +186,10 @@ A round's "done" record lives in its round file, not in
     sandbox image builds wait for a gap (`gap`) or the end of the grid.
     When a round's next step needs a gap, the implementer says so in its
     notes and stops.
+  - **One exception** (operator, 2026-12-24, DECISIONS #54): the sdb-os
+    proofs, `scripts/os-proofs.sh`, may run beside a cell. They use at most
+    2 cores, take a few minutes at a time, and hold the cells' grading lock
+    while their containers run, so they never overlap a graded measurement.
 - **Adding a model** (round 94, DECISIONS #39): `scripts/add-model.sh
   <openrouter id> [--provider <tag>]` writes its row to
   `models/registry.json` at the base price, then `scripts/model-check.sh`
