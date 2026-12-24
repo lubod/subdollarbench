@@ -1,0 +1,12 @@
+# R142 C1: the graded paths of sdb-os, read with SDB_CAMPAIGN=sdb-os by
+# scripts/graded-filter.sh. They are the shared harness paths of
+# scripts/graded-paths.txt without the `drop` lines, plus the lines below.
+#
+# Nothing here is a graded path of sdb-sql: a new sdb-os ticket must never
+# ask sdb-sql for a new flake bar.
+drop campaigns/sdb-sql
+grader src/os
+grader campaigns/sdb-os
+grader Dockerfile.os
+plumbing scripts/graded-paths-os.txt
+plumbing src/report/graded-files-os.txt
