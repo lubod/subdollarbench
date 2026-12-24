@@ -1,8 +1,9 @@
 # Proposal: a second career
 
 Drafted 2026-12-24 (operator: "start to think about second career", instead of
-rerunning the grid for `.57`). Status: **a first think, nothing decided, nothing
-built.** "Second career" is read here as a second ladder beside sdb-sql.
+rerunning the grid for `.57`). Status: **the operator chose shape C, a new
+product, on 2026-12-24;** the product is discussed in `docs/PROPOSAL-sdb-os.md`.
+The recommendation of A below was not taken. Nothing is built.
 
 ## Why
 
