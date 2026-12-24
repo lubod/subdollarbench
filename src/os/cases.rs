@@ -1,7 +1,7 @@
 //! What each ticket boots, and the comparison with Linux. Pure code: the
 //! containers are in `lab.rs`.
 
-use super::programs::{Program, Ptr, Rng, Step, Wrong, BAD_MAPS};
+use super::programs::{Message, Program, Ptr, Rng, Step, Wrong, BAD_MAPS, WRONG_CALLS};
 
 /// Boots per ticket in one verification.
 pub const CASES: usize = 8;
@@ -9,7 +9,7 @@ pub const CASES: usize = 8;
 pub const READY: &str = "sdb-os: ready";
 
 /// The tickets that exist so far.
-pub const TITLES: [&str; 8] = [
+pub const TITLES: [&str; 11] = [
     "Boot and list the bundle",
     "Run programs one after the other",
     "A wrong access stops only its program",
@@ -18,6 +18,9 @@ pub const TITLES: [&str; 8] = [
     "Programs that sleep",
     "Start a copy and wait for it",
     "Memory on request",
+    "Messages",
+    "Shared memory",
+    "A partner that dies",
 ];
 
 #[derive(Debug, Clone)]
@@ -215,10 +218,8 @@ fn parent(rng: &mut Rng, deepest: u64) -> Vec<Step> {
 /// Ticket 7. New areas come first and holes last, so no new area can land in a
 /// hole that is tested afterwards.
 fn mapper(rng: &mut Rng) -> Vec<Step> {
-    const PAGE: u64 = 4096;
     let mut steps = Vec::new();
-    // The protection of each page; `None` once it is given back.
-    let mut areas: Vec<Vec<Option<u64>>> = Vec::new();
+    let mut areas: Vec<Pages> = Vec::new();
     for slot in 0..rng.range(1, 3) {
         let any = rng.range(1, 150_000);
         let len = rng.pick(&[1, 4095, 4096, 4097, 65_536, any, any, any]);
@@ -289,44 +290,233 @@ fn mapper(rng: &mut Rng) -> Vec<Step> {
             _ => {}
         }
         // Everything that is still readable has kept its contents.
-        let pages = &areas[slot as usize];
-        let readable = |p: &Option<u64>| p.is_some_and(|p| p & 1 == 1);
-        if let Some(first) = pages.iter().position(readable) {
-            let n = pages[first..].iter().take_while(|p| readable(p)).count() as u64;
-            steps.push(Step::Sum {
-                slot,
-                at: first as u64 * PAGE,
-                len: n * PAGE,
-            });
-        }
+        steps.extend(look(slot, &areas[slot as usize]));
     }
     // Half the programs end by touching a page they may not touch.
     if rng.range(0, 1) == 0 {
-        let mut wrong: Vec<Step> = Vec::new();
-        for (slot, pages) in areas.iter().enumerate() {
-            for (i, prot) in pages.iter().enumerate() {
-                let (slot, at) = (slot as u64, i as u64 * PAGE + rng.range(0, PAGE - 1));
-                match prot {
-                    None | Some(0) => wrong.push(Step::Reach {
-                        slot,
-                        at,
-                        write: rng.range(0, 1) == 0,
-                    }),
-                    Some(1) => wrong.push(Step::Reach {
-                        slot,
-                        at,
-                        write: true,
-                    }),
-                    _ => {}
-                }
+        steps.extend(forbidden_page(rng, &areas));
+    }
+    steps
+}
+
+/// The protection of each page of an area; `None` once it is given back.
+type Pages = Vec<Option<u64>>;
+const PAGE: u64 = 4096;
+
+/// Read the first readable run of pages.
+fn look(slot: u64, pages: &Pages) -> Option<Step> {
+    let readable = |p: &Option<u64>| p.is_some_and(|p| p & 1 == 1);
+    let first = pages.iter().position(readable)?;
+    let n = pages[first..].iter().take_while(|p| readable(p)).count() as u64;
+    Some(Step::Sum {
+        slot,
+        at: first as u64 * PAGE,
+        len: n * PAGE,
+    })
+}
+
+/// Touch a page in a way that ends the program.
+fn forbidden_page(rng: &mut Rng, areas: &[Pages]) -> Option<Step> {
+    let mut wrong: Vec<Step> = Vec::new();
+    for (slot, pages) in areas.iter().enumerate() {
+        for (i, prot) in pages.iter().enumerate() {
+            let (slot, at) = (slot as u64, i as u64 * PAGE + rng.range(0, PAGE - 1));
+            match prot {
+                None | Some(0) => wrong.push(Step::Reach {
+                    slot,
+                    at,
+                    write: rng.range(0, 1) == 0,
+                }),
+                Some(1) => wrong.push(Step::Reach {
+                    slot,
+                    at,
+                    write: true,
+                }),
+                _ => {}
             }
         }
-        if !wrong.is_empty() {
-            let i = rng.range(0, wrong.len() as u64 - 1) as usize;
-            steps.push(wrong.swap_remove(i));
+    }
+    if wrong.is_empty() {
+        return None;
+    }
+    let i = rng.range(0, wrong.len() as u64 - 1) as usize;
+    Some(wrong.swap_remove(i))
+}
+
+/// Ticket 9. Slots 0 and 1 are shared, the last one is private; parent and
+/// child write in turn, because the parent waits for each child.
+fn sharer(rng: &mut Rng) -> Vec<Step> {
+    let mut steps = Vec::new();
+    if rng.range(0, 2) == 0 {
+        steps.push(Step::Relay {
+            rounds: rng.range(10, 400),
+            seed: rng.draw(),
+        });
+    }
+    if rng.range(0, 3) == 0 {
+        // More than the machine has, if it is not given back.
+        steps.push(Step::ChurnShared {
+            len: rng.range(900 << 10, 1 << 20),
+            times: rng.range(80, 100),
+        });
+    }
+    let mut areas: Vec<Pages> = Vec::new();
+    let shared = rng.range(1, 2);
+    for slot in 0..=shared {
+        let any = rng.range(1, 60_000);
+        let len = rng.pick(&[1, 4096, 4097, any, any, any]);
+        let prot = 3;
+        steps.push(if slot < shared {
+            Step::Share { slot, len }
+        } else {
+            Step::Map { slot, len, prot }
+        });
+        areas.push(vec![Some(prot); len.div_ceil(PAGE) as usize]);
+    }
+    for _ in 0..rng.range(2, 3) {
+        // Often nobody has touched the page before the child does.
+        if rng.range(0, 1) == 0 {
+            steps.extend(change(rng, &mut areas, false));
+        }
+        let mut mine = areas.clone();
+        let mut child = Vec::new();
+        for _ in 0..rng.range(1, 3) {
+            child.extend(change(rng, &mut mine, true));
+        }
+        if rng.range(0, 3) == 0 {
+            let mut inner = change(rng, &mut mine.clone(), true);
+            inner.push(exit(rng));
+            child.push(Step::Child(inner));
+            child.extend(look(0, &mine[0]));
+        }
+        let last = (rng.range(0, 2) == 0).then(|| forbidden_page(rng, &mine));
+        child.push(last.flatten().unwrap_or_else(|| exit(rng)));
+        steps.push(Step::Child(child));
+        for (slot, pages) in areas.iter().enumerate() {
+            steps.extend(look(slot as u64, pages));
         }
     }
     steps
+}
+
+/// One change to one area of a program, and a look at the result.
+fn change(rng: &mut Rng, areas: &mut [Pages], child: bool) -> Vec<Step> {
+    let slot = rng.range(0, areas.len() as u64 - 1);
+    let pages = &mut areas[slot as usize];
+    let from = rng.range(0, pages.len() as u64 - 1);
+    let to = rng.range(from + 1, (from + 6).min(pages.len() as u64));
+    let (at, len) = (from * PAGE, (to - from) * PAGE);
+    let range = from as usize..to as usize;
+    let mut steps: Vec<Step> = Vec::new();
+    // What the others wrote is there before this program writes.
+    if child {
+        steps.extend(look(slot, pages));
+    }
+    let all = |want: fn(u64) -> bool| pages[range.clone()].iter().all(|p| p.is_some_and(want));
+    match rng.range(0, 7) {
+        0 => {
+            steps.push(Step::Unmap { slot, at, len });
+            pages[range].fill(None);
+        }
+        1 | 2 if all(|_| true) => {
+            let prot = rng.pick(&[0, 1, 1, 3]);
+            steps.push(Step::Protect {
+                slot,
+                at,
+                len,
+                prot,
+            });
+            pages[range].fill(Some(prot));
+        }
+        _ if all(|p| p == 3) => steps.push(Step::Fill {
+            slot,
+            at,
+            len,
+            seed: rng.draw() | 1,
+        }),
+        _ => {}
+    }
+    steps.extend(look(slot, &areas[slot as usize]));
+    steps
+}
+
+/// Tickets 8 and 10: programs that talk to their children.
+fn talker(rng: &mut Rng, dying: bool) -> Vec<Step> {
+    (0..rng.range(2, 4))
+        .map(|_| {
+            let (v, how) = (rng.draw(), rng.range(0, 3));
+            // Contents, and buffers that begin anywhere in a page.
+            let (x, y) = (rng.range(0, 3900), rng.range(8192, 12_200));
+            Step::Message(if dying {
+                match rng.range(0, 6) {
+                    0 | 1 => {
+                        let count = rng.range(1, 6);
+                        Message::Crash {
+                            count,
+                            at: rng.range(0, count - 1),
+                            how,
+                            v,
+                        }
+                    }
+                    2 | 3 => Message::Gone {
+                        kind: rng.range(0, 5),
+                        how,
+                    },
+                    4 | 5 => Message::Abandoned {
+                        k: rng.range(2, 4),
+                        take: rng.range(0, 1) == 0,
+                        how,
+                    },
+                    _ => Message::Later { v, how },
+                }
+            } else {
+                match rng.range(0, 7) {
+                    0 | 1 => Message::Requests {
+                        chain: rng.range(0, 1) == 0,
+                        count: rng.range(1, 12),
+                        v,
+                        x,
+                        y,
+                    },
+                    2 | 3 => Message::Clients {
+                        k: rng.range(2, 4),
+                        each: rng.range(1, 4),
+                        v,
+                    },
+                    4 | 5 => {
+                        // 40 ms between two of them, so their order is certain.
+                        let mut naps: Vec<u64> = (0..rng.range(2, 4)).map(|i| 5 + 40 * i).collect();
+                        rng.shuffle(&mut naps);
+                        let mut order: Vec<usize> = (0..naps.len()).collect();
+                        rng.shuffle(&mut order);
+                        if rng.range(0, 1) == 0 {
+                            order.clear();
+                        }
+                        Message::Queue {
+                            late: rng.pick(&[0, 40 * naps.len() as u64 + 60]),
+                            naps,
+                            order,
+                            v,
+                        }
+                    }
+                    6 => {
+                        let len = rng.range(2, 4096);
+                        Message::Cut {
+                            len,
+                            room: rng.range(0, len - 1),
+                            v,
+                        }
+                    }
+                    _ => {
+                        let mut kinds: Vec<u64> = (0..WRONG_CALLS.len() as u64).collect();
+                        rng.shuffle(&mut kinds);
+                        kinds.truncate(rng.range(3, 6) as usize);
+                        Message::Wrongs { kinds, v }
+                    }
+                }
+            })
+        })
+        .collect()
 }
 
 fn exit(rng: &mut Rng) -> Step {
@@ -450,9 +640,9 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
             }
         }
     } else {
-        // Ticket 6 side by side: fewer programs, each with fewer children, so
+        // Tickets 6 and 8-10 side by side: fewer programs, each with fewer children, so
         // that a boot stays within the memory its prompt promises.
-        let side_by_side = ticket == 6 && n > 4;
+        let side_by_side = matches!(ticket, 6 | 8..=10) && n > 4;
         for _ in 0..rng.range(2, if side_by_side { 3 } else { 5 }) {
             let mut steps: Vec<Step> = Vec::new();
             if ticket == 5 {
@@ -461,6 +651,10 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
                 steps = parent(rng, if side_by_side { 2 } else { 3 });
             } else if ticket == 7 {
                 steps = mapper(rng);
+            } else if ticket == 9 {
+                steps = sharer(rng);
+            } else if ticket == 8 || ticket == 10 {
+                steps = talker(rng, ticket == 10);
             } else if ticket == 4 {
                 // A line at once, then at least 40 ms of work. With slices of
                 // up to 10 ms every program prints its first line in its first
@@ -504,7 +698,7 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
     let order = match (ticket, n) {
         (4, _) => Order::Share,
         (5, 1..) => Order::Wake,
-        (6, 5..) => Order::Free,
+        (6 | 8..=10, 5..) => Order::Free,
         _ => Order::Turn,
     };
     let init = if order != Order::Turn {
