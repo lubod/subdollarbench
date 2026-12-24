@@ -666,10 +666,11 @@ impl SandboxManager {
         }
         let allow = EGRESS_ALLOWLIST.join(",");
         let mut cmd = std::process::Command::new("docker");
+        // R141 M1: no `--rm`. A sidecar that dies stays until the run's
+        // cleanup, so its exit state and last lines can be saved.
         cmd.args([
             "run",
             "-d",
-            "--rm",
             "--label",
             &format!("sdb.run={}", self.instance_id),
             "--label",

@@ -4,22 +4,29 @@ Env ALLOWLIST (comma hosts); the default is the .47 model API only
 (R81 F2: no registries, no GitHub).
 NO_PROXY semantics: client-side (agent env); this proxy 403s anything off-list.
 """
-import gzip
 import http.client
 import ipaddress
 import json
 import os
+import re
+import select
 import socket
+import sys
 import threading
 import urllib.parse
 import uuid
+import zlib
 
 PORT = int(__import__("sys").argv[1]) if len(__import__("sys").argv) > 1 else 3128
-ALLOW = set(
-    os.environ
+# R141 M2: a blank entry is not a host. "" used to match every name that ends
+# in a dot, so an empty ALLOWLIST opened the filter instead of closing it.
+ALLOW = {
+    a.strip().lower()
+    for a in os.environ
     .get("ALLOWLIST", "openrouter.ai,api.openrouter.ai")
     .split(",")
-)
+    if a.strip()
+}
 # R85 F1: the run's billing proxy lives in this sidecar. The agent's
 # baseURL is http://egress-proxy:<port>/api/v1; a request on that path
 # (origin-form or absolute-form) is forwarded to the upstream over TLS
@@ -40,45 +47,180 @@ BILL_LOCK = threading.Lock()
 # R108 S3: a test-only door for a loopback CONNECT tunnel. Production never
 # sets it; without it a loopback/private address is refused.
 TEST_LOOPBACK = os.environ.get("SDB_PROXY_TEST_LOOPBACK") == "1"
+# R141 M1: the sidecar has 64 processes and 128 MB (src/sandbox/docker.rs).
+# Each handler is one thread and a tunnel adds one; a connection past the
+# limit waits in the listen queue instead of being dropped.
+MAX_HANDLERS = 40
+MAX_TUNNELS = 8
+SLOTS = threading.BoundedSemaphore(MAX_HANDLERS)
+TUNNELS = threading.BoundedSemaphore(MAX_TUNNELS)
+# R141 M2: the largest turn on `.56` was 1.19 M tokens, about 6 MB of text.
+MAX_BODY = 16 * 1024 * 1024
+# Request bodies held at once, over all handlers.
+BODY_BUDGET = 48 * 1024 * 1024
+# What the bill reader keeps of one line, or of a body that is not a stream.
+KEEP = 1024 * 1024
+EDGE = 64 * 1024
+# A relayed (not billed) answer that must be held whole.
+MAX_RELAY = 8 * 1024 * 1024
+# How long one end of a tunnel may stay open and silent after the other
+# end closed.
+HALF_CLOSE_SECS = 10
 
 
-def billing_record(body, status, request_model, encoding=""):
-    # R108 S3: a gzip response's usage is inside the compressed bytes; the
-    # client still receives the compressed body.
-    raw = body
-    if "gzip" in (encoding or "").lower():
+def note(text):
+    """One line in the container's log. Never a header, a body or an
+    exception's text: any of them may hold the key."""
+    try:
+        sys.stderr.write(text + "\n")
+        sys.stderr.flush()
+    except OSError:
+        pass
+
+
+class Budget:
+    """R141 M1: a bound on the bytes of request bodies held at once."""
+
+    def __init__(self, total):
+        self.free = total
+        self.cond = threading.Condition()
+
+    def take(self, n, timeout):
+        with self.cond:
+            if not self.cond.wait_for(lambda: self.free >= n, timeout):
+                return False
+            self.free -= n
+            return True
+
+    def give(self, n):
+        with self.cond:
+            self.free += n
+            self.cond.notify_all()
+
+
+BODIES = Budget(BODY_BUDGET)
+
+
+class BillReader:
+    """R141 M1: reads one response's {id, model, cost} as it streams past.
+
+    It holds one line at a time (or a body that is not a stream, up to KEEP),
+    so the size of an answer does not decide the sidecar's memory. The values
+    are the ones the whole-body parse gave: the first id, the first model and
+    the last `usage.cost`.
+    """
+
+    def __init__(self, encoding=""):
+        # R108 S3: a gzip response's usage is inside the compressed bytes;
+        # the client still receives the compressed body.
+        self.unzip = (zlib.decompressobj(31)
+                      if "gzip" in (encoding or "").lower() else None)
+        self.id = None
+        self.model = None
+        self.cost = None
+        self.line = bytearray()   # the current line, up to KEEP bytes
+        self.line_tail = bytearray()  # its last bytes, once it is longer
+        self.other = bytearray()  # lines that are not `data:`, up to KEEP
+        self.other_tail = bytearray()
+        self.stream = False
+
+    def feed(self, chunk):
+        if self.unzip is None:
+            self._bytes(chunk)
+            return
         try:
-            raw = gzip.decompress(body)
-        except OSError:
-            raw = body
-    text = raw.decode("utf-8", "replace")
-    values = []
-    for line in text.splitlines():
-        if not line.startswith("data: "):
-            continue
-        chunk = line[6:].strip()
-        if chunk == "[DONE]":
-            continue
-        try:
-            values.append(json.loads(chunk))
-        except Exception:
-            continue
-    if not values:
-        try:
-            one = json.loads(text)
-        except Exception:
-            one = None
-        if isinstance(one, dict):
-            values.append(one)
-    record = {"id": None, "model": None, "cost": None, "status": status}
-    for v in values:
-        record["id"] = record["id"] or v.get("id")
-        record["model"] = record["model"] or v.get("model")
+            # At most 64 KB at a time: a small answer can unpack to a big one.
+            data = self.unzip.decompress(chunk, 65536)
+            while data:
+                self._bytes(data)
+                data = self.unzip.decompress(self.unzip.unconsumed_tail, 65536)
+        except zlib.error:
+            self.unzip = None
+
+    @staticmethod
+    def _add(head, tail, data):
+        room = KEEP - len(head)
+        if room > 0:
+            head += data[:room]
+            data = data[room:]
+        if data:
+            tail += data
+            if len(tail) > EDGE:
+                del tail[:-EDGE]
+
+    def _bytes(self, data):
+        start = 0
+        while True:
+            end = data.find(b"\n", start)
+            if end < 0:
+                self._add(self.line, self.line_tail, data[start:])
+                return
+            self._add(self.line, self.line_tail, data[start:end])
+            self._end_line()
+            start = end + 1
+
+    def _end_line(self):
+        line, tail = self.line, self.line_tail
+        self.line, self.line_tail = bytearray(), bytearray()
+        if line.startswith(b"data: "):
+            # Only a line that can still change the record is parsed.
+            if tail:
+                self._scan(line, tail)
+            elif (not self.id or not self.model
+                    or b'"usage"' in line):
+                try:
+                    self._value(json.loads(line[6:].strip()))
+                except (ValueError, RecursionError):
+                    pass
+        elif not self.stream and (line or tail):
+            self._add(self.other, self.other_tail, line)
+            self._add(self.other, self.other_tail, tail or b"\n")
+
+    def _value(self, v):
+        if not isinstance(v, dict):
+            return
+        self.stream = True
+        self.id = self.id or v.get("id")
+        self.model = self.model or v.get("model")
         usage = v.get("usage")
-        if isinstance(usage, dict) and isinstance(usage.get("cost"), (int, float)):
-            record["cost"] = usage["cost"]
-    record["model"] = record["model"] or request_model
-    return record
+        if isinstance(usage, dict) and isinstance(
+                usage.get("cost"), (int, float)):
+            self.cost = usage["cost"]
+
+    def _scan(self, head, tail):
+        """A value too long to hold: its first fields and its `usage`. Quotes
+        inside a JSON string are escaped, so text cannot pass for a field."""
+        if len(tail) < EDGE:
+            # Nothing was dropped between the two: `usage` may sit on the cut.
+            tail = head[-EDGE:] + tail
+        head = bytes(head[:EDGE])
+        for name in ("id", "model"):
+            m = re.search(rb'"%s"\s*:\s*"([^"\\]+)"' % name.encode(), head)
+            if m and not getattr(self, name):
+                setattr(self, name, m.group(1).decode("utf-8", "replace"))
+        usage = tail.rfind(b'"usage"')
+        if usage >= 0:
+            m = re.search(rb'"cost"\s*:\s*([0-9][0-9.eE+-]*)',
+                          bytes(tail[usage:]))
+            if m:
+                try:
+                    self.cost = float(m.group(1))
+                except ValueError:
+                    pass
+
+    def record(self, status, request_model):
+        if self.line or self.line_tail:
+            self._end_line()
+        if not self.stream and self.other:
+            if self.other_tail:
+                self._scan(self.other, self.other_tail)
+            else:
+                try:
+                    self._value(json.loads(self.other))
+                except (ValueError, RecursionError):
+                    pass
+        return {"id": self.id, "model": self.model or request_model,
+                "cost": self.cost, "status": status}
 
 
 def billing_path(target):
@@ -124,29 +266,92 @@ def allowed(host, port):
     return any(h == a or h.endswith("." + a) for a in ALLOW)
 
 
-def public_ip(host):
-    """R108 S3: resolve an allowlisted host to a public address. A DNS
+def public_ips(host):
+    """R108 S3: resolve an allowlisted host to its public addresses. A DNS
     answer in a private, loopback, link-local (metadata), reserved,
     multicast or unspecified range is refused; the connection uses the
-    checked address, so a rebinding answer cannot swap it."""
+    checked addresses, so a rebinding answer cannot swap them."""
     try:
         infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except OSError:
-        return None
-    if not infos:
-        return None
+        return []
+    ips = []
     for info in infos:
         ip = info[4][0]
         try:
             a = ipaddress.ip_address(ip)
         except ValueError:
-            return None
-        if TEST_LOOPBACK and a.is_loopback:
-            continue
-        if (a.is_private or a.is_loopback or a.is_link_local
+            return []
+        if not (TEST_LOOPBACK and a.is_loopback) and (
+                a.is_private or a.is_loopback or a.is_link_local
                 or a.is_reserved or a.is_multicast or a.is_unspecified):
-            return None
-    return infos[0][4][0]
+            return []
+        if ip not in ips:
+            ips.append(ip)
+    return ips
+
+
+def connect_any(ips, port):
+    """R141 M2: the first address that answers. A host without an IPv6 route
+    used to fail on the IPv6 address and never try the IPv4 one."""
+    last = OSError("no address")
+    for ip in ips[:4]:
+        try:
+            return socket.create_connection((ip, port), timeout=15)
+        except OSError as exc:
+            last = exc
+    raise last
+
+
+def refuse(client, status, text):
+    """A short answer to a request that is not forwarded."""
+    client.sendall(("HTTP/1.1 %s\r\nContent-Type: text/plain\r\n"
+                    "Content-Length: %d\r\nConnection: close\r\n\r\n%s"
+                    % (status, len(text), text)).encode("latin1"))
+
+
+class BadBody(Exception):
+    """A request body that is malformed, cut short or too large."""
+
+
+def read_exact(client, buf, need):
+    while len(buf) < need:
+        chunk = client.recv(65536)
+        if not chunk:
+            raise BadBody("400 Bad Request")
+        buf += chunk
+
+
+def read_chunked(client, raw):
+    # R108 S3: a chunked request body is read and de-chunked before it is
+    # forwarded (and before the request model is read).
+    raw = bytearray(raw)
+    body = bytearray()
+    while True:
+        while b"\r\n" not in raw:
+            if len(raw) > 4096:
+                raise BadBody("400 Bad Request")
+            read_exact(client, raw, len(raw) + 1)
+        line, _, raw = raw.partition(b"\r\n")
+        size = chunk_size(line)
+        if size is None:
+            raise BadBody("400 Bad Request")
+        if len(body) + size > MAX_BODY:
+            raise BadBody("413 Content Too Large")
+        if size == 0:
+            return body
+        read_exact(client, raw, size + 2)
+        body += raw[:size]
+        del raw[:size + 2]
+
+
+def chunk_size(line):
+    """R141 M2: a chunk's size, or None. `int` alone also takes a sign, and
+    a negative size sent the reader backwards through its buffer."""
+    text = bytes(line).split(b";")[0].strip()
+    if not re.fullmatch(rb"[0-9a-fA-F]{1,16}", text):
+        return None
+    return int(text, 16)
 
 
 def handle_billing(client, head, method, path):
@@ -162,52 +367,50 @@ def handle_billing(client, head, method, path):
             break
         k, _, v = ln.partition(":")
         headers[k.strip().lower()] = v.strip()
-    if "chunked" in headers.get("transfer-encoding", "").lower():
-        # R108 S3: a chunked request body is read and de-chunked before it
-        # is forwarded (and before the request model is read).
-        raw = body
-        body = bytearray()
-        while True:
-            while b"\r\n" not in raw:
-                chunk = client.recv(65536)
-                if not chunk:
-                    break
-                raw += chunk
-            if not raw:
-                break
-            line, _, raw = raw.partition(b"\r\n")
-            try:
-                size = int(line.split(b";")[0].strip(), 16)
-            except ValueError:
-                break
-            need = size + 2
-            while len(raw) < need:
-                chunk = client.recv(65536)
-                if not chunk:
-                    break
-                raw += chunk
-            body += raw[:size]
-            raw = raw[need:]
-            if size == 0:
-                break
-        body = bytes(body)
-    else:
+    chunked = "chunked" in headers.get("transfer-encoding", "").lower()
+    clen = 0
+    if not chunked:
         try:
-            clen = int(headers.get("content-length") or 0)
+            clen = max(0, int(headers.get("content-length") or 0))
         except ValueError:
             clen = 0
-        while len(body) < clen:
-            chunk = client.recv(min(65536, clen - len(body)))
-            if not chunk:
-                break
-            body += chunk
-    request_model = None
-    if method == "POST" and body:
-        try:
-            request_model = json.loads(
-                body.decode("utf-8", "replace")).get("model")
-        except Exception:
-            request_model = None
+    if clen > MAX_BODY:
+        note("refused: a request body of %d bytes" % clen)
+        refuse(client, "413 Content Too Large", "request body too large")
+        return
+    held = MAX_BODY if chunked else clen
+    if not BODIES.take(held, 60):
+        note("refused: no room for a request body")
+        refuse(client, "503 Service Unavailable", "proxy busy")
+        return
+    try:
+        if chunked:
+            body = read_chunked(client, body)
+            # Its size is known now; the rest of the room is free again.
+            BODIES.give(held - len(body))
+            held = len(body)
+        else:
+            body = bytearray(body)
+            read_exact(client, body, clen)
+        forward_billed(client, method, path, headers, body)
+    except BadBody as exc:
+        note("refused: %s" % exc)
+        refuse(client, str(exc), "bad request body")
+    finally:
+        BODIES.give(held)
+
+
+def request_model_of(method, body):
+    """The request's model, for an answer that names none."""
+    if method != "POST" or not body:
+        return None
+    try:
+        return json.loads(body.decode("utf-8", "replace")).get("model")
+    except Exception:
+        return None
+
+
+def forward_billed(client, method, path, headers, body):
     marker = ""
     if BILL_OPEN:
         marker = os.path.join(BILL_OPEN, "%d-%s" % (os.getpid(), uuid.uuid4().hex))
@@ -225,11 +428,8 @@ def handle_billing(client, head, method, path):
     else:
         conn = http.client.HTTPConnection(
             UP.hostname, UP.port or 80, timeout=180)
-    resp_body = bytearray()
+    bill = BillReader()
     status = 502
-    reason = "Bad Gateway"
-    ctype = "text/plain"
-    cenc = ""
     headers_sent = False
     client_ok = True
 
@@ -251,6 +451,7 @@ def handle_billing(client, head, method, path):
         reason = resp.reason or "OK"
         ctype = resp.getheader("Content-Type") or "application/json"
         cenc = resp.getheader("Content-Encoding")
+        bill = BillReader(cenc)
         # R87 F1: forward the status line and headers at once, then each
         # body chunk as it arrives (SSE or chunked or close-delimited),
         # never buffering the whole answer.
@@ -273,29 +474,30 @@ def handle_billing(client, head, method, path):
                 break
             if not chunk:
                 break
-            resp_body += chunk
+            bill.feed(chunk)
             send_client(chunk)
     except Exception as exc:
         if not headers_sent:
             status = 502
-            reason = "Bad Gateway"
-            ctype = "text/plain"
-            resp_body += ("billing proxy error: %s" % exc).encode()
             send_client(
                 ("HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\n"
                  "Connection: close\r\n\r\n").encode("latin1")
-                + bytes(resp_body))
+                + ("billing proxy error: %s" % exc).encode())
+        note("upstream: %s after the headers: %s"
+             % (type(exc).__name__, headers_sent))
     finally:
         conn.close()
     if method == "POST":
-        record = billing_record(bytes(resp_body), status, request_model, cenc)
+        record = bill.record(status, None)
+        if not record["model"]:
+            record["model"] = request_model_of(method, body)
         # R108 S3: handler threads share the log; one lock per append.
         with BILL_LOCK:
             try:
                 with open(BILL_LOG, "a") as f:
                     f.write(json.dumps(record) + "\n")
-            except OSError:
-                pass
+            except OSError as exc:
+                note("the bill was not written: errno %s" % exc.errno)
     if marker:
         try:
             os.remove(marker)
@@ -303,21 +505,58 @@ def handle_billing(client, head, method, path):
             pass
 
 
-def pipe(a, b):
+def pipe(a, b, ended):
+    """Copy a to b until a ends, then end b's input. Once the other direction
+    has ended too, HALF_CLOSE_SECS of silence end this one, or a peer that
+    never closes would hold the tunnel for good. While both are open there is
+    no idle limit."""
+    quiet = 0
     try:
-        while True:
+        while quiet < HALF_CLOSE_SECS:
+            if not select.select([a], [], [], 1)[0]:
+                quiet = quiet + 1 if ended.is_set() else 0
+                continue
+            quiet = 0
             d = a.recv(65536)
             if not d:
                 break
             b.sendall(d)
-    except OSError:
+    except (OSError, ValueError):
         pass
     finally:
+        ended.set()
         for s in (a, b):
             try:
                 s.shutdown(socket.SHUT_WR)
             except OSError:
                 pass
+
+
+def tunnel(client, ips, port):
+    if not TUNNELS.acquire(blocking=False):
+        note("refused: %d tunnels are open" % MAX_TUNNELS)
+        refuse(client, "503 Service Unavailable", "too many tunnels")
+        return
+    upstream = None
+    try:
+        upstream = connect_any(ips, port)
+        # R108 S3: the 60 s header-read guard must not time out an idle
+        # tunnel. `pipe` reads only what is ready, so this limit is for a
+        # peer that takes nothing.
+        client.settimeout(60)
+        upstream.settimeout(60)
+        ended = threading.Event()
+        client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        back = threading.Thread(
+            target=pipe, args=(upstream, client, ended), daemon=True)
+        back.start()
+        pipe(client, upstream, ended)
+        back.join()
+    finally:
+        # R141 M2: also when the client is gone before the 200 is sent.
+        if upstream is not None:
+            upstream.close()
+        TUNNELS.release()
 
 
 def handle(client):
@@ -361,26 +600,15 @@ def handle(client):
             client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nFORBIDDEN")
             client.close()
             return
-        ip = public_ip(up_host)
-        if ip is None:
+        ips = public_ips(up_host)
+        if not ips:
             client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nFORBIDDEN")
             client.close()
             return
         if method.upper() == "CONNECT":
-            upstream = socket.create_connection((ip, up_port), timeout=15)
-            # R108 S3: the 60 s header-read guard must not time out an idle
-            # tunnel; clear it on both ends before the pipe.
-            client.settimeout(None)
-            upstream.settimeout(None)
-            client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            t1 = threading.Thread(target=pipe, args=(client, upstream), daemon=True)
-            t2 = threading.Thread(target=pipe, args=(upstream, client), daemon=True)
-            t1.start()
-            t2.start()
-            t1.join()
-            t2.join()
+            tunnel(client, ips, up_port)
         else:
-            upstream = socket.create_connection((ip, up_port), timeout=15)
+            upstream = connect_any(ips, up_port)
             upstream.sendall(head)
             resp_head = b""
             upstream.settimeout(30)
@@ -427,12 +655,14 @@ def handle(client):
                         if not raw:
                             break
                         ln, _, rest = raw.partition(b"\r\n")
-                        try:
-                            size = int(ln.split(b";")[0].strip(), 16)
-                        except ValueError:
-                            raw = rest
-                            continue
+                        size = chunk_size(ln)
+                        if size is None:
+                            # R141 M2: not a chunk stream (any more).
+                            break
                         need = len(ln) + 2 + size + 2
+                        if len(body) + need > MAX_RELAY:
+                            note("cut: a relayed answer over the limit")
+                            break
                         while len(raw) < need:
                             chunk = upstream.recv(65536)
                             if not chunk:
@@ -451,11 +681,8 @@ def handle(client):
                     raw = body
                     while raw:
                         ln, _, rest = raw.partition(b"\r\n")
-                        try:
-                            size = int(ln.split(b";")[0].strip(), 16)
-                        except ValueError:
-                            break
-                        if size == 0:
+                        size = chunk_size(ln)
+                        if not size:
                             break
                         payload += rest[:size]
                         raw = rest[size + 2:]
@@ -463,7 +690,7 @@ def handle(client):
                     hlines.append("Content-Length: %d" % len(payload))
                     resp = ("\r\n".join(hlines) + "\r\n\r\n").encode("latin1") + payload
                 elif clen is not None:
-                    need = clen - len(buffered)
+                    need = min(clen, MAX_RELAY) - len(buffered)
                     while need > 0:
                         try:
                             chunk = upstream.recv(min(65536, need))
@@ -477,8 +704,7 @@ def handle(client):
                 else:
                     # No framing: read until close with a hard cap (agents
                     # fetch manifests, not streams).
-                    cap = 8 * 1024 * 1024
-                    while len(body) < cap:
+                    while len(body) < MAX_RELAY:
                         try:
                             chunk = upstream.recv(65536)
                         except OSError:
@@ -494,26 +720,39 @@ def handle(client):
             except OSError:
                 pass
             upstream.close()
-    except Exception:
-        pass
+    except Exception as exc:
+        note("handler: %s" % type(exc).__name__)
     finally:
         client.close()
+
+
+def serve(client):
+    try:
+        handle(client)
+    finally:
+        SLOTS.release()
 
 
 srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 srv.bind(("0.0.0.0", PORT))
-srv.listen(64)
+srv.listen(256)
+note("listening on %d" % PORT)
 while True:
     # R93 G4: one bad connection (or a failed thread start) must not kill
     # the sidecar, or the run's bill and the whole session are lost.
+    # R141 M1: a free handler first, then a connection for it.
+    SLOTS.acquire()
     try:
         c, _ = srv.accept()
     except OSError:
+        SLOTS.release()
         continue
     try:
-        threading.Thread(target=handle, args=(c,), daemon=True).start()
-    except Exception:
+        threading.Thread(target=serve, args=(c,), daemon=True).start()
+    except Exception as exc:
+        SLOTS.release()
+        note("no handler thread: %s" % type(exc).__name__)
         try:
             c.close()
         except OSError:
