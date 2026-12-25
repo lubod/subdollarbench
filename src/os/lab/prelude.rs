@@ -168,7 +168,9 @@ pub fn holes(name: &[u8], times: usize, v: usize) -> usize {
     for t in 0..times {
         if open(9, name, 0xc2) < 0 { return 100_000 + t }
         let end = 1_000_000 + t * 8; seek(9, end as isize, 0); let x = [t + 1]; if sys(64, fd(9), x.as_ptr() as usize, 8) != 8 { bad += 1 }
-        // Where the last file had data, this one has none.
+        // Nothing of the last file is left: neither in a page that this one uses
+        // too, nor where only that one had data.
+        seek(9, end as isize - 1000, 0); if sys(63, fd(9), big(0), 1000) != 1000 || dirty(big(0), 1000) != 0 { bad += 10 }
         seek(9, before as isize, 0); if sys(63, fd(9), big(0), 200) != 200 || dirty(big(0), 200) != 0 { bad += 10 }
         before = (v >> t % 40) % 900_000; seek(9, before as isize, 0); if put(9, 0, 200, v | 1) != 200 { bad += 100 }
         seek(9, -8, 2); let mut y = [0usize]; if sys(63, fd(9), y.as_mut_ptr() as usize, 8) != 8 || black_box(y)[0] != t + 1 { bad += 1000 }

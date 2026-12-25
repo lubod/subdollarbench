@@ -739,12 +739,20 @@ fn r144_p7_no_program_looks_at_a_place_linux_leaves_open() {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r144_p6_proof_linux_agrees_with_itself() {
-    let mut said = Vec::new();
-    for run in 0..2 {
-        let exam = Exam::new(&format!("proof-again{run}"), "again", &[5, 6, 7, 8, 9, 10]).unwrap();
-        said.push(exam.lab.linux(&exam.work).unwrap());
+    agrees(&[5, 6, 7, 8, 9, 10]);
+}
+fn agrees(tickets: &[u32]) {
+    let [one, two, other] = ["again", "again", "another"].map(|seed| {
+        let exam = Exam::new("proof-again", seed, tickets).unwrap();
+        exam.lab.linux(&exam.work).unwrap()
+    });
+    assert!(one == two, "Linux gave two different answers");
+    for (t, ticket) in tickets.iter().enumerate() {
+        assert!(
+            one[t] != other[t],
+            "ticket {ticket}: no change with the seed"
+        );
     }
-    assert!(said[0] == said[1], "Linux gave two different answers");
 }
 
 /// R144 P6, R145: a boot keeps the promise of its prompt: at most 30 programs
@@ -1264,4 +1272,12 @@ fn r146_s5_proof_bugs_of_ticket_13_second() {
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r146_s5_proof_bugs_of_ticket_13_third() {
     none_missed(13, &PIPING[10..]);
+}
+
+/// R146 S5: Linux and the twins answer tickets 11-13 the same way twice, and
+/// differently for another seed.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r146_s5_proof_linux_agrees_with_itself() {
+    agrees(&[11, 12, 13]);
 }
