@@ -527,6 +527,7 @@ fn r143_o4_the_planted_bugs_apply() {
         .chain(&TALKING)
         .chain(&CONSOLE)
         .chain(&FILES)
+        .chain(&PIPING)
         .copied()
     {
         assert_eq!(source.matches(good).count(), 1, "{bug}");
@@ -750,7 +751,7 @@ fn r144_p6_proof_linux_agrees_with_itself() {
 /// at the same time.
 #[test]
 fn r144_p6_a_boot_never_has_too_many_programs() {
-    use programs::{Message, Step};
+    use programs::{Flow, Message, Step};
     fn most(steps: &[Step]) -> u64 {
         let children = steps.iter().map(|s| match s {
             Step::Child(inner) => most(inner),
@@ -766,11 +767,19 @@ fn r144_p6_a_boot_never_has_too_many_programs() {
                 _ => 1,
             },
             Step::Appenders { k, .. } => *k,
+            Step::Flow(f) => match f {
+                Flow::Records { k, .. } => *k,
+                Flow::Ends { naps, .. } => naps.len() as u64,
+                Flow::Sieve { max } => {
+                    1 + (2..=*max).filter(|n| (2..*n).all(|d| n % d != 0)).count() as u64
+                }
+                _ => 1,
+            },
             _ => 0,
         });
         1 + children.max().unwrap_or(0)
     }
-    for ticket in [6, 8, 9, 10, 11, 12] {
+    for ticket in [6, 8, 9, 10, 11, 12, 13] {
         let mut largest = 0;
         for seed in 0..300 {
             for case in cases(ticket, &format!("many{seed}")) {
@@ -965,6 +974,13 @@ fn passes(tickets: &[u32]) {
     for seed in ["one", "two", "three"] {
         let mut exam = Exam::new(&format!("proof-{seed}"), seed, tickets).unwrap();
         for r in graded(&mut exam, &reference()) {
+            // SDB_OS_KEEP=<folder>: keep everything of the failed run.
+            if let (false, Ok(to)) = (r.passed, std::env::var("SDB_OS_KEEP")) {
+                let from = exam.lab.dir();
+                let _ = std::process::Command::new("cp")
+                    .args(["-r", &from.display().to_string(), &to])
+                    .status();
+            }
             assert!(r.passed, "{seed}, ticket {}: {}", r.stage, r.error.unwrap());
         }
     }
@@ -1140,4 +1156,112 @@ fn r146_s5_proof_the_files_must_come_from_the_server() {
         let _ = fs::remove_dir_all(&dir);
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// R146 S5: the reference passes ticket 13, 24 boots.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r146_s5_proof_the_reference_passes_13() {
+    passes(&[13]);
+}
+const PIPING: [Bug; 14] = [
+    (
+        "an empty pipe has ended",
+        "return if q.ends[1] { None } else { Some(0) }",
+        "return Some(0)",
+        13,
+    ),
+    (
+        "a pipe never ends",
+        "return if q.ends[1] { None } else { Some(0) }",
+        "return None",
+        13,
+    ),
+    (
+        "a program that ends leaves its numbers open",
+        "for e in me.fds { release(e as usize) }\n",
+        "",
+        13,
+    ),
+    (
+        "a write without a reader gives an error",
+        "if !q.ends[0] { return Some(BROKEN) }",
+        "if !q.ends[0] { return Some(-32) }",
+        13,
+    ),
+    (
+        "a waiting writer isn't told that the reader left",
+        "if !q.ends[0] { return Some(BROKEN) }",
+        "if !q.ends[0] { return if p.ask.done > 0 { None } else { Some(BROKEN) } }",
+        13,
+    ),
+    (
+        "a write gives what fitted at once",
+        "if p.ask.done == len { p.ask.done = 0; Some(len as isize) } else { None }",
+        "{ let n = p.ask.done; p.ask.done = 0; if n > 0 { Some(n as isize) } else { None } }",
+        13,
+    ),
+    (
+        "short writes are split",
+        "if len <= 4096 && room < len { return None }",
+        "",
+        13,
+    ),
+    (
+        "a read waits for all it asked for",
+        "let n = q.len.min(len); pump(q, q.at,",
+        "if q.len < len && q.ends[1] { return None } let n = q.len.min(len); pump(q, q.at,",
+        13,
+    ),
+    (
+        "the pages of a pipe are kept",
+        "for p in q.pages { free(p) }",
+        "let _ = q.pages;",
+        13,
+    ),
+    (
+        "the bytes past the end of the ring are lost",
+        "let o = (at + i) % HOLDS;",
+        "let o = (at + i).min(HOLDS - 1);",
+        13,
+    ),
+    (
+        "dup3 leaves the old one open",
+        "if let Some(gone) = number(p, new) { release(gone) }",
+        "",
+        13,
+    ),
+    (
+        "dup3 with the same number is fine",
+        "if old == new || flags != 0 { return -22 }",
+        "",
+        13,
+    ),
+    (
+        "either end can do both",
+        "Kind::Read(_) => op == 63, Kind::Write(_) => op == 64,",
+        "Kind::Read(_) | Kind::Write(_) => true,",
+        13,
+    ),
+    (
+        "a pipe holds one page",
+        "let room = HOLDS - q.len;",
+        "let room = 4096usize.saturating_sub(q.len);",
+        13,
+    ),
+];
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r146_s5_proof_bugs_of_ticket_13_first() {
+    none_missed(13, &PIPING[..5]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r146_s5_proof_bugs_of_ticket_13_second() {
+    none_missed(13, &PIPING[5..10]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r146_s5_proof_bugs_of_ticket_13_third() {
+    none_missed(13, &PIPING[10..]);
 }

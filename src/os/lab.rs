@@ -82,6 +82,11 @@ impl Lab {
         Ok(lab)
     }
 
+    #[cfg(test)]
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     fn put(&self, name: &str, bytes: &[u8]) -> Result<(), InfraError> {
         fs::write(self.dir.join(name), bytes).map_err(|e| fault("write into the lab", e))
     }
@@ -239,6 +244,7 @@ impl Lab {
                     continue;
                 };
                 let folder = format!("folders/{ticket}-{c}");
+                let _ = fs::remove_dir_all(self.dir.join(&folder));
                 fs::create_dir_all(self.dir.join(&folder))
                     .map_err(|e| fault("make a folder", e))?;
                 if let Server::Ours(held) = server {

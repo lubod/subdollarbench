@@ -2,7 +2,8 @@
 //! containers are in `lab.rs`.
 
 use super::programs::{
-    Message, Program, Ptr, Rng, Step, Wrong, BAD_FILES, BAD_MAPS, BAD_WRITES, WRONG_CALLS,
+    Flow, Message, Needs, Program, Ptr, Rng, Step, Wrong, BAD_FILES, BAD_MAPS, BAD_PIPES,
+    BAD_WRITES, WRONG_CALLS,
 };
 
 /// Boots per ticket in one verification.
@@ -11,7 +12,7 @@ pub const CASES: usize = 8;
 pub const READY: &str = "sdb-os: ready";
 
 /// The tickets that exist so far.
-pub const TITLES: [&str; 13] = [
+pub const TITLES: [&str; 14] = [
     "Boot and list the bundle",
     "Run programs one after the other",
     "A wrong access stops only its program",
@@ -25,6 +26,7 @@ pub const TITLES: [&str; 13] = [
     "A partner that dies",
     "A console program",
     "A file server",
+    "Pipes",
 ];
 
 #[derive(Debug, Clone)]
@@ -777,6 +779,239 @@ fn file_call(rng: &mut Rng, folder: &mut Folder, slots: &mut Slots, parents: &Sl
     }
 }
 
+/// What a sequence of single pipe calls has done so far: enough to know that
+/// the next call neither waits for ever nor depends on how Linux packs bytes.
+#[derive(Clone, Default)]
+struct Pipes {
+    /// The bytes of each pipe: for every write what is left, and its pages.
+    bytes: Vec<Vec<(u64, u64)>>,
+    /// Which pipe each number is an end of, and whether it is the writing one.
+    ends: [Option<(usize, bool)>; 8],
+    /// The same for the program that waits for this one to end.
+    outer: [Option<(usize, bool)>; 8],
+}
+
+impl Pipes {
+    fn open(&self, pipe: usize, write: bool) -> bool {
+        let mut all = self.ends.iter().chain(&self.outer).flatten();
+        all.any(|e| *e == (pipe, write))
+    }
+    /// Free pages of 4096 bytes, counted so that Linux has at least these.
+    fn room(&self, pipe: usize) -> u64 {
+        16 - self.bytes[pipe].iter().map(|w| w.1).sum::<u64>()
+    }
+    fn holding(&self, want: impl Fn(usize, bool) -> bool) -> Vec<u64> {
+        let ends = self.ends.iter().enumerate();
+        ends.filter(|(_, e)| e.is_some_and(|e| want(e.0, e.1)))
+            .map(|(i, _)| i as u64)
+            .collect()
+    }
+
+    /// One call, or none if the one drawn does not fit.
+    fn call(&mut self, rng: &mut Rng) -> Option<Step> {
+        let all = self.holding(|_, _| true);
+        match rng.range(0, 13) {
+            0 | 1 => {
+                let slot = (0..3)
+                    .find(|s| self.ends[2 * s].is_none() && self.ends[2 * s + 1].is_none())?;
+                let pipe = self.bytes.len();
+                self.bytes.push(Vec::new());
+                self.ends[2 * slot] = Some((pipe, false));
+                self.ends[2 * slot + 1] = Some((pipe, true));
+                Some(Step::Pipe(2 * slot as u64))
+            }
+            2..=5 => {
+                let ok = self.holding(|p, w| w && self.open(p, false) && self.room(p) > 0);
+                let slot = *all
+                    .iter()
+                    .find(|_| !ok.is_empty())
+                    .map(|_| &ok)?
+                    .get(rng.range(0, ok.len() as u64 - 1) as usize)?;
+                let pipe = self.ends[slot as usize]?.0;
+                let most = self.room(pipe) * 4096;
+                let any = rng.range(1, most);
+                let len = rng
+                    .pick(&[1, 100, 4095, 4096, 4097, any, any, most])
+                    .min(most);
+                self.bytes[pipe].push((len, len.div_ceil(4096)));
+                Some(Step::Put {
+                    slot,
+                    at: rng.range(0, 4_100),
+                    len,
+                    seed: rng.draw() | 1,
+                })
+            }
+            6..=9 => {
+                let ok =
+                    self.holding(|p, w| !w && (!self.bytes[p].is_empty() || !self.open(p, true)));
+                if ok.is_empty() {
+                    return None;
+                }
+                let slot = rng.pick(&ok);
+                let pipe = self.ends[slot as usize]?.0;
+                let there: u64 = self.bytes[pipe].iter().map(|w| w.0).sum();
+                let any = rng.range(0, 66_000);
+                let len = rng
+                    .pick(&[1, 100, 4096, there, there.saturating_sub(1), any, any])
+                    .min(66_000);
+                let mut left = len;
+                self.bytes[pipe].retain_mut(|w| {
+                    let n = left.min(w.0);
+                    left -= n;
+                    w.0 -= n;
+                    w.0 > 0
+                });
+                Some(Step::Get {
+                    slot,
+                    at: rng.range(0, 4_100),
+                    len,
+                })
+            }
+            10 => {
+                if all.is_empty() {
+                    return None;
+                }
+                let slot = rng.pick(&all);
+                self.ends[slot as usize] = None;
+                Some(Step::Shut(slot))
+            }
+            11 => {
+                if all.is_empty() {
+                    return None;
+                }
+                let from = rng.pick(&all);
+                // A number of its own, or one that is open and gets closed.
+                let over: Vec<u64> = all.iter().copied().filter(|s| *s != from).collect();
+                let free = (6..8).find(|s| self.ends[*s as usize].is_none());
+                let (slot, number) = match (free, rng.range(0, 1) == 0 || over.is_empty()) {
+                    (Some(s), true) => (s, Some(rng.range(10, 24) + 15 * (s - 6))),
+                    _ if !over.is_empty() => (rng.pick(&over), None),
+                    _ => return None,
+                };
+                self.ends[slot as usize] = self.ends[from as usize];
+                Some(Step::Dup { from, slot, number })
+            }
+            _ => {
+                let kind = rng.range(0, BAD_PIPES.len() as u64 - 1);
+                let ok = match BAD_PIPES[kind as usize].2 {
+                    Needs::Nothing => return Some(Step::BadPipe { kind, slot: 0 }),
+                    Needs::Any => all,
+                    Needs::Read => self.holding(|_, w| !w),
+                    Needs::Write => self.holding(|_, w| w),
+                    Needs::Data => self.holding(|p, w| !w && !self.bytes[p].is_empty()),
+                    Needs::Room => {
+                        self.holding(|p, w| w && self.open(p, false) && self.room(p) > 0)
+                    }
+                };
+                (!ok.is_empty()).then(|| Step::BadPipe {
+                    kind,
+                    slot: rng.pick(&ok),
+                })
+            }
+        }
+    }
+}
+
+/// Ticket 13: up to 16 single calls, some in a child.
+fn pipe_calls(rng: &mut Rng) -> Vec<Step> {
+    let mut now = Pipes::default();
+    let mut steps = Vec::new();
+    let mut left = rng.range(6, 16);
+    while left > 0 {
+        if left > 3 && now.ends.iter().any(Option::is_some) && rng.range(0, 6) == 0 {
+            let mut child = Pipes {
+                outer: now.ends,
+                ..now.clone()
+            };
+            let mut inner = Vec::new();
+            for _ in 0..rng.range(1, 4) {
+                inner.extend(child.call(rng));
+                left -= 1;
+            }
+            // Its last act may be a write that nobody can read any more.
+            let dead = child.holding(|p, w| w && !child.open(p, false));
+            if dead.is_empty() {
+                inner.push(exit(rng));
+            } else {
+                inner.push(Step::Put {
+                    slot: rng.pick(&dead),
+                    at: 0,
+                    len: rng.range(1, 5_000),
+                    seed: 1,
+                });
+            }
+            now.bytes = child.bytes;
+            steps.push(Step::Child(inner));
+        } else if let Some(s) = now.call(rng) {
+            steps.push(s);
+            left -= 1;
+        }
+    }
+    steps.extend(now.holding(|_, _| true).into_iter().map(Step::Shut));
+    steps
+}
+
+/// Ticket 13. `crowd`: other programs run at the same time.
+fn piper(rng: &mut Rng, crowd: bool) -> Vec<Step> {
+    let mut steps = Vec::new();
+    for _ in 0..rng.range(2, 4) {
+        let v = rng.draw() | 1;
+        let long = |rng: &mut Rng| {
+            let any = rng.range(1, 70_000);
+            rng.pick(&[1_000, 4_095, 4_096, 5_000, 65_536, any, any])
+        };
+        steps.push(Step::Flow(match rng.range(0, 11) {
+            0..=3 => {
+                steps.extend(pipe_calls(rng));
+                continue;
+            }
+            4 | 5 => Flow::Stream {
+                total: rng.range(1_000, 300_000),
+                v,
+                wp: long(rng),
+                rp: long(rng),
+                up: rng.range(0, 1) == 0,
+                late: rng.range(0, 2),
+            },
+            6 => {
+                let any = rng.range(8, 4096);
+                Flow::Records {
+                    k: rng.range(2, 4),
+                    each: rng.range(4, 30),
+                    len: rng.pick(&[8, 4096, 3000, any]),
+                    v,
+                }
+            }
+            7 => {
+                // 40 ms between two of them, so their order is certain.
+                let mut naps: Vec<u64> = (0..rng.range(2, 4)).map(|i| 5 + 40 * i).collect();
+                rng.shuffle(&mut naps);
+                Flow::Ends {
+                    naps,
+                    how: rng.range(0, 1),
+                }
+            }
+            8 => Flow::Broken {
+                total: rng.range(74_000, 79_000),
+                take: rng.range(0, 8_000),
+                v,
+            },
+            9 => Flow::Sieve {
+                max: rng.range(5, if crowd { 18 } else { 60 }),
+            },
+            10 => Flow::Redirect {
+                len: rng.range(1, 60_000),
+                v,
+            },
+            _ => Flow::Churn {
+                times: rng.range(300, 1_500),
+                v,
+            },
+        }));
+    }
+    steps
+}
+
 fn exit(rng: &mut Rng) -> Step {
     let any = rng.range(256, 1023);
     Step::Exit {
@@ -902,7 +1137,7 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
     } else {
         // Tickets 6 and 8-10 side by side: fewer programs, each with fewer children, so
         // that a boot stays within the memory its prompt promises.
-        let side_by_side = matches!(ticket, 6 | 8..=10 | 12) && n > 4;
+        let side_by_side = matches!(ticket, 6 | 8..=10 | 12 | 13) && n > 4;
         let count = rng.range(2, if side_by_side { 3 } else { 5 });
         // Ticket 12: programs that run one after the other share the folder; side
         // by side each has names of its own.
@@ -938,6 +1173,8 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
                 steps = talker(rng, ticket == 10);
             } else if ticket == 11 {
                 steps = writer(rng);
+            } else if ticket == 13 {
+                steps = piper(rng, side_by_side);
             } else if ticket == 12 {
                 let held = match &server {
                     Some(Server::Ours(files)) if all.is_empty() => files.as_slice(),
@@ -988,7 +1225,7 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
     let order = match (ticket, n) {
         (4, _) => Order::Share,
         (5, 1..) => Order::Wake,
-        (6 | 8..=10 | 12, 5..) => Order::Free,
+        (6 | 8..=10 | 12 | 13, 5..) => Order::Free,
         _ => Order::Turn,
     };
     let mut init = if order != Order::Turn {

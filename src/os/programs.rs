@@ -432,6 +432,20 @@ pub enum Step {
         count: u64,
         seed: u64,
     },
+    /// Ticket 13: a pipe; its two ends are the open files `slot` and `slot + 1`.
+    Pipe(u64),
+    /// A second number for `from`: `number`, or the one that `slot` has now.
+    Dup {
+        from: u64,
+        slot: u64,
+        number: Option<u64>,
+    },
+    /// One of `BAD_PIPES`, on the open file in `slot`.
+    BadPipe {
+        kind: u64,
+        slot: u64,
+    },
+    Flow(Flow),
     /// `exit` or `exit_group` with the whole argument.
     Exit {
         group: bool,
@@ -502,6 +516,129 @@ pub const BAD_FILES: [(&str, &str); 10] = [
         "{ let r = sys(63, #, big(0), 0); if r < 0 { r } else { sys(63, #, 8, 10) } }",
     ),
 ];
+
+/// What the open file of a `BAD_PIPES` call must be.
+pub enum Needs {
+    Nothing,
+    Any,
+    Read,
+    Write,
+    /// An end to read from, with bytes in the pipe.
+    Data,
+    /// An end to write to, with room and a reader.
+    Room,
+}
+
+/// Calls of ticket 13 that must give an error, like `BAD_FILES`. `pipe2` with a
+/// bad address is not here: qemu-riscv64 then leaves the two numbers in use,
+/// which Linux does not.
+pub const BAD_PIPES: [(&str, &str, Needs); 10] = [
+    ("close(50)", "sys(57, 50, 0, 0)", Needs::Nothing),
+    (
+        "write(50, ..., 8)",
+        "sys(64, 50, big(0), 8)",
+        Needs::Nothing,
+    ),
+    ("dup3(50, 51, 0)", "sys(24, 50, 51, 0)", Needs::Nothing),
+    (
+        "dup3 with the same number twice",
+        "sys(24, #, #, 0)",
+        Needs::Any,
+    ),
+    ("lseek(..., 0, 1)", "sys(62, #, 0, 1)", Needs::Any),
+    ("write(..., 8)", "sys(64, #, big(0), 8)", Needs::Read),
+    ("read(..., 8)", "sys(63, #, big(0), 8)", Needs::Write),
+    ("read(..., 0)", "sys(63, #, big(0), 0)", Needs::Read),
+    ("read into address 8", "sys(63, #, 8, 10)", Needs::Data),
+    (
+        "write from address 0x40000000",
+        "sys(64, #, 0x4000_0000, 10)",
+        Needs::Room,
+    ),
+];
+
+/// Ticket 13: programs joined by pipes (the functions of `lab/prelude.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Flow {
+    Stream {
+        total: u64,
+        v: u64,
+        wp: u64,
+        rp: u64,
+        up: bool,
+        late: u64,
+    },
+    Records {
+        k: u64,
+        each: u64,
+        len: u64,
+        v: u64,
+    },
+    Ends {
+        naps: Vec<u64>,
+        how: u64,
+    },
+    Broken {
+        total: u64,
+        take: u64,
+        v: u64,
+    },
+    Sieve {
+        max: u64,
+    },
+    Redirect {
+        len: u64,
+        v: u64,
+    },
+    Churn {
+        times: u64,
+        v: u64,
+    },
+}
+
+impl Flow {
+    fn story(&self) -> String {
+        match self {
+            Flow::Stream { total, wp, rp, up, late, .. } => format!(
+                "{} {total} bytes through a pipe, {wp} a write and up to {rp} a read{}",
+                if *up { "gets from a child" } else { "sends a child" },
+                ["", "; the reader starts 30 ms late", "; the writer starts 30 ms late"][*late as usize]
+            ),
+            Flow::Records { k, each, len, .. } => format!("{k} children each write {each} records of {len} bytes into one pipe at the same time"),
+            Flow::Ends { naps, how } => format!(
+                "children hold a pipe open, write one letter after {naps:?} ms and end by {}; prints the letters and the last read's result",
+                ["exit(5)", "a bad access"][*how as usize]
+            ),
+            Flow::Broken { total, take, .. } => format!("a child writes {total} bytes at once; the program reads {take} of them and closes the pipe"),
+            Flow::Sieve { max } => format!("finds the primes up to {max} with a chain of programs, one for each prime"),
+            Flow::Redirect { len, .. } => format!("a child gets pipes as its 0 and 1, reads {len} bytes at 0 and prints a line; the program prints what came"),
+            Flow::Churn { times, .. } => format!("{times} pipes, one after the other; a child leaves every eighth open when it ends"),
+        }
+    }
+
+    fn code(&self) -> String {
+        match self {
+            Flow::Stream {
+                total,
+                v,
+                wp,
+                rp,
+                up,
+                late,
+            } => format!("stream(&mut o, {total}, {v}, {wp}, {rp}, {up}, {late})"),
+            Flow::Records { k, each, len, v } => {
+                format!("records(&mut o, {k}, {each}, {len}, {v})")
+            }
+            Flow::Ends { naps, how } => format!("ends(&mut o, &{naps:?}, {how})"),
+            Flow::Broken { total, take, v } => format!("broken(&mut o, {total}, {take}, {v})"),
+            Flow::Sieve { max } => format!("sieve(&mut o, {max})"),
+            Flow::Redirect { len, v } => format!("redirect(&mut o, me, {len}, {v})"),
+            Flow::Churn { times, v } => {
+                format!("o.s(b\"pipes \").d(many_pipes({times}, {v}) as isize)")
+            }
+        }
+    }
+}
 
 /// `openat`'s flags in words.
 fn flags_say(flags: u64) -> String {
@@ -634,6 +771,19 @@ impl Step {
             Step::BadFile { kind, slot } => format!("{} (file {slot}) and prints the result", BAD_FILES[*kind as usize].0),
             Step::Appenders { name, k, each, len, .. } => format!("starts {k} children that each write {each} records of {len} bytes to the end of {name}, then reads them and removes the file"),
             Step::Holes { name, times, .. } => format!("{times} times: makes {name} with 8 bytes behind position 1000000, reads zeros in the hole, removes it"),
+            Step::Pipe(slot) => format!("makes a pipe: file {slot} to read, file {} to write; prints both numbers", slot + 1),
+            Step::Dup { from, slot, number } => match number {
+                Some(n) => format!("dup3(file {from}, {n}, 0), now also file {slot}"),
+                None => format!("dup3(file {from}, the number of file {slot}, 0)"),
+            },
+            Step::BadPipe { kind, slot } => {
+                let (say, _, needs) = &BAD_PIPES[*kind as usize];
+                match needs {
+                    Needs::Nothing => format!("{say} and prints the result"),
+                    _ => format!("{say} on file {slot} and prints the result"),
+                }
+            }
+            Step::Flow(f) => f.story(),
             Step::Few { name, count, .. } => format!("makes {count} small files {name}00, {name}01, ..., reads and removes them"),
             Step::Sparse { len, touches, .. } => format!("maps {len} bytes, uses {touches} pages of them and one more through clock_gettime, and gives them back"),
             Step::Exit { group, code } => format!(
@@ -648,6 +798,7 @@ impl Step {
             Ptr::Data => "data()".to_string(),
             Ptr::At(a) => format!("{a}usize"),
         };
+        let gives = |what: String| format!("let r = {what}; o.s(b\"gives \").d(r).end();");
         let result = |what: String| format!("let r = {what}; o.s(b\" gives \").d(r).end();");
         let line = match self {
             Step::Say(t) => format!("o.s(b\"{t}\").end();"),
@@ -753,9 +904,16 @@ impl Step {
             Step::Get { slot, at, len } => format!("get(&mut o, {slot}, {at}, {len}); o.end();"),
             Step::Seek { slot, by, whence } => format!("let r = seek({slot}, {by}, {whence}); o.s(b\"seek \").d(r).end();"),
             Step::Remove(name) => format!("let r = remove(b\"{name}\\0\"); o.s(b\"remove \").d(r).end();"),
-            Step::BadFile { kind, slot } => result(BAD_FILES[*kind as usize].1.replace('#', &format!("fd({slot})"))),
+            Step::BadFile { kind, slot } => gives(BAD_FILES[*kind as usize].1.replace('#', &format!("fd({slot})"))),
             Step::Appenders { name, k, each, len, seed } => format!("appenders(&mut o, b\"{name}\\0\", {k}, {each}, {len}, {seed}); o.end();"),
             Step::Holes { name, times, seed } => format!("o.s(b\"holes \").d(holes(b\"{name}\\0\", {times}, {seed}) as isize).end();"),
+            Step::Pipe(slot) => format!("let r = pipe({slot}); o.s(b\"pipe \").d(r).s(b\" \").d(fd({slot}) as isize).s(b\" \").d(fd({slot} + 1) as isize).end();"),
+            Step::Dup { from, slot, number } => {
+                let number = number.map_or(format!("fd({slot})"), |n| n.to_string());
+                format!("let r = dup({from}, {slot}, {number}); o.s(b\"dup \").d(r).end();")
+            }
+            Step::BadPipe { kind, slot } => gives(BAD_PIPES[*kind as usize].1.replace('#', &format!("fd({slot})"))),
+            Step::Flow(f) => format!("{}; o.end();", f.code()),
             Step::Few { name, count, seed } => format!("few(&mut o, b\"{name}\\0\", {count}, {seed}); o.end();"),
             Step::Exit { group, code } => {
                 return format!("    sys({}, {code}, 0, 0);\n", if *group { 94 } else { 93 })

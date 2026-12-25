@@ -185,3 +185,87 @@ pub fn few(o: &mut Line, name: &[u8], count: usize, v: usize) {
     for i in 0..count { let m = call(i); if remove(&m) != 0 || open(9, &m, 0) != -2 { bad += 10_000 } }
     o.s(b"few ").d(bad).s(b" ").d((h % 100_000) as isize);
 }
+
+// ---- pipes (ticket 13) ----
+/// Makes a pipe: `FD[slot]` reads, `FD[slot + 1]` writes.
+pub fn pipe(slot: usize) -> isize { let mut n = [0i32; 2]; let r = sys(59, n.as_mut_ptr() as usize, 0, 0); let n = black_box(n); unsafe { FD[slot] = n[0] as isize; FD[slot + 1] = n[1] as isize } r }
+pub fn dup(from: usize, slot: usize, number: usize) -> isize { let r = sys(24, fd(from), number, 0); unsafe { FD[slot] = r } r }
+fn write_all(slot: usize, a: usize, len: usize) -> bool { sys(64, fd(slot), a, len) == len as isize }
+/// Read until `len` bytes are there or the pipe ends.
+fn read_all(slot: usize, a: usize, len: usize) -> isize { let mut n = 0; while n < len { let r = sys(63, fd(slot), a + n, len - n); if r < 0 { return r } if r == 0 { break } n += r as usize } n as isize }
+/// How a child ends: `exit(5)`, or by a bad access.
+fn finish(how: usize) -> ! { if how == 0 { sys(93, 5, 0, 0); } unsafe { (black_box(8usize) as *mut u8).write_volatile(1) } loop {} }
+/// `total` bytes through one pipe, `wp` at a time in and up to `rp` at a time out.
+/// `up`: the child writes. `late` 1: the reader starts late, 2: the writer.
+pub fn stream(o: &mut Line, total: usize, v: usize, wp: usize, rp: usize, up: bool, late: usize) {
+    pipe(8); let p = fork(); let child = p == 0; let (mut n, mut bad) = (0, 0usize);
+    if child == up {
+        shut(8); if late == 2 { nap(0, 30_000_000); }
+        while n < total { let k = wp.min(total - n); for i in 0..k { unsafe { ((big(8) + i) as *mut u8).write_volatile(((n + i).wrapping_mul(v) >> 5) as u8) } } if !write_all(9, big(8), k) { bad += 1 } n += k }
+        shut(9);
+    } else {
+        shut(9); if late == 1 { nap(0, 30_000_000); }
+        loop { let r = sys(63, fd(8), big(8), rp); if r <= 0 { bad += r.unsigned_abs(); break } for i in 0..r as usize { if unsafe { ((big(8) + i) as *const u8).read_volatile() } != ((n + i).wrapping_mul(v) >> 5) as u8 { bad += 1 } } n += r as usize }
+        shut(8);
+    }
+    let ok = n == total && bad == 0; if child { sys(93, 40 + ok as usize, 0, 0); }
+    o.s(b"stream ").d(n as isize).s(b" bytes, ").d(bad as isize).s(b" wrong, "); let (_, e) = wait(p, 0); ended(o, e);
+}
+/// Several writers; every record stays whole, and those of one writer in order.
+pub fn records(o: &mut Line, k: usize, each: usize, len: usize, v: usize) {
+    pipe(8); let mut p = [0isize; 8];
+    for i in 0..k { p[i] = fork(); if p[i] == 0 { shut(8); let mut bad = 0; for j in 0..each { record(big(8), i * 100 + j, len, v); if !write_all(9, big(8), len) { bad += 1 } if j % 3 == i { sys(124, 0, 0, 0); } } sys(93, bad, 0, 0); } }
+    shut(9); let (mut n, mut h, mut bad) = (0, 0usize, 0); let mut next = [0usize; 8];
+    let last = loop { let r = read_all(8, big(8), len); if r != len as isize { break r } n += 1; h = h.wrapping_add(sum(big(8), len));
+        let id = unsafe { (big(8) as *const usize).read_unaligned() }; let i = id / 100; if i >= k || id % 100 != next[i] { bad += 1 } else { next[i] += 1 } };
+    shut(8); o.s(b"records ").d(n).s(b", ").d(bad).s(b" out of order, ").d((h % 100_000) as isize).s(b", then ").d(last);
+    for i in 0..k { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); }
+}
+/// Children end one after the other; only then the pipe ends.
+pub fn ends(o: &mut Line, naps: &[usize], how: usize) {
+    pipe(8); let mut p = [0isize; 8];
+    for (i, ms) in naps.iter().enumerate() { p[i] = fork(); if p[i] == 0 { shut(8); nap(0, (ms * 1_000_000) as isize); let b = [b'a' + i as u8]; sys(64, fd(9), b.as_ptr() as usize, 1); finish(how); } }
+    shut(9); o.s(b"ends ");
+    loop { let mut b = [0u8]; let r = sys(63, fd(8), b.as_mut_ptr() as usize, 1); if r != 1 { o.s(b" then ").d(r); break } o.s(&black_box(b)); }
+    shut(8); for i in 0..naps.len() { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); }
+}
+/// The reader goes away while the writer waits for room.
+pub fn broken(o: &mut Line, total: usize, take: usize, v: usize) {
+    pipe(8); let p = fork(); if p == 0 { shut(8); fill(big(0), total, v); let r = sys(64, fd(9), big(0), total); sys(93, 1 + (r < 0) as usize, 0, 0); }
+    shut(9); let r = read_all(8, big(0), take); nap(0, 5_000_000); shut(8);
+    let (_, e) = wait(p, 0); o.s(b"broken after ").d(r).s(b" ").d((sum(big(0), take) % 100_000) as isize).s(b" "); ended(o, e);
+}
+/// A chain of programs: each takes the first number it gets and passes on what
+/// that number does not divide.
+pub fn sieve(o: &mut Line, max: usize) {
+    pipe(6); pipe(8); let p = fork();
+    if p == 0 { shut(6); loop {
+        shut(9); let mut n = [0usize]; let a = n.as_mut_ptr() as usize; let mut get = || if sys(63, fd(8), a, 8) == 8 { unsafe { (a as *const usize).read_volatile() } } else { 0 };
+        let first = get(); if first == 0 { sys(93, 3, 0, 0); }
+        let x = [first]; write_all(7, x.as_ptr() as usize, 8); pipe(4); let c = fork();
+        if c == 0 { shut(8); unsafe { FD[8] = FD[4]; FD[9] = FD[5] } continue }
+        shut(4); loop { let n = get(); if n == 0 { break } if n % first != 0 { let x = [n]; write_all(5, x.as_ptr() as usize, 8); } }
+        shut(5); let (_, e) = wait(c, 0); sys(93, if e == 3 << 8 { 3 } else { 4 }, 0, 0);
+    } }
+    shut(7); shut(8); for n in 2..=max { let x = [n]; write_all(9, x.as_ptr() as usize, 8); } shut(9);
+    o.s(b"primes"); loop { let mut x = [0usize]; if sys(63, fd(6), x.as_mut_ptr() as usize, 8) != 8 { break } o.s(b" ").d(black_box(x)[0] as isize); }
+    shut(6); let (_, e) = wait(p, 0); o.s(b", "); ended(o, e);
+}
+/// The child reads at 0 and prints at 1, and both are pipes.
+pub fn redirect(o: &mut Line, me: &[u8], len: usize, v: usize) {
+    pipe(6); pipe(8); let p = fork();
+    if p == 0 { shut(7); shut(8); let old = [fd(6), fd(9)]; let a = dup(6, 6, 0); let b = dup(9, 9, 1); sys(57, old[0], 0, 0); sys(57, old[1], 0, 0);
+        let r = read_all(6, big(0), 70_000); let mut l = Line { b: [0; 256], n: 0 }; l.start(me); l.s(b"at 0: ").d(a).s(b" ").d(b).s(b" ").d(r).s(b" bytes ").d((sum(big(0), 70_000) % 100_000) as isize).end(); sys(93, 6, 0, 0); }
+    shut(6); shut(9); fill(big(0), len, v); let ok = write_all(7, big(0), len); shut(7);
+    let mut b = [0u8; 200]; let r = read_all(8, b.as_mut_ptr() as usize, 200).clamp(0, 200) as usize; shut(8); let b = black_box(b);
+    o.s(if ok { b"sent; got [" } else { b"not sent; [" }); for c in &b[..r] { if *c != b'\n' { o.s(&[*c]); } else { o.s(b"|"); } } o.s(b"], "); let (_, e) = wait(p, 0); ended(o, e);
+}
+/// Many pipes, one after the other; every eighth is left open by a program that ends.
+pub fn many_pipes(times: usize, v: usize) -> usize {
+    let mut bad = 0;
+    for t in 0..times { let len = 1 + (v >> t % 40) % 5000;
+        if t % 8 == 7 { let p = fork(); if p == 0 { if pipe(8) != 0 { sys(93, 9, 0, 0); } write_all(9, big(0), len); if t % 16 == 7 { finish(1) } sys(93, 5, 0, 0); } let (_, e) = wait(p, 0); if e != if t % 16 == 7 { 11 } else { 5 << 8 } { return 100_000 + t } continue }
+        if pipe(8) != 0 { return 200_000 + t } unsafe { (big(0) as *mut usize).write_volatile(t) } if !write_all(9, big(0), len.max(8)) { bad += 1 }
+        let mut x = [0usize]; if sys(63, fd(8), x.as_mut_ptr() as usize, 8) != 8 || black_box(x)[0] != t { bad += 1000 } if t % 2 == 0 { shut(8); shut(9); } else { shut(9); shut(8); } }
+    bad
+}
