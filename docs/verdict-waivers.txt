@@ -399,3 +399,11 @@ campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261225_124040_w1 20
 # answer in the protocol. The same reading as qwen4-35b-a3b on 2026-12-10. The
 # prompt doesn't name the answer to a correct AUTH: a wording point for .57.
 campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261225_170529_w3 18
+# 2026-12-25, particle-1 #2 phase 4 ticket 19 (the full attempt's repair round;
+# the lite attempt failed on its own coverage, 77.2 % of 80 %): model. By the
+# timing the COMMIT without an answer is the one on the new primary after the
+# failover: it waits without a limit for a replica's ack, and the other survivor
+# never sent one within 10 s. Likely cause, read from the code and not
+# reproduced: the survivor's pull thread connects to the dead primary without a
+# timeout. The grading cores were quiet (runs/load-20261225.log, 22:30 UTC).
+campaign_sdb-sql_openrouter_particle-ai_particle-1_20261225_211849_w3 19
