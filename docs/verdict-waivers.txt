@@ -379,3 +379,8 @@ campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_222955_w2 20
 campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261225_082727_w3 16
 campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261225_082727_w3 19
 campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261225_082727_w3 20
+# 2026-12-25, haiku-5.5 (max) .56 career 2 phase 2 ticket 10: model. Its server
+# answers every "IN (SELECT ...)" with a syntax error, also with the table
+# present (checked on its own code). The audit only sees a shrunk repro without
+# the CREATE.
+campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261225_092827_w1 10
