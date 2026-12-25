@@ -1266,6 +1266,14 @@ beam-1.0 and gpt-6-luna at max.
   the old one (0 and 13 points), even if it is lower.
 - gpt-6-luna's tickets 18 and 19 had been waived as the model's on 2026-12-22.
   That was wrong, and its 13 points are on the site until the next publish.
-- Not explained: the slow restart at 10:56 UTC on 2026-12-25 and the load of the
-  night before (#57), which did not run at the service's low priority.
+- **Corrected the same day:** beam-1.0's server replays its whole log at every
+  start, so its starts grew from 1 s to 21 s with the store. In the second rerun
+  ticket 18 failed on the 20 s limit on a quiet computer: the model's. The load
+  only added to it. This rerun's score stands, and there is no third one.
+- gpt-6-luna's starts are slow too, but 9-13 s on the quiet computer, so its
+  rerun stays justified.
+- Not explained: the load of the night before (#57), which did not run at the
+  service's low priority.
+- Image builds of another project (`reminisce`) loaded all cores at 13:11-13:18
+  UTC on 2026-12-25; no points were lost.
 - Round 140 A5 (draft) records other load on the grading cores.
