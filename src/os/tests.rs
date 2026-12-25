@@ -840,8 +840,79 @@ fn r145_m1_messages_have_a_twin_and_wrong_calls_an_answer() {
     }
     for ticket in 1..=10 {
         for p in cases(ticket, "twin").into_iter().flat_map(|c| c.programs) {
-            let twin = p.source.contains("cfg(twin)");
+            let twin = p.source.contains(programs::TALKS);
             assert_eq!(twin, matches!(ticket, 8 | 10), "ticket {ticket}");
         }
+    }
+}
+
+/// R146 S1: a cell uses the eight grading cores, a proof beside a cell two.
+#[test]
+fn r146_s1_a_cell_uses_eight_cores_and_a_proof_two() {
+    let host = std::thread::available_parallelism().unwrap().get();
+    assert_eq!(super::lab::jobs(false), host.min(8));
+    assert_eq!(super::lab::jobs(true), host.min(2));
+}
+
+/// R146 S1: a program that crashes on purpose starts no crash reporter of the
+/// host: the driver runs it with a core limit of 1.
+#[test]
+fn r146_s1_a_crash_on_purpose_starts_no_reporter() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp("core");
+    for sub in ["programs", "lib", "bin"] {
+        fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    fs::write(dir.join("programs/a.2-0.rs"), "").unwrap();
+    for (name, script) in [
+        ("rustc", "#!/bin/sh\nexit 0\n"),
+        (
+            "qemu-riscv64",
+            "#!/bin/sh\nexec /usr/bin/grep core /proc/self/limits\n",
+        ),
+    ] {
+        let path = dir.join("bin").join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:/usr/bin:/bin", dir.join("bin").display());
+    let out = std::process::Command::new("python3")
+        .args(["-I", "-c", include_str!("lab/drive.py"), "linux"])
+        .env("SDB_OS_LAB", &dir)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let said = fs::read_to_string(dir.join("programs/a.2-0.out")).unwrap_or_default();
+    let _ = fs::remove_dir_all(&dir);
+    let words: Vec<&str> = said.split_whitespace().collect();
+    assert_eq!(
+        words,
+        ["Max", "core", "file", "size", "1", "1", "bytes"],
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// R146 S1: how long one verification of every ticket takes, on two cores.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r146_s1_proof_how_long_a_verification_takes() {
+    let all: Vec<u32> = (0..cases::TITLES.len() as u32).collect();
+    for tickets in [&all[..11], &all[..]] {
+        let started = Instant::now();
+        let exam = Exam::new("proof-time", "time", tickets).unwrap();
+        exam.lab.build(&reference()).unwrap();
+        let built = started.elapsed().as_secs_f64();
+        exam.lab.linux(&exam.work).unwrap();
+        let linux = started.elapsed().as_secs_f64();
+        exam.lab.boot(&exam.work).unwrap();
+        let all = started.elapsed().as_secs_f64();
+        println!(
+            "tickets 0-{}: build {built:.1} s, programs and Linux {:.1} s, boots {:.1} s, together {all:.1} s",
+            tickets.len() - 1,
+            linux - built,
+            all - linux
+        );
+        assert!(all < 90.0);
     }
 }

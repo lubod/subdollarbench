@@ -1,5 +1,5 @@
+//! The part that all test programs share, compiled once a verification.
 #![no_std]
-#![no_main]
 #![allow(unused, static_mut_refs)]
 use core::arch::{asm, global_asm};
 use core::hint::black_box;
@@ -7,18 +7,18 @@ use core::ptr::addr_of_mut;
 global_asm!(".globl _start", "_start: mv a0, sp", "andi sp, sp, -16", "call umain");
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! { sys(93, 99, 0, 0); loop {} }
-fn sys(n: usize, a: usize, b: usize, c: usize) -> isize { let r; unsafe { asm!("ecall", in("a7") n, inlateout("a0") a => r, in("a1") b, in("a2") c) } r }
+pub fn sys(n: usize, a: usize, b: usize, c: usize) -> isize { let r; unsafe { asm!("ecall", in("a7") n, inlateout("a0") a => r, in("a1") b, in("a2") c) } r }
 /// argv[0], the name the program was started under.
-fn name(sp: *const usize) -> &'static [u8] { unsafe { let a = *sp.add(1) as *const u8; let mut n = 0; while *a.add(n) != 0 { n += 1 } core::slice::from_raw_parts(a, n) } }
+pub fn name(sp: *const usize) -> &'static [u8] { unsafe { let a = *sp.add(1) as *const u8; let mut n = 0; while *a.add(n) != 0 { n += 1 } core::slice::from_raw_parts(a, n) } }
 /// One line, printed with one write.
-struct Line { b: [u8; 256], n: usize }
+pub struct Line { pub b: [u8; 256], pub n: usize }
 impl Line {
-    fn start(&mut self, me: &[u8]) { self.n = 0; self.s(me).s(b": "); }
-    fn s(&mut self, s: &[u8]) -> &mut Self { for &c in s { if self.n < 255 { self.b[self.n] = c; self.n += 1 } } self }
-    fn d(&mut self, v: isize) -> &mut Self { if v < 0 { self.s(b"-"); } let mut t = [0; 20]; let mut i = 20; let mut u = v.unsigned_abs(); loop { i -= 1; t[i] = b'0' + (u % 10) as u8; u /= 10; if u == 0 { break } } self.s(&t[i..]) }
-    fn end(&mut self) { self.b[self.n] = b'\n'; sys(64, 1, self.b.as_ptr() as usize, self.n + 1); }
+    pub fn start(&mut self, me: &[u8]) { self.n = 0; self.s(me).s(b": "); }
+    pub fn s(&mut self, s: &[u8]) -> &mut Self { for &c in s { if self.n < 255 { self.b[self.n] = c; self.n += 1 } } self }
+    pub fn d(&mut self, v: isize) -> &mut Self { if v < 0 { self.s(b"-"); } let mut t = [0; 20]; let mut i = 20; let mut u = v.unsigned_abs(); loop { i -= 1; t[i] = b'0' + (u % 10) as u8; u /= 10; if u == 0 { break } } self.s(&t[i..]) }
+    pub fn end(&mut self) { self.b[self.n] = b'\n'; sys(64, 1, self.b.as_ptr() as usize, self.n + 1); }
 }
-fn clock() -> usize { let mut t = [0usize; 2]; if sys(113, 1, t.as_mut_ptr() as usize, 0) != 0 { return 0 } t[0] * 1_000_000_000 + t[1] }
+pub fn clock() -> usize { let mut t = [0usize; 2]; if sys(113, 1, t.as_mut_ptr() as usize, 0) != 0 { return 0 } t[0] * 1_000_000_000 + t[1] }
 /// registers(out, base, rounds): give every register but sp a value of its own,
 /// spin through timer ticks, make a call that prints nothing, and store what the
 /// registers hold afterwards. A kernel that loses one changes the result.
@@ -52,23 +52,23 @@ global_asm!(
     "ld s10, 104(sp)", "ld s11, 112(sp)", "addi sp, sp, 384", "ret",
 );
 extern "C" { fn registers(out: *mut u64, base: u64, rounds: u64); }
-static mut KEPT: [u64; 30] = [0; 30];
-fn kept(base: u64, rounds: u64) -> u64 { unsafe { registers(addr_of_mut!(KEPT) as *mut u64, base, rounds); KEPT.iter().fold(7, |h, v| (h ^ *v).wrapping_mul(0x100000001b3)) } }
+pub static mut KEPT: [u64; 30] = [0; 30];
+pub fn kept(base: u64, rounds: u64) -> u64 { unsafe { registers(addr_of_mut!(KEPT) as *mut u64, base, rounds); KEPT.iter().fold(7, |h, v| (h ^ *v).wrapping_mul(0x100000001b3)) } }
 
 // ---- sleeping ----
-fn nap(seconds: isize, nanos: isize) -> isize { let t = [seconds, nanos]; sys6(115, [1, 0, t.as_ptr() as usize, 0, 0, 0]) }
+pub fn nap(seconds: isize, nanos: isize) -> isize { let t = [seconds, nanos]; sys6(115, [1, 0, t.as_ptr() as usize, 0, 0, 0]) }
 
 // ---- copies of this program ----
-fn sys6(n: usize, a: [usize; 6]) -> isize { let r; unsafe { asm!("ecall", in("a7") n, inlateout("a0") a[0] => r, in("a1") a[1], in("a2") a[2], in("a3") a[3], in("a4") a[4], in("a5") a[5]) } r }
-fn fork() -> isize { sys6(220, [17, 0, 0, 0, 0, 0]) }
-fn wait(pid: isize, options: usize) -> (isize, usize) { let mut s = [0i32; 2]; let r = sys6(260, [pid as usize, s.as_mut_ptr() as usize, options, 0, 0, 0]); (r, black_box(s)[0] as u32 as usize) }
-fn ended(o: &mut Line, s: usize) { if s & 127 == 0 { o.s(b"exit ").d((s >> 8 & 255) as isize); } else { o.s(b"killed ").d((s & 127) as isize); } }
+pub fn sys6(n: usize, a: [usize; 6]) -> isize { let r; unsafe { asm!("ecall", in("a7") n, inlateout("a0") a[0] => r, in("a1") a[1], in("a2") a[2], in("a3") a[3], in("a4") a[4], in("a5") a[5]) } r }
+pub fn fork() -> isize { sys6(220, [17, 0, 0, 0, 0, 0]) }
+pub fn wait(pid: isize, options: usize) -> (isize, usize) { let mut s = [0i32; 2]; let r = sys6(260, [pid as usize, s.as_mut_ptr() as usize, options, 0, 0, 0]); (r, black_box(s)[0] as u32 as usize) }
+pub fn ended(o: &mut Line, s: usize) { if s & 127 == 0 { o.s(b"exit ").d((s >> 8 & 255) as isize); } else { o.s(b"killed ").d((s & 127) as isize); } }
 /// The parent changes it after every start; a child must keep the value it got.
-static mut MARK: usize = 0;
-fn mark(v: usize) { unsafe { addr_of_mut!(MARK).write_volatile(v) } }
-fn marked() -> usize { unsafe { addr_of_mut!(MARK).read_volatile() } }
+pub static mut MARK: usize = 0;
+pub fn mark(v: usize) { unsafe { addr_of_mut!(MARK).write_volatile(v) } }
+pub fn marked() -> usize { unsafe { addr_of_mut!(MARK).read_volatile() } }
 /// Every program starts two more, `depth` levels deep; the codes flow back up.
-fn tree(depth: usize, s: usize) -> usize {
+pub fn tree(depth: usize, s: usize) -> usize {
     if depth == 0 { return s.wrapping_mul(7) & 255 }
     let mut p = [0isize; 2];
     for i in 0..2 { p[i] = fork(); if p[i] == 0 { sys(93, tree(depth - 1, s * 2 + i + 1), 0, 0); } }
@@ -78,21 +78,21 @@ fn tree(depth: usize, s: usize) -> usize {
 }
 
 // ---- memory on request ----
-static mut MAPS: [(usize, usize); 8] = [(0, 0); 8];
-fn map(slot: usize, len: usize, prot: usize) -> isize { map_as(slot, len, prot, 0x22) }
-fn map_as(slot: usize, len: usize, prot: usize, flags: usize) -> isize {
+pub static mut MAPS: [(usize, usize); 8] = [(0, 0); 8];
+pub fn map(slot: usize, len: usize, prot: usize) -> isize { map_as(slot, len, prot, 0x22) }
+pub fn map_as(slot: usize, len: usize, prot: usize, flags: usize) -> isize {
     let r = sys6(222, [0, len, prot, flags, usize::MAX, 0]);
     if r < 0 && r > -4096 { return r }
     unsafe { MAPS[slot] = (r as usize, len) } (r & 4095) as isize
 }
-fn at(slot: usize, offset: usize) -> usize { unsafe { black_box(MAPS)[slot].0.wrapping_add(offset) } }
-fn unmap(slot: usize, offset: usize, len: usize) -> isize { sys(215, at(slot, offset), len, 0) }
-fn protect(slot: usize, offset: usize, len: usize, prot: usize) -> isize { sys(226, at(slot, offset), len, prot) }
-fn dirty(a: usize, len: usize) -> usize { let mut n = 0; for i in 0..len { if unsafe { ((a + i) as *const u8).read_volatile() } != 0 { n += 1 } } n }
-fn sum(a: usize, len: usize) -> usize { let mut h = 0xcbf29ce484222325usize; for i in 0..len { h = (h ^ unsafe { ((a + i) as *const u8).read_volatile() } as usize).wrapping_mul(0x100000001b3) } h }
-fn fill(a: usize, len: usize, base: usize) { for i in 0..len { unsafe { ((a + i) as *mut u8).write_volatile((i.wrapping_mul(base) >> 5) as u8) } } }
+pub fn at(slot: usize, offset: usize) -> usize { unsafe { black_box(MAPS)[slot].0.wrapping_add(offset) } }
+pub fn unmap(slot: usize, offset: usize, len: usize) -> isize { sys(215, at(slot, offset), len, 0) }
+pub fn protect(slot: usize, offset: usize, len: usize, prot: usize) -> isize { sys(226, at(slot, offset), len, prot) }
+pub fn dirty(a: usize, len: usize) -> usize { let mut n = 0; for i in 0..len { if unsafe { ((a + i) as *const u8).read_volatile() } != 0 { n += 1 } } n }
+pub fn sum(a: usize, len: usize) -> usize { let mut h = 0xcbf29ce484222325usize; for i in 0..len { h = (h ^ unsafe { ((a + i) as *const u8).read_volatile() } as usize).wrapping_mul(0x100000001b3) } h }
+pub fn fill(a: usize, len: usize, base: usize) { for i in 0..len { unsafe { ((a + i) as *mut u8).write_volatile((i.wrapping_mul(base) >> 5) as u8) } } }
 /// Map, use every page, give back; returns what went wrong.
-fn churn(len: usize, times: usize) -> usize {
+pub fn churn(len: usize, times: usize) -> usize {
     let mut bad = 0;
     for t in 0..times { if map(7, len, 3) != 0 { return 1000 + t }
         for p in (0..len).step_by(4096) { let q = at(7, p) as *mut usize; unsafe { if q.read_volatile() != 0 { bad += 1 } q.write_volatile(p + t + 1) } }
@@ -100,7 +100,7 @@ fn churn(len: usize, times: usize) -> usize {
     bad
 }
 /// A few pages of a large mapping, and one that only a call touches.
-fn sparse(len: usize, touches: usize, base: usize) -> isize {
+pub fn sparse(len: usize, touches: usize, base: usize) -> isize {
     let r = map(6, len, 3); if r != 0 { return r }
     let gap = len / touches & !4095; let mut bad = 0;
     for i in 0..touches { let q = at(6, i * gap + base % 500 * 8) as *mut usize; unsafe { if q.read_volatile() != 0 { bad += 1 } q.write_volatile(base ^ i) } }
@@ -112,7 +112,7 @@ fn sparse(len: usize, touches: usize, base: usize) -> isize {
 
 // ---- shared memory ----
 /// Two programs count in turn through one shared page; nobody waits in the kernel.
-fn relay(rounds: usize, base: usize) -> usize {
+pub fn relay(rounds: usize, base: usize) -> usize {
     use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     if map_as(5, 4096, 3, 0x21) != 0 { return 1 }
     let page = unsafe { &*(at(5, 0) as *const [AtomicUsize; 2]) };
@@ -126,7 +126,7 @@ fn relay(rounds: usize, base: usize) -> usize {
     let (w, _) = wait(p, 0); let h = page[1].load(SeqCst); if w != p || unmap(5, 0, 4096) != 0 { 2 } else { h }
 }
 /// Share, let a child write every page, look, give back.
-fn churn_shared(len: usize, times: usize) -> usize {
+pub fn churn_shared(len: usize, times: usize) -> usize {
     let mut bad = 0;
     for t in 0..times { if map_as(4, len, 3, 0x21) != 0 { return 1000 + t }
         let p = fork(); if p == 0 { for q in (0..len).step_by(4096) { unsafe { (at(4, q) as *mut usize).write_volatile(q + t + 1) } } sys(93, 0, 0, 0); }

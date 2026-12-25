@@ -1,3 +1,17 @@
+//! The programs that talk to each other, compiled twice: for the kernel and,
+//! with `cfg(twin)`, for Linux.
+#![no_std]
+#![allow(unused, static_mut_refs)]
+use core::arch::asm;
+use core::hint::black_box;
+use core::ptr::addr_of_mut;
+use lab::*;
+extern "Rust" {
+    /// What a server does with a request; every test program brings its own.
+    #[link_name = "serve"]
+    fn own_serve(st: &mut [usize; 8], b: &mut [u8], n: usize) -> usize;
+}
+fn serve(st: &mut [usize; 8], b: &mut [u8], n: usize) -> usize { unsafe { own_serve(st, b, n) } }
 
 // ---- messages. With `cfg(twin)`, for Linux, a request calls the server's code
 // directly; without it, for the kernel, it is a message to another program. ----
@@ -71,7 +85,7 @@ fn one(s: &[isize; 2], i: usize, v: usize, x: usize, y: usize) -> usize {
     r as usize ^ sum(place(x), n) ^ if r > 0 { sum(place(y), r.min(4096) as usize).rotate_left(9) } else { 0 }
 }
 /// One program asks; the server may ask a second one.
-fn requests(o: &mut Line, chain: bool, count: usize, v: usize, x: usize, y: usize) {
+pub fn requests(o: &mut Line, chain: bool, count: usize, v: usize, x: usize, y: usize) {
     let s = open(chain, SOUND); let mut h = 0usize;
     for i in 0..count { h = h.wrapping_mul(31) ^ one(&s, i, v, x, y); }
     o.s(b"requests ").d(h as isize); close(o, &s); o.end();
@@ -80,7 +94,7 @@ fn requests(o: &mut Line, chain: bool, count: usize, v: usize, x: usize, y: usiz
 fn client(s: &[isize; 2], i: usize, m: usize, v: usize) -> usize {
     let mut h = 0usize; for j in 0..m { h = h.wrapping_mul(31) ^ one(s, i, v ^ j << 9, 100, 8200); } h & 255
 }
-fn clients(o: &mut Line, k: usize, m: usize, v: usize) {
+pub fn clients(o: &mut Line, k: usize, m: usize, v: usize) {
     let s = open(false, SOUND); o.s(b"clients");
     #[cfg(not(twin))]
     { let mut p = [0isize; 8]; for i in 0..k { p[i] = fork(); if p[i] == 0 { sys(93, client(&s, i, m, v), 0, 0); } }
@@ -91,7 +105,7 @@ fn clients(o: &mut Line, k: usize, m: usize, v: usize) {
 }
 /// Each child sends one message after its sleep; the parent takes them late: in
 /// the order in which they began to wait, or by the names in `order`.
-fn queue(o: &mut Line, naps: &[usize], late: usize, order: &[usize], v: usize) {
+pub fn queue(o: &mut Line, naps: &[usize], late: usize, order: &[usize], v: usize) {
     let k = naps.len(); o.s(b"queue");
     #[cfg(not(twin))]
     { let mut p = [0isize; 8]; let me = sys(172, 0, 0, 0);
@@ -107,7 +121,7 @@ fn queue(o: &mut Line, naps: &[usize], late: usize, order: &[usize], v: usize) {
 }
 /// A message longer than the buffer: the result is its length, and nothing
 /// after the buffer changes.
-fn cut(o: &mut Line, n: usize, room: usize, v: usize) {
+pub fn cut(o: &mut Line, n: usize, room: usize, v: usize) {
     fill(place(8192), 4096, v ^ 0x5a5a5); let r;
     #[cfg(not(twin))]
     { let me = sys(172, 0, 0, 0); let p = fork(); if p == 0 { fill(place(3), n, v); sys(93, -send(me, place(3), n) as usize & 255, 0, 0); }
@@ -118,7 +132,7 @@ fn cut(o: &mut Line, n: usize, room: usize, v: usize) {
 }
 /// Calls that must give an error, then a good request: none of the bad ones
 /// may have reached the server.
-fn wrongs(o: &mut Line, kinds: &[usize], v: usize) {
+pub fn wrongs(o: &mut Line, kinds: &[usize], v: usize) {
     let s = open(false, SOUND); o.s(b"wrong calls");
     for k in kinds {
         #[cfg(not(twin))]
@@ -136,7 +150,7 @@ fn wrongs(o: &mut Line, kinds: &[usize], v: usize) {
 
 // ---- a partner that dies ----
 /// The server fails at one request; the client starts a new one and asks again.
-fn crash(o: &mut Line, count: usize, at: usize, how: usize, v: usize) {
+pub fn crash(o: &mut Line, count: usize, at: usize, how: usize, v: usize) {
     let mut s = open(false, how); let mut h = 0usize; o.s(b"crash ");
     for i in 0..count {
         if i == at { letter(200, i, v); bytes(200, 1)[0] = 0xEE; let r = ask(&s, 200, 9, 8300); o.d(r).s(b" "); died(o, &s); s = open(false, how); }
@@ -146,7 +160,7 @@ fn crash(o: &mut Line, count: usize, at: usize, how: usize, v: usize) {
 }
 /// The partner ends while this program waits for it (0 send, 1 call, 2
 /// receive), before (3 send, 5 receive), or is long gone and others have come (4).
-fn gone(o: &mut Line, kind: usize, how: usize) {
+pub fn gone(o: &mut Line, kind: usize, how: usize) {
     o.s(b"gone ");
     #[cfg(not(twin))]
     { let p = fork(); if p == 0 { if kind < 3 { nap(0, 30_000_000); } fail(how) }
@@ -163,7 +177,7 @@ fn gone(o: &mut Line, kind: usize, how: usize) {
 }
 /// Several programs wait for one that fails: some to be heard, and with `take`
 /// one that was heard and waits for its answer.
-fn abandoned(o: &mut Line, k: usize, take: bool, how: usize) {
+pub fn abandoned(o: &mut Line, k: usize, take: bool, how: usize) {
     o.s(b"abandoned");
     #[cfg(not(twin))]
     { let s = fork(); if s == 0 { let mut who = 0; if take { receive(-1, place(0), 4096, &mut who); } nap(0, 80_000_000); fail(how) }
@@ -176,7 +190,7 @@ fn abandoned(o: &mut Line, k: usize, take: bool, how: usize) {
     o.end();
 }
 /// Waiting for anybody goes on when one program dies: another one may send.
-fn later(o: &mut Line, v: usize, how: usize) {
+pub fn later(o: &mut Line, v: usize, how: usize) {
     o.s(b"later");
     #[cfg(not(twin))]
     { let me = sys(172, 0, 0, 0); let a = fork(); if a == 0 { nap(0, 10_000_000); fail(how) }

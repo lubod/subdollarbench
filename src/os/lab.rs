@@ -30,6 +30,16 @@ pub struct Lab {
     /// How long one boot may take, in seconds. Only the proofs with planted
     /// bugs shorten it: many of those kernels hang.
     pub(super) boot_seconds: u32,
+    jobs: usize,
+}
+
+/// How many programs or boots run at the same time, each on a core of its own.
+/// A cell has the eight grading cores to itself, because it holds the grading
+/// lock. A proof may use two (DECISIONS #54). The machine's time counts
+/// instructions, so other work on the host cannot change a result.
+pub(super) fn jobs(proof: bool) -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    cores.min(if proof { 2 } else { 8 })
 }
 
 pub enum Built {
@@ -48,7 +58,7 @@ impl Lab {
     pub fn new(run_id: &str) -> Result<Self, InfraError> {
         let dir = std::env::temp_dir().join(format!("sdb-os-lab-{}-{run_id}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        for sub in ["ws", "programs", "bundles"] {
+        for sub in ["ws", "lib", "programs", "bundles"] {
             fs::create_dir_all(dir.join(sub)).map_err(|e| fault("create the lab", e))?;
         }
         let lab = Self {
@@ -56,8 +66,11 @@ impl Lab {
             run_id: run_id.to_string(),
             cpuset: crate::grading::cpuset_args(&crate::grading::fast_cpuset()),
             boot_seconds: 10,
+            jobs: jobs(cfg!(test)),
         };
         lab.put("drive.py", include_str!("lab/drive.py").as_bytes())?;
+        lab.put("lib/lab.rs", super::programs::LAB.as_bytes())?;
+        lab.put("lib/talk.rs", super::programs::TALK.as_bytes())?;
         lab.put("prog.ld", super::given::PROG_LD.as_bytes())?;
         lab.put("ws/link.ld", super::given::LINK_LD.as_bytes())?;
         Ok(lab)
@@ -82,7 +95,8 @@ impl Lab {
         cmd.args(["run", "--rm", "--name", &name, "--label"])
             .arg(format!("sdb.run={}", self.run_id))
             .args(["--label", "sdb.role=os-grader", "--network", "none"])
-            .args(["--memory=2g", "--cpus=2.0", "--pids-limit=256"])
+            .args(["--memory=4g", &format!("--cpus={}.0", self.jobs)])
+            .arg("--pids-limit=256")
             .args(crate::sandbox::docker::confinement_args())
             .args(&self.cpuset)
             .arg("-v")
@@ -242,7 +256,10 @@ impl Lab {
             mode,
             (&self.dir, "/lab"),
             seconds,
-            &[("SDB_OS_BOOT_SECONDS", &self.boot_seconds.to_string())],
+            &[
+                ("SDB_OS_BOOT_SECONDS", &self.boot_seconds.to_string()),
+                ("SDB_OS_JOBS", &self.jobs.to_string()),
+            ],
             &["python3", "-I", "/lab/drive.py", mode],
         )?;
         let text = fs::read_to_string(self.dir.join("results")).unwrap_or_default();

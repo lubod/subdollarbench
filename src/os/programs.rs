@@ -606,6 +606,13 @@ impl Step {
     }
 }
 
+/// The libraries of the test programs (`lab/drive.py` compiles them).
+pub const LAB: &str = include_str!("lab/prelude.rs");
+pub const TALK: &str = include_str!("lab/messages.rs");
+const HEAD: &str = "#![no_std]\n#![no_main]\n#![allow(unused, static_mut_refs)]\nuse core::arch::asm;\nuse core::hint::black_box;\nuse core::ptr::addr_of_mut;\nuse lab::*;\n";
+/// A program with this line has a twin for Linux, which has no such calls.
+pub const TALKS: &str = "use talk::*;\n";
+
 /// The program's source. The loop body, constants, table sizes and the order
 /// of functions come from the seed.
 fn source(steps: &[Step], rng: &mut Rng) -> String {
@@ -654,13 +661,13 @@ fn source(steps: &[Step], rng: &mut Rng) -> String {
     rng.shuffle(&mut parts);
     let main: String = steps.iter().map(Step::code).collect();
     let messages = if steps.iter().any(|s| matches!(s, Step::Message(_))) {
-        format!("{}{}", include_str!("lab/messages.rs"), serve(rng))
+        format!("{TALKS}{}", serve(rng))
     } else {
         String::new()
     };
     format!(
         "{}{}{messages}#[no_mangle]\nextern \"C\" fn umain(sp: *const usize) -> ! {{\n    let mut o = Line {{ b: [0; 256], n: 0 }};\n    let me = name(sp);\n{main}    loop {{}}\n}}\n",
-        include_str!("lab/prelude.rs"),
+        HEAD,
         parts.join("")
     )
 }
@@ -669,7 +676,7 @@ fn source(steps: &[Step], rng: &mut Rng) -> String {
 /// for each of eight clients.
 fn serve(rng: &mut Rng) -> String {
     format!(
-        "#[inline(never)]\nfn serve(st: &mut [usize; 8], b: &mut [u8], n: usize) -> usize {{\n    let c = b[0] as usize & 7; let mut h = st[c] ^ {};\n    for i in 1..n {{ h = (h ^ b[i] as usize).wrapping_mul({}); b[i] = (h >> {}) as u8; }}\n    st[c] = h.rotate_left({}); let m = 1 + (h >> {}) % 4096;\n    for i in n..m {{ b[i] = (h >> (i & 7) * 8) as u8 ^ i as u8; }}\n    b[0] = (h >> 3) as u8; m\n}}\n",
+        "#[no_mangle]\nfn serve(st: &mut [usize; 8], b: &mut [u8], n: usize) -> usize {{\n    let c = b[0] as usize & 7; let mut h = st[c] ^ {};\n    for i in 1..n {{ h = (h ^ b[i] as usize).wrapping_mul({}); b[i] = (h >> {}) as u8; }}\n    st[c] = h.rotate_left({}); let m = 1 + (h >> {}) % 4096;\n    for i in n..m {{ b[i] = (h >> (i & 7) * 8) as u8 ^ i as u8; }}\n    b[0] = (h >> 3) as u8; m\n}}\n",
         rng.draw(),
         rng.draw() | 1,
         rng.range(8, 50),

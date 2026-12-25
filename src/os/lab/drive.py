@@ -8,6 +8,7 @@ One result line per item goes to /lab/results; the output goes beside the
 input. The last line is DONE: without it the harness reports a fault of its
 own, never a failed ticket."""
 import os
+import resource
 import select
 import subprocess
 import sys
@@ -49,14 +50,32 @@ def limited(cmd, seconds):
     return out[:FLOOD], why or "rc %d" % p.returncode
 
 
+FLAGS = ["--edition", "2021", "-Copt-level=2", "-Cpanic=abort", "--target", TARGET, "-L", f"{LAB}/lib"]
+USES_LAB = ["--extern", f"lab={LAB}/lib/liblab.rlib"]
+# A program that uses messages has a twin for Linux, which has no such calls.
+TALKS = "use talk::*;"
+
+
+def library(name, out, *flags):
+    r = subprocess.run(["rustc", "--crate-name", name, "--crate-type", "rlib", *FLAGS, *flags,
+                        f"{LAB}/lib/{name}.rs", "-o", f"{LAB}/lib/{out}"], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"library {out}: {r.stderr[:300]!r}")
+
+
+def libraries():
+    library("lab", "liblab.rlib")
+    library("talk", "libtalk-kernel.rlib", *USES_LAB)
+    library("talk", "libtalk-twin.rlib", *USES_LAB, "--cfg", "twin")
+
+
 def linux(name):
     base = f"{LAB}/programs/{name}"
-    # A program that uses messages has a twin for Linux, which has no such calls.
-    twin = "cfg(twin)" in open(base + ".rs").read()
-    for elf, flags in [(base + ".elf", [])] + ([(base + ".twin", ["--cfg", "twin"])] if twin else []):
+    talks = TALKS in open(base + ".rs").read()
+    for elf, talk in [(base + ".elf", "kernel")] + ([(base + ".twin", "twin")] if talks else []):
         r = subprocess.run(
-            ["rustc", "--crate-name", "program", "--edition", "2021", "-Copt-level=2", "-Cpanic=abort", "-Clink-arg=-s",
-             f"-Clink-arg=-T{LAB}/prog.ld", "--target", TARGET, *flags, base + ".rs", "-o", elf],
+            ["rustc", "--crate-name", "program", *FLAGS, *USES_LAB, *(["--extern", f"talk={LAB}/lib/libtalk-{talk}.rlib"] if talks else []),
+             "-Clink-arg=-s", f"-Clink-arg=-T{LAB}/prog.ld", base + ".rs", "-o", elf],
             capture_output=True, text=True)
         if r.returncode:
             return f"{name} compile {r.stderr[:300]!r}"
@@ -87,7 +106,11 @@ def boot(name, seconds=SECONDS):
 
 def main():
     mode = sys.argv[1]
+    # 1, not 0: the kernel then starts no crash reporter for a program that ends
+    # by a signal (0.2 s each; it ignores 0 when a reporter is set).
+    resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
     if mode == "linux":
+        libraries()
         names = sorted(f[:-3] for f in os.listdir(f"{LAB}/programs") if f.endswith(".rs"))
         work = linux
     else:
