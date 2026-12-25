@@ -354,3 +354,17 @@ campaign_sdb-sql_openrouter_tencent_hy4.1-flash_20261224_170703_w1 16
 # As for minimax (2026-12-15) and gpt-6-luna (2026-12-20).
 campaign_sdb-sql_openrouter_prime-intellect_intellect-4_20261224_155537_w3 11
 campaign_sdb-sql_openrouter_prime-intellect_intellect-4_20261224_155537_w3 15
+# 2026-12-25, beam-1.0 #1 (screen) phase 4, first attempt: HARNESS fault, not
+# scored; rerun once on the operator's yes (DECISIONS #57), and the rerun counts.
+# Ticket 16 is the model's: its server replays the whole WAL at startup with one
+# fsync per row and gave no answer after 100 s on the quiet host either.
+# Tickets 18-20 are the harness's: eight gradings (23:04-00:11Z) failed because
+# the start took over 25 s or the restart over 20 s while other load slowed the
+# computer (sar: %user 29-47, run queue up to 60). The same diffs on the same
+# store started in 11.9-12.3 s at 01:00Z, as did the code before the phase
+# (12.2 s). The audit read them as the model's (round 140 A5). Ticket 17 is a
+# compile error, the model's.
+campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_222955_w2 16
+campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_222955_w2 18
+campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_222955_w2 19
+campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_222955_w2 20

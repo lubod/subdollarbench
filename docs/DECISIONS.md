@@ -1229,3 +1229,16 @@ phase of its screening career. Scores and the cap use the list price as before.
 - The same answer closed the two audit items of intellect-4's faulted phase 3
   (`docs/verdict-waivers.txt`): not scored, rerun once (#49).
 - Round 140 A4 (draft) teaches the guard a recorded discount.
+
+## 57. beam-1.0's phase 4 is a harness fault and is rerun once (2026-12-25)
+
+Operator, 2026-12-25: "yes" to marking the phase as a harness fault, rerunning it
+once for at most $0.99 and restarting the chain.
+- **Why:** other load slowed the computer from about 22:40 to 00:10 UTC. Eight
+  gradings of tickets 18-20 failed on the time limits for a start and a restart.
+  On the quiet computer the same code started in about 12 s, inside both limits.
+- **What counts:** the rerun's score replaces the 2.8 points, even if it is
+  lower. Tickets 16 and 17 failed on the model's own code; the rerun repeats them
+  too, because a phase is one session.
+- The cause of the load is not known: nothing found on this computer explains it.
+- Round 140 A5 (draft) times such a start again before it is called the model's.
