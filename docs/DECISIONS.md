@@ -1242,3 +1242,11 @@ once for at most $0.99 and restarting the chain.
   too, because a phase is one session.
 - The cause of the load is not known: nothing found on this computer explains it.
 - Round 140 A5 (draft) times such a start again before it is called the model's.
+
+## 58. sdb-os: tickets 11-13 are also built before the pilot (2026-12-25)
+
+Operator, 2026-12-25: "yes" to building faster grading and tickets 11-13 now
+(round 146), while the paid chain and the flake bar run.
+- **Same risk as #55:** the pilot may change the early tickets, and then these
+  change too. The pilot cannot start before the evening of 2026-12-26 anyway.
+- Nothing here is paid. The pilot needs its own go-ahead.
