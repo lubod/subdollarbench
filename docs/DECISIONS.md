@@ -1279,3 +1279,12 @@ beam-1.0 and gpt-6-luna at max.
   reminisce build container". `buildx_buildkit_devcache0` may use cores 4-11 and
   16-23 only (`docker update --cpuset-cpus`; undo with `0-23`).
 - Round 140 A5 (draft) records other load on the grading cores.
+
+## 60. Kimi K3.2 Flash is added and screened before the flake bar (2026-12-25)
+
+Operator, 2026-12-25: "i wean to add kimim K3.2 flash", then "yues" to adding
+`moonshotai/kimi-k3.2-flash` when the current paid runs end and to one
+screening career at high, for at most $3.96, before the flake bar.
+- **Order:** the bar, the merges of rounds 141-146, the site update and the
+  sdb-os pilot move back by the length of that career (about 3 to 9 hours).
+- Careers 2 and 3 need their own go-ahead.
