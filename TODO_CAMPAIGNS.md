@@ -980,4 +980,7 @@ not planned.
   rounds 111 and 127-129 wait. Round 141 drafted: `.56` maintenance that needs
   no rerun. First think on a second career:
   `docs/PROPOSAL-second-career.md` (nothing decided).
-
+- **2026-12-25, finding for a later `.57`:** ticket 18's prompt says what a
+  missing or wrong `AUTH` answers, not what a correct one does; the grader wants
+  an `OK` line. Three `.56` gradings failed on "no answer to AUTH" (qwen4-35b-a3b
+  once, gpt-6-luna twice), about 34 answered it. One sentence in the prompt.

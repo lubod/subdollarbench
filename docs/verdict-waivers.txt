@@ -393,3 +393,9 @@ campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261225_124040_w1 16
 campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261225_124040_w1 18
 campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261225_124040_w1 19
 campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261225_124040_w1 20
+# 2026-12-25, gpt-6-luna (max) .56 career 1 phase 4, the rerun (DECISIONS #59),
+# ticket 18: model. Its server sends nothing after a correct AUTH (src/main.rs
+# serve_client goes straight to the next line), though every request line gets an
+# answer in the protocol. The same reading as qwen4-35b-a3b on 2026-12-10. The
+# prompt doesn't name the answer to a correct AUTH: a wording point for .57.
+campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261225_170529_w3 18
