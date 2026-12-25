@@ -139,9 +139,10 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [137](137.md) | A board in rank order, and two cleaner pages | merged |
 | [138](138.md) | The portal shows ranked, validated results only | merged |
 | [139](139.md) | The public site: right counts, clear marks, its own tags | merged |
-| [140](140.md) | Publishing: an audit cannot pass on nothing; a laptop archive | draft |
+| [140](140.md) | Audit and publishing tools: no pass on nothing, no false alarms; a laptop archive | draft |
 | [141](141.md) | `.56` maintenance: what needs no rerun | open |
 | [142](142.md) | A second campaign can run beside sdb-sql | open |
 | [143](143.md) | sdb-os, tickets 0-4 | open |
 | [144](144.md) | sdb-os, tickets 5-7 | open |
 | [145](145.md) | sdb-os, tickets 8-10 | open |
+| [146](146.md) | sdb-os, faster grading and tickets 11-13 | open |

@@ -320,3 +320,51 @@ campaign_sdb-sql_openrouter_mistralai_mistral-5-nano_20261222_153359_w2 20
 # answered no rows to `SELECT v FROM t WHERE k = 0` after loading the data
 # (expected "r0"), a wrong result; the same career passed ticket 11 in phase 3.
 campaign_sdb-sql_openrouter_mistralai_mistral-5-flash_20261223_064605_w1 16
+# 2026-12-24, particle-1 #1 (screen) phase 4 ticket 16: model. Its ticket-16
+# work broke ticket 11: a table over 4096 rows or 400 KB moves to disk, and
+# exec_select then returns exec_select_stream before it reaches
+# try_indexed_select, so a point lookup scans the table (38.07 ms indexed vs
+# 39.1 ms scan, 1.0x; budget 5 ms). Not load from the round-145 gate that ran
+# beside it: load slows both numbers, and ticket 17, which went on from the
+# ticket-15 code, measured 0.19 vs 52.6 ms (282x).
+campaign_sdb-sql_openrouter_particle-ai_particle-1_20261224_133910_w2 16
+# 2026-12-24, beam-1.0 #1 (screen) phase 2 ticket 10: model, not harness. The
+# audit's contract check says "table 'zz_gone' is used but not created", but
+# that is the test: `SELECT * FROM t WHERE EXISTS (SELECT * FROM zz_gone)` asks
+# for a missing table on purpose (generator.rs:2554). SQLite 3.46.1 answers no
+# such table, ticket 0's prompt names the class (no_table, unknown table), and
+# the candidate answered ERR no_column. Next round: the audit should know a
+# missing-table probe inside EXISTS when ERR no_table is expected.
+campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_184053_w2 10
+# 2026-12-24, hy4.1-flash #1 (screen) phase 4 ticket 16: model, not harness.
+# Its ticket-16 work broke ticket 11, twice: the server closed the connection
+# on INSERT ... SELECT, and after the repair INSERT ... SELECT put duplicates
+# into a UNIQUE index (OK 6). Both lists replayed on SQLite 3.46.1 give the
+# expected answers (OK 0; UNIQUE constraint failed). The audit's "INSERT has 1
+# value(s) for 5 column(s)" is statement 17, a wrong insert on purpose, which
+# SQLite refuses too. Next round: the audit should skip such a statement when
+# it is not the one that was answered wrongly.
+campaign_sdb-sql_openrouter_tencent_hy4.1-flash_20261224_170703_w1 16
+# 2026-12-25, intellect-4 #1 (screen) phase 3, first attempt (operator: "yes to
+# both"): HARNESS fault, not scored; rerun once by the standing rule (DECISIONS
+# #49), and the rerun counts (14.2). Ticket 15's suite was green twice with
+# 84.4% coverage, but both feature reverts failed to compile (error[E0425],
+# busy_line) and the whole-tree revert decides nothing for tests in src/
+# (live.log, 18:10:03-18:10:16Z). Ticket 11 is named only by the cell's fault.
+# As for minimax (2026-12-15) and gpt-6-luna (2026-12-20).
+campaign_sdb-sql_openrouter_prime-intellect_intellect-4_20261224_155537_w3 11
+campaign_sdb-sql_openrouter_prime-intellect_intellect-4_20261224_155537_w3 15
+# 2026-12-25, beam-1.0 #1 (screen) phase 4, first attempt: HARNESS fault, not
+# scored; rerun once on the operator's yes (DECISIONS #57), and the rerun counts.
+# Ticket 16 is the model's: its server replays the whole WAL at startup with one
+# fsync per row and gave no answer after 100 s on the quiet host either.
+# Tickets 18-20 are the harness's: eight gradings (23:04-00:11Z) failed because
+# the start took over 25 s or the restart over 20 s while other load slowed the
+# computer (sar: %user 29-47, run queue up to 60). The same diffs on the same
+# store started in 11.9-12.3 s at 01:00Z, as did the code before the phase
+# (12.2 s). The audit read them as the model's (round 140 A5). Ticket 17 is a
+# compile error, the model's.
+campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_222955_w2 16
+campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_222955_w2 18
+campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_222955_w2 19
+campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_222955_w2 20

@@ -1219,3 +1219,34 @@ Operator, 2026-12-24: "do next tickets". Tickets 5-7 are round 144, 8-10 round
 - **Risk taken:** the pilot may still change tickets 0-4, and later tickets
   build on them.
 Amends the order in #53.
+
+## 56. A discounted bill is accepted for solar-mini-4-5 (2026-12-25)
+
+Operator, 2026-12-25: "yes to both". OpenRouter bills `upstage/solar-mini-4-5`
+at 30% of its list price (discount 0.7), and the model check had recorded that
+ratio, so the grid's "bill under half the list" hold is confirmed for every
+phase of its screening career. Scores and the cap use the list price as before.
+- The same answer closed the two audit items of intellect-4's faulted phase 3
+  (`docs/verdict-waivers.txt`): not scored, rerun once (#49).
+- Round 140 A4 (draft) teaches the guard a recorded discount.
+
+## 57. beam-1.0's phase 4 is a harness fault and is rerun once (2026-12-25)
+
+Operator, 2026-12-25: "yes" to marking the phase as a harness fault, rerunning it
+once for at most $0.99 and restarting the chain.
+- **Why:** other load slowed the computer from about 22:40 to 00:10 UTC. Eight
+  gradings of tickets 18-20 failed on the time limits for a start and a restart.
+  On the quiet computer the same code started in about 12 s, inside both limits.
+- **What counts:** the rerun's score replaces the 2.8 points, even if it is
+  lower. Tickets 16 and 17 failed on the model's own code; the rerun repeats them
+  too, because a phase is one session.
+- The cause of the load is not known: nothing found on this computer explains it.
+- Round 140 A5 (draft) times such a start again before it is called the model's.
+
+## 58. sdb-os: tickets 11-13 are also built before the pilot (2026-12-25)
+
+Operator, 2026-12-25: "yes" to building faster grading and tickets 11-13 now
+(round 146), while the paid chain and the flake bar run.
+- **Same risk as #55:** the pilot may change the early tickets, and then these
+  change too. The pilot cannot start before the evening of 2026-12-26 anyway.
+- Nothing here is paid. The pilot needs its own go-ahead.
