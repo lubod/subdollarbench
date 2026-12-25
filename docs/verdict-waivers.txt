@@ -267,6 +267,9 @@ campaign_sdb-sql_openrouter_z-ai_glm-5.3-flash_20261221_203440_w3 0
 # "waive luna"): model. Regressions: after a restart its server never answered
 # a probe ("persistence: restart failed"), the restart-failure pattern waived
 # for hy4 on 12-20/21.
+# Corrected 2026-12-25: the computer's, not the model's. Another service loaded
+# the grading cores; the same servers start in 11-13 s on the quiet computer
+# (limits 25 s and 20 s). Not scored, rerun once (DECISIONS #59).
 campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261221_183954_w3 18
 campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261221_183954_w3 19
 # 2026-12-22, max C: model verdicts. haiku (max) #1 ticket 18: its server
@@ -368,3 +371,11 @@ campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_222955_w2 16
 campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_222955_w2 18
 campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_222955_w2 19
 campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261224_222955_w2 20
+# 2026-12-25, beam-1.0 career 1 phase 4, the rerun: not scored, rerun once more
+# (DECISIONS #59). Six gradings of tickets 17-20 failed on the start and restart
+# limits; the same servers start in 12-14 s on the quiet computer. Read by hand:
+# 16 is the model's (never starts), 19's missing table on the replica too, and
+# 20's repro is an unknown column that it answered with 0 rows (round 140 A3).
+campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261225_082727_w3 16
+campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261225_082727_w3 19
+campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261225_082727_w3 20

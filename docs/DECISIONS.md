@@ -1250,3 +1250,22 @@ Operator, 2026-12-25: "yes" to building faster grading and tickets 11-13 now
 - **Same risk as #55:** the pilot may change the early tickets, and then these
   change too. The pilot cannot start before the evening of 2026-12-26 anyway.
 - Nothing here is paid. The pilot needs its own go-ahead.
+
+## 59. Another service loaded the grading cores; two phases are rerun (2026-12-25)
+
+Operator, 2026-12-25: limit the voice server, resume haiku at max, rerun
+beam-1.0 and gpt-6-luna at max.
+- **Why:** `voice-server.service`, another project on this computer, ran on all
+  24 cores at low priority. While it was busy, servers that normally start in
+  about 12 s missed the 20 s restart limit. The start times and the load are in
+  `runs/evidence-beam1-rerun-20261225.txt`.
+- **The service** may use cores 4-11 and 16-23 only, not the grading cores 0-3
+  and 12-15 (`systemctl set-property --runtime`, so until the next reboot).
+- **beam-1.0, career 1 phase 4** is rerun a second time, and **gpt-6-luna at max,
+  career 1 phase 4** once, for at most $0.99 each. The rerun's score replaces
+  the old one (0 and 13 points), even if it is lower.
+- gpt-6-luna's tickets 18 and 19 had been waived as the model's on 2026-12-22.
+  That was wrong, and its 13 points are on the site until the next publish.
+- Not explained: the slow restart at 10:56 UTC on 2026-12-25 and the load of the
+  night before (#57), which did not run at the service's low priority.
+- Round 140 A5 (draft) records other load on the grading cores.
