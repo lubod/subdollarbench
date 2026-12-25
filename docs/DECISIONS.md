@@ -1275,5 +1275,7 @@ beam-1.0 and gpt-6-luna at max.
 - Not explained: the load of the night before (#57), which did not run at the
   service's low priority.
 - Image builds of another project (`reminisce`) loaded all cores at 13:11-13:18
-  UTC on 2026-12-25; no points were lost.
+  UTC on 2026-12-25; no points were lost. Operator, 2026-12-25: "yes, limit the
+  reminisce build container". `buildx_buildkit_devcache0` may use cores 4-11 and
+  16-23 only (`docker update --cpuset-cpus`; undo with `0-23`).
 - Round 140 A5 (draft) records other load on the grading cores.
