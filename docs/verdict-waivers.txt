@@ -384,3 +384,12 @@ campaign_sdb-sql_openrouter_reflection_beam-1.0-501b-a23b_20261225_082727_w3 20
 # present (checked on its own code). The audit only sees a shrunk repro without
 # the CREATE.
 campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261225_092827_w1 10
+# 2026-12-25, haiku-5.5 (max) .56 career 2 phase 4: harness fault, not scored, rerun
+# once by the grid (DECISIONS #49). In ticket 20 its own tests hung in all four
+# reverts (2 min each), so the check could not decide. Read by hand: 16 closed the
+# connection in the memory check, 18 broke its own hostile test and 19 reached
+# 79.8 % coverage of 80 %, all the model's; nothing else loaded the grading cores.
+campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261225_124040_w1 16
+campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261225_124040_w1 18
+campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261225_124040_w1 19
+campaign_sdb-sql_openrouter_anthropic_claude-haiku-5.5_20261225_124040_w1 20
