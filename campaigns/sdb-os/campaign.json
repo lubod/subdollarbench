@@ -264,6 +264,34 @@
       "needs": [
         10
       ]
+    },
+    {
+      "id": 12,
+      "type": "feature",
+      "title": "A file server",
+      "prompt": "stages/12_files/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12
+        ]
+      },
+      "budget_usd": 0.25,
+      "max_turns": 200,
+      "needs": [
+        11
+      ]
     }
   ],
   "phases": [
@@ -294,7 +322,8 @@
       "id": 3,
       "title": "Servers",
       "stages": [
-        11
+        11,
+        12
       ]
     }
   ]

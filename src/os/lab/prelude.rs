@@ -134,3 +134,54 @@ pub fn churn_shared(len: usize, times: usize) -> usize {
         if unmap(4, 0, len) != 0 { return 2000 + t } }
     bad
 }
+
+// ---- files (ticket 12) and what pipes share with them (ticket 13) ----
+pub static mut FD: [isize; 10] = [-1; 10];
+pub fn fd(slot: usize) -> usize { unsafe { black_box(FD)[slot] as usize } }
+static mut BIG: [u8; 80_000] = [0; 80_000];
+pub fn big(at: usize) -> usize { black_box(addr_of_mut!(BIG) as usize + at) }
+/// `name` ends with a zero byte.
+pub fn open(slot: usize, name: &[u8], flags: usize) -> isize { let r = sys6(56, [-100isize as usize, name.as_ptr() as usize, flags, 0o644, 0, 0]); unsafe { FD[slot] = r } r }
+pub fn remove(name: &[u8]) -> isize { sys(35, -100isize as usize, name.as_ptr() as usize, 0) }
+pub fn shut(slot: usize) -> isize { sys(57, fd(slot), 0, 0) }
+pub fn seek(slot: usize, by: isize, whence: usize) -> isize { sys(62, fd(slot), by as usize, whence) }
+pub fn put(slot: usize, at: usize, len: usize, base: usize) -> isize { fill(big(at), len, base); sys(64, fd(slot), big(at), len) }
+/// The result, and a hash of the whole buffer: nothing after the bytes that
+/// were read may have changed.
+pub fn get(o: &mut Line, slot: usize, at: usize, len: usize) { fill(big(at), len, 77); let r = sys(63, fd(slot), big(at), len); o.s(b"get ").d(r).s(b" ").d((sum(big(at), len) % 100_000) as isize); }
+/// Record `id` at `a`: its number, then bytes that only it has.
+fn record(a: usize, id: usize, len: usize, base: usize) { fill(a, len, base ^ id << 9 | 1); unsafe { (a as *mut usize).write_unaligned(id) } }
+/// Several children write records to the end of one file; none may be torn or
+/// lost, in whatever order they come.
+pub fn appenders(o: &mut Line, name: &[u8], k: usize, each: usize, len: usize, base: usize) {
+    o.s(b"appenders"); let mut p = [0isize; 8];
+    for i in 0..k { p[i] = fork(); if p[i] == 0 { open(9, name, 0x441); let mut bad = 0;
+        for j in 0..each { record(big(8), i * 100 + j, len, base); if sys(64, fd(9), big(8), len) != len as isize { bad += 1 } if j % 2 == 0 { sys(124, 0, 0, 0); } } sys(93, bad, 0, 0); } }
+    for i in 0..k { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); }
+    open(9, name, 0); let (mut n, mut h) = (0, 0usize);
+    loop { let r = sys(63, fd(9), big(8), len); if r != len as isize { o.s(b", then ").d(r); break } n += 1; h = h.wrapping_add(sum(big(8), len)); }
+    o.s(b", ").d(n).s(b" records ").d((h % 100_000) as isize); shut(9); o.s(b" ").d(remove(name));
+}
+/// Files with a hole, made and removed again; returns what went wrong.
+pub fn holes(name: &[u8], times: usize, v: usize) -> usize {
+    let mut bad = 0; let mut before = 0;
+    for t in 0..times {
+        if open(9, name, 0xc2) < 0 { return 100_000 + t }
+        let end = 1_000_000 + t * 8; seek(9, end as isize, 0); let x = [t + 1]; if sys(64, fd(9), x.as_ptr() as usize, 8) != 8 { bad += 1 }
+        // Where the last file had data, this one has none.
+        seek(9, before as isize, 0); if sys(63, fd(9), big(0), 200) != 200 || dirty(big(0), 200) != 0 { bad += 10 }
+        before = (v >> t % 40) % 900_000; seek(9, before as isize, 0); if put(9, 0, 200, v | 1) != 200 { bad += 100 }
+        seek(9, -8, 2); let mut y = [0usize]; if sys(63, fd(9), y.as_mut_ptr() as usize, 8) != 8 || black_box(y)[0] != t + 1 { bad += 1000 }
+        shut(9); if remove(name) != 0 { bad += 10_000 }
+    }
+    bad
+}
+/// Several small files at once: `name` with two more digits each.
+pub fn few(o: &mut Line, name: &[u8], count: usize, v: usize) {
+    let mut n = [0u8; 64]; let l = name.len() - 1; n[..l].copy_from_slice(&name[..l]); let (mut bad, mut h) = (0, 7usize);
+    let mut call = |i: usize| { n[l] = b'0' + (i / 10) as u8; n[l + 1] = b'0' + (i % 10) as u8; black_box(n) };
+    for i in 0..count { let m = call(i); if open(9, &m, 0xc1) < 0 || put(9, 0, 20 + i * 7, v ^ i << 6 | 1) != 20 + i as isize * 7 { bad += 1 } shut(9); }
+    for i in 0..count { let m = call(i); if open(9, &m, 0) < 0 { bad += 100 } let r = sys(63, fd(9), big(0), 1000); h = h.wrapping_mul(31) ^ sum(big(0), r.clamp(0, 1000) as usize); shut(9); }
+    for i in 0..count { let m = call(i); if remove(&m) != 0 || open(9, &m, 0) != -2 { bad += 10_000 } }
+    o.s(b"few ").d(bad).s(b" ").d((h % 100_000) as isize);
+}

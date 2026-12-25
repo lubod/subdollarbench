@@ -1,7 +1,8 @@
 """Runs inside the sdb-os image, in a container without a network.
 
-linux: compile every program of /lab/programs and run it on Linux
-       (qemu-riscv64, one binary for both sides).
+linux: compile every program of /lab/programs and run on Linux those that
+       /lab/groups names (qemu-riscv64, one binary for both sides). A line there
+       is a folder, or -, and programs that run in it one after the other.
 boot:  boot /lab/kernel with every bundle of /lab/bundles.
 
 One result line per item goes to /lab/results; the output goes beside the
@@ -22,10 +23,10 @@ JOBS = int(os.environ.get("SDB_OS_JOBS", "2"))
 SECONDS = float(os.environ.get("SDB_OS_BOOT_SECONDS", "10"))
 
 
-def limited(cmd, seconds):
+def limited(cmd, seconds, folder=None):
     """Output (stdout only, at most FLOOD bytes) and how it ended."""
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL)
+                         stderr=subprocess.DEVNULL, cwd=folder)
     out, end, why = b"", time.monotonic() + seconds, None
     fd = p.stdout.fileno()
     while why is None:
@@ -69,20 +70,35 @@ def libraries():
     library("talk", "libtalk-twin.rlib", *USES_LAB, "--cfg", "twin")
 
 
-def linux(name):
+def build(work):
+    """The crate is named after its place in the list: rustc calls its object
+    files after the crate and the output's name up to the first dot, so two
+    programs of one name in two boots would overwrite each other's."""
+    number, name = work
     base = f"{LAB}/programs/{name}"
     talks = TALKS in open(base + ".rs").read()
     for elf, talk in [(base + ".elf", "kernel")] + ([(base + ".twin", "twin")] if talks else []):
         r = subprocess.run(
-            ["rustc", "--crate-name", "program", *FLAGS, *USES_LAB, *(["--extern", f"talk={LAB}/lib/libtalk-{talk}.rlib"] if talks else []),
+            ["rustc", "--crate-name", f"program{number}", *FLAGS, *USES_LAB, *(["--extern", f"talk={LAB}/lib/libtalk-{talk}.rlib"] if talks else []),
              "-Clink-arg=-s", f"-Clink-arg=-T{LAB}/prog.ld", base + ".rs", "-o", elf],
             capture_output=True, text=True)
         if r.returncode:
-            return f"{name} compile {r.stderr[:300]!r}"
-    # argv[0] is the name before the first dot; the rest numbers the case.
-    out, how = limited(["qemu-riscv64", "-0", name.split(".")[0], elf], 30)
-    open(base + ".out", "wb").write(out)
-    return f"{name} {how}"
+            why = [w.strip() for w in r.stderr.splitlines() if '"rust-lld" "-fl' not in w]
+            sys.exit(f"{name} does not compile: {' | '.join(why)[:900]}")
+
+
+def linux(group):
+    folder, *names = group.split(" ")
+    lines = []
+    for name in names:
+        base = f"{LAB}/programs/{name}"
+        elf = base + (".twin" if os.path.exists(base + ".twin") else ".elf")
+        # argv[0] is the name before the first dot; the rest numbers the case.
+        out, how = limited(["qemu-riscv64", "-0", name.split(".")[0], elf], 30,
+                           None if folder == "-" else f"{LAB}/{folder}")
+        open(base + ".out", "wb").write(out)
+        lines.append(f"{name} {how}")
+    return "\n".join(lines)
 
 
 stopped = set()
@@ -111,7 +127,9 @@ def main():
     resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
     if mode == "linux":
         libraries()
-        names = sorted(f[:-3] for f in os.listdir(f"{LAB}/programs") if f.endswith(".rs"))
+        with ThreadPoolExecutor(JOBS) as pool:
+            list(pool.map(build, enumerate(sorted(f[:-3] for f in os.listdir(f"{LAB}/programs") if f.endswith(".rs")))))
+        names = open(f"{LAB}/groups").read().splitlines()
         work = linux
     else:
         # The output of an earlier kernel must not count for this one.

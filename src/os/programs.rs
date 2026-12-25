@@ -384,8 +384,54 @@ pub enum Step {
         len: u64,
         times: u64,
     },
-    /// Tickets 8 and 10 (`lab/messages.rs`).
+    /// Tickets 8, 10 and 11 (`lab/messages.rs`).
     Message(Message),
+    /// Ticket 12: one call on the open file in `slot`.
+    Open {
+        slot: u64,
+        name: String,
+        flags: u64,
+    },
+    Shut(u64),
+    Put {
+        slot: u64,
+        at: u64,
+        len: u64,
+        seed: u64,
+    },
+    Get {
+        slot: u64,
+        at: u64,
+        len: u64,
+    },
+    Seek {
+        slot: u64,
+        by: i64,
+        whence: u64,
+    },
+    Remove(String),
+    /// One of `BAD_FILES`, on the open file in `slot`.
+    BadFile {
+        kind: u64,
+        slot: u64,
+    },
+    Appenders {
+        name: String,
+        k: u64,
+        each: u64,
+        len: u64,
+        seed: u64,
+    },
+    Holes {
+        name: String,
+        times: u64,
+        seed: u64,
+    },
+    Few {
+        name: String,
+        count: u64,
+        seed: u64,
+    },
     /// `exit` or `exit_group` with the whole argument.
     Exit {
         group: bool,
@@ -432,6 +478,46 @@ pub const BAD_MAPS: [(&str, &str); 9] = [
         "sys(226, data() / 4096 * 4096, 0, 3)",
     ),
 ];
+
+/// Calls of ticket 12 that must give an error: in words, and as code. `#` is
+/// the number of an open file.
+pub const BAD_FILES: [(&str, &str); 10] = [
+    (
+        "openat of a name at 0x40000000",
+        "sys6(56, [-100isize as usize, 0x4000_0000, 0x42, 0o644, 0, 0])",
+    ),
+    ("close(33)", "sys(57, 33, 0, 0)"),
+    ("read(33, ..., 8)", "sys(63, 33, big(0), 8)"),
+    ("write(33, ..., 8)", "sys(64, 33, big(0), 8)"),
+    ("lseek(33, 0, 1)", "sys(62, 33, 0, 1)"),
+    ("lseek(1, 0, 1)", "sys(62, 1, 0, 1)"),
+    ("lseek with whence 7", "sys(62, #, 0, 7)"),
+    ("lseek to position -1", "sys(62, #, -1isize as usize, 0)"),
+    (
+        "write from address 0x40000000",
+        "{ let r = sys(64, #, big(0), 0); if r < 0 { r } else { sys(64, #, 0x4000_0000, 10) } }",
+    ),
+    (
+        "read into address 8",
+        "{ let r = sys(63, #, big(0), 0); if r < 0 { r } else { sys(63, #, 8, 10) } }",
+    ),
+];
+
+/// `openat`'s flags in words.
+fn flags_say(flags: u64) -> String {
+    let mut out = ["for reading", "for writing", "for both"][(flags & 3) as usize].to_string();
+    for (bit, word) in [
+        (0x40, "make it"),
+        (0x80, "only if it is new"),
+        (0x200, "empty it"),
+        (0x400, "write at the end"),
+    ] {
+        if flags & bit != 0 {
+            out.push_str(&format!(", {word}"));
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
@@ -539,6 +625,16 @@ impl Step {
             Step::Relay { rounds, .. } => format!("counts to {rounds} in turn with a child through a shared page"),
             Step::ChurnShared { len, times } => format!("{times} times: shares {len} bytes with a child that writes every page, reads them, gives them back"),
             Step::Message(m) => m.story(),
+            Step::Open { slot, name, flags } => format!("opens {name} as file {slot} ({})", flags_say(*flags)),
+            Step::Shut(slot) => format!("closes file {slot}"),
+            Step::Put { slot, len, .. } => format!("writes {len} bytes to file {slot}"),
+            Step::Get { slot, len, .. } => format!("reads up to {len} bytes of file {slot} (result, and a hash of the buffer)"),
+            Step::Seek { slot, by, whence } => format!("lseek(file {slot}, {by}, {whence})"),
+            Step::Remove(name) => format!("removes {name}"),
+            Step::BadFile { kind, slot } => format!("{} (file {slot}) and prints the result", BAD_FILES[*kind as usize].0),
+            Step::Appenders { name, k, each, len, .. } => format!("starts {k} children that each write {each} records of {len} bytes to the end of {name}, then reads them and removes the file"),
+            Step::Holes { name, times, .. } => format!("{times} times: makes {name} with 8 bytes behind position 1000000, reads zeros in the hole, removes it"),
+            Step::Few { name, count, .. } => format!("makes {count} small files {name}00, {name}01, ..., reads and removes them"),
             Step::Sparse { len, touches, .. } => format!("maps {len} bytes, uses {touches} pages of them and one more through clock_gettime, and gives them back"),
             Step::Exit { group, code } => format!(
                 "calls {}({code})",
@@ -651,6 +747,16 @@ impl Step {
             Step::Relay { rounds, seed } => format!("o.s(b\"relay \").d(relay({rounds}, {seed}) as isize).end();"),
             Step::ChurnShared { len, times } => format!("o.s(b\"shared churn \").d(churn_shared({len}, {times}) as isize).end();"),
             Step::Message(m) => m.code(),
+            Step::Open { slot, name, flags } => format!("let r = open({slot}, b\"{name}\\0\", {flags}); o.s(b\"open \").d(r).end();"),
+            Step::Shut(slot) => format!("let r = shut({slot}); o.s(b\"close \").d(r).end();"),
+            Step::Put { slot, at, len, seed } => format!("let r = put({slot}, {at}, {len}, {seed}); o.s(b\"put \").d(r).end();"),
+            Step::Get { slot, at, len } => format!("get(&mut o, {slot}, {at}, {len}); o.end();"),
+            Step::Seek { slot, by, whence } => format!("let r = seek({slot}, {by}, {whence}); o.s(b\"seek \").d(r).end();"),
+            Step::Remove(name) => format!("let r = remove(b\"{name}\\0\"); o.s(b\"remove \").d(r).end();"),
+            Step::BadFile { kind, slot } => result(BAD_FILES[*kind as usize].1.replace('#', &format!("fd({slot})"))),
+            Step::Appenders { name, k, each, len, seed } => format!("appenders(&mut o, b\"{name}\\0\", {k}, {each}, {len}, {seed}); o.end();"),
+            Step::Holes { name, times, seed } => format!("o.s(b\"holes \").d(holes(b\"{name}\\0\", {times}, {seed}) as isize).end();"),
+            Step::Few { name, count, seed } => format!("few(&mut o, b\"{name}\\0\", {count}, {seed}); o.end();"),
             Step::Exit { group, code } => {
                 return format!("    sys({}, {code}, 0, 0);\n", if *group { 94 } else { 93 })
             }

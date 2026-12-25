@@ -476,13 +476,15 @@ const BUGS: [Bug; 14] = [
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r143_o4_proof_planted_bugs_are_caught() {
-    let source = fs::read_to_string(reference().join("src/main.rs")).unwrap();
-    let missed: Vec<&str> = (0..5).flat_map(|t| missed(t, &BUGS, &source)).collect();
+    let missed: Vec<&str> = (0..5).flat_map(|t| missed(t, &BUGS)).collect();
     assert!(missed.is_empty(), "missed: {missed:?}");
 }
 
-/// The bugs of one ticket that its grader does not notice.
-fn missed(ticket: u32, bugs: &[Bug], source: &str) -> Vec<&'static str> {
+const SOURCES: [&str; 2] = ["src/main.rs", "servers/files.rs"];
+
+/// The bugs of one ticket that its grader does not notice. A bug is planted in
+/// the source that has its text: the kernel or the file server.
+fn missed(ticket: u32, bugs: &[Bug]) -> Vec<&'static str> {
     let mut missed = Vec::new();
     {
         let mut exam = Exam::new(&format!("proof-bug{ticket}"), "bugs", &[ticket]).unwrap();
@@ -493,7 +495,11 @@ fn missed(ticket: u32, bugs: &[Bug], source: &str) -> Vec<&'static str> {
             for f in ["Cargo.toml", "Cargo.lock"] {
                 fs::copy(reference().join(f), dir.join(f)).unwrap();
             }
-            fs::write(dir.join("src/main.rs"), source.replacen(good, bad, 1)).unwrap();
+            fs::create_dir_all(dir.join("servers")).unwrap();
+            for f in SOURCES {
+                let source = fs::read_to_string(reference().join(f)).unwrap();
+                fs::write(dir.join(f), source.replacen(good, bad, 1)).unwrap();
+            }
             let r = graded(&mut exam, &dir).remove(0);
             let first = r.error.as_deref().and_then(|e| e.lines().next());
             println!("ticket {ticket}, {bug}: {}", first.unwrap_or("MISSED"));
@@ -512,12 +518,15 @@ fn missed(ticket: u32, bugs: &[Bug], source: &str) -> Vec<&'static str> {
 /// The planted bugs still apply to the reference (no container needed).
 #[test]
 fn r143_o4_the_planted_bugs_apply() {
-    let source = fs::read_to_string(reference().join("src/main.rs")).unwrap();
+    let source = SOURCES
+        .map(|f| fs::read_to_string(reference().join(f)).unwrap())
+        .concat();
     for (bug, good, bad, _) in BUGS
         .iter()
         .chain(&LATER)
         .chain(&TALKING)
         .chain(&CONSOLE)
+        .chain(&FILES)
         .copied()
     {
         assert_eq!(source.matches(good).count(), 1, "{bug}");
@@ -567,8 +576,7 @@ fn r144_p8_proof_the_reference_passes() {
 }
 
 fn none_missed(ticket: u32, bugs: &[Bug]) {
-    let source = fs::read_to_string(reference().join("src/main.rs")).unwrap();
-    let missed = missed(ticket, bugs, &source);
+    let missed = missed(ticket, bugs);
     assert!(missed.is_empty(), "missed: {missed:?}");
 }
 
@@ -757,11 +765,12 @@ fn r144_p6_a_boot_never_has_too_many_programs() {
                 Message::Writers { k, .. } | Message::Fall { k, .. } => 1 + k,
                 _ => 1,
             },
+            Step::Appenders { k, .. } => *k,
             _ => 0,
         });
         1 + children.max().unwrap_or(0)
     }
-    for ticket in [6, 8, 9, 10, 11] {
+    for ticket in [6, 8, 9, 10, 11, 12] {
         let mut largest = 0;
         for seed in 0..300 {
             for case in cases(ticket, &format!("many{seed}")) {
@@ -861,25 +870,22 @@ fn r146_s1_a_cell_uses_eight_cores_and_a_proof_two() {
     assert_eq!(super::lab::jobs(true), host.min(2));
 }
 
-/// R146 S1: a program that crashes on purpose starts no crash reporter of the
-/// host: the driver runs it with a core limit of 1.
-#[test]
-fn r146_s1_a_crash_on_purpose_starts_no_reporter() {
+/// Run the driver's Linux side on this host on programs of the same name, with
+/// stand-ins for the compiler and for Linux; returns what each one printed.
+fn linux_with(name: &str, rustc: &str, qemu: &str) -> Vec<String> {
     use std::os::unix::fs::PermissionsExt;
-    let dir = temp("core");
+    let dir = temp(name);
     for sub in ["programs", "lib", "bin"] {
         fs::create_dir_all(dir.join(sub)).unwrap();
     }
-    fs::write(dir.join("programs/a.2-0.rs"), "").unwrap();
-    for (name, script) in [
-        ("rustc", "#!/bin/sh\nexit 0\n"),
-        (
-            "qemu-riscv64",
-            "#!/bin/sh\nexec /usr/bin/grep core /proc/self/limits\n",
-        ),
-    ] {
+    let ids = ["a.2-0", "a.2-1", "a.3-0"];
+    for id in ids {
+        fs::write(dir.join(format!("programs/{id}.rs")), "").unwrap();
+    }
+    fs::write(dir.join("groups"), "- a.2-0\n- a.2-1\n- a.3-0\n").unwrap();
+    for (name, script) in [("rustc", rustc), ("qemu-riscv64", qemu)] {
         let path = dir.join("bin").join(name);
-        fs::write(&path, script).unwrap();
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
     let path = format!("{}:/usr/bin:/bin", dir.join("bin").display());
@@ -889,15 +895,39 @@ fn r146_s1_a_crash_on_purpose_starts_no_reporter() {
         .env("PATH", path)
         .output()
         .unwrap();
-    let said = fs::read_to_string(dir.join("programs/a.2-0.out")).unwrap_or_default();
+    let said = ids.map(|id| {
+        fs::read_to_string(dir.join(format!("programs/{id}.out")))
+            .unwrap_or_else(|_| String::from_utf8_lossy(&out.stderr).into_owned())
+    });
     let _ = fs::remove_dir_all(&dir);
-    let words: Vec<&str> = said.split_whitespace().collect();
-    assert_eq!(
-        words,
-        ["Max", "core", "file", "size", "1", "1", "bytes"],
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+    said.to_vec()
+}
+
+/// R146 S1: a program that crashes on purpose starts no crash reporter of the
+/// host: the driver runs it with a core limit of 1.
+#[test]
+fn r146_s1_a_crash_on_purpose_starts_no_reporter() {
+    let said = linux_with(
+        "core",
+        "exit 0",
+        "exec /usr/bin/grep core /proc/self/limits",
     );
+    let words: Vec<&str> = said[0].split_whitespace().collect();
+    let expected = ["Max", "core", "file", "size", "1", "1", "bytes"];
+    assert_eq!(words, expected);
+}
+
+/// R146 S3: rustc names its object files after the crate and the first part of
+/// the output's name, so programs of one name in two boots need crates of their
+/// own; else one is linked from the other's code.
+#[test]
+fn r146_s3_programs_of_one_name_do_not_meet() {
+    let log = "for a; do out=\"$a\"; done; echo \"$2\" > \"$out\"";
+    let mut said = linux_with("names", log, "cat \"$3\"");
+    assert!(said.iter().all(|s| s.starts_with("program")), "{said:?}");
+    said.sort();
+    said.dedup();
+    assert_eq!(said.len(), 3, "{said:?}");
 }
 
 /// R146 S1: how long one verification of every ticket takes, on two cores.
@@ -909,10 +939,11 @@ fn r146_s1_proof_how_long_a_verification_takes() {
         let started = Instant::now();
         let exam = Exam::new("proof-time", "time", tickets).unwrap();
         exam.lab.build(&reference()).unwrap();
+        assert_eq!(exam.lab.server(&reference()).unwrap(), None);
         let built = started.elapsed().as_secs_f64();
         exam.lab.linux(&exam.work).unwrap();
         let linux = started.elapsed().as_secs_f64();
-        exam.lab.boot(&exam.work).unwrap();
+        exam.lab.boot(&exam.work, true).unwrap();
         let all = started.elapsed().as_secs_f64();
         println!(
             "tickets 0-{}: build {built:.1} s, programs and Linux {:.1} s, boots {:.1} s, together {all:.1} s",
@@ -1003,4 +1034,110 @@ fn r146_s5_proof_bugs_of_ticket_11_first() {
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r146_s5_proof_bugs_of_ticket_11_second() {
     none_missed(11, &CONSOLE[5..]);
+}
+
+/// R146 S5: the reference passes ticket 12, 24 boots.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r146_s5_proof_the_reference_passes_12() {
+    passes(&[12]);
+}
+const FILES: [Bug; 16] = [
+    ("a child has positions of its own", "PROCS[i] = c;\n    for e in c.fds { if e != SHUT { OPEN[e as usize].users += 1 } }", "for e in c.fds.iter_mut().filter(|e| **e != SHUT && **e != 0) { let o = OPEN[*e as usize]; let n = entry(o.kind, o.flags).unwrap(); OPEN[n].at = o.at; *e = n as u8 } PROCS[i] = c;", 12),
+    ("a close closes it for all", "o.users -= 1; if o.users > 0 { return }", "o.users = 0;", 12),
+    ("a new number is the highest", "p.fds.iter().position(|e| *e == SHUT)", "p.fds.iter().rposition(|e| *e != SHUT).map(|n| n + 1).filter(|n| *n < FDS)", 12),
+    ("write at the end is forgotten", "else if a.op == 64 && o.flags & APPEND != 0 { usize::MAX }", "else if false { usize::MAX }", 12),
+    ("the end is found by the kernel", "else if a.op == 64 && o.flags & APPEND != 0 { usize::MAX }", "else if a.op == 64 && o.flags & APPEND != 0 { o.at }", 12),
+    ("a file open for reading can be written", "_ => if op == 63 { o.flags & 3 != 1 } else { o.flags & 3 != 0 }", "_ => true", 12),
+    ("lseek from the end goes the wrong way", "r.wrapping_add(a.ptr as isize)", "r.wrapping_sub(a.ptr as isize)", 12),
+    ("a position can be negative", "if at < 0 { return Some(-22) }", "", 12),
+    ("names have 14 characters", "(0..256).find_map(", "(0..15).find_map(", 12),
+    ("a server is waited for", "let counts = !(PROCS[i].server && PROCS[i].provided);", "let counts = true;", 12),
+    ("opening again starts where the last one was", "OPEN[e] = Open { kind, users: 1, at: 0, flags };", "OPEN[e] = Open { kind, users: 1, at: OPEN[e].at, flags };", 12),
+    ("a new page has old contents", "DATA[q] = [0; PAGE]; ", "", 12),
+    ("nothing is emptied", "if flags & 0x200 != 0 { empty(&mut TABLE[n]) }", "", 12),
+    ("only if new means nothing", "if flags & 0xc0 == 0xc0 { return -17 }", "", 12),
+    ("a removed file stays", "empty(&mut TABLE[n]); TABLE[n].long = 0; 0", "empty(&mut TABLE[n]); 0", 12),
+    ("a removed file leaves its place in use", "TABLE.iter().position(|f| f.long == 0)", "TABLE.iter().position(|f| f.long == 0 && f.name[0] == 0)", 12),
+];
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r146_s5_proof_bugs_of_ticket_12_first() {
+    none_missed(12, &FILES[..5]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r146_s5_proof_bugs_of_ticket_12_second() {
+    none_missed(12, &FILES[5..11]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r146_s5_proof_bugs_of_ticket_12_third() {
+    none_missed(12, &FILES[11..]);
+}
+
+/// A workspace with these two sources.
+fn workspace(name: &str, kernel: &str, server: Option<&str>) -> PathBuf {
+    let dir = temp(name);
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::create_dir_all(dir.join("servers")).unwrap();
+    for f in ["Cargo.toml", "Cargo.lock"] {
+        fs::copy(reference().join(f), dir.join(f)).unwrap();
+    }
+    fs::write(dir.join(SOURCES[0]), kernel).unwrap();
+    if let Some(s) = server {
+        fs::write(dir.join(SOURCES[1]), s).unwrap();
+    }
+    dir
+}
+
+/// R146 S3, S5: a kernel that keeps the files itself answers every program
+/// correctly, and is caught by the boots with the harness's own server. A file
+/// server that is missing or doesn't build costs ticket 12 and no other.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r146_s5_proof_the_files_must_come_from_the_server() {
+    let [kernel, server] = SOURCES.map(|f| fs::read_to_string(reference().join(f)).unwrap());
+    let from = server.find("/// Files that are there").unwrap();
+    let to = server.find("#[no_mangle]").unwrap();
+    let asking = "let Some(s) = server(service) else { return done(i, -5) };";
+    assert_eq!(kernel.matches(asking).count(), 1);
+    let itself = "let carried = if a.op == 63 || a.op == 62 { 0 } else { (a.len - a.done).min(4064) }; if service == 2 { use store::*;
+        copy(p.root, a.ptr + a.done, 0, note(i) + 32, carried); p.ask.last = (a.len - a.done).min(4064); let want = p.ask.last;
+        let more = core::slice::from_raw_parts((note(i) + 32) as *const u8, carried); let at = if o.flags & APPEND != 0 && a.op == 64 { TABLE[name].size } else { o.at };
+        let (r, second) = match a.op { 56 => (open(more, a.file), 0), 35 => (match find(more) { Some(n) => { empty(&mut TABLE[n]); TABLE[n].long = 0; 0 } None => -2 }, 0), 62 => (TABLE[name].size as isize, 0),
+            63 => { let n = read(name, at, core::slice::from_raw_parts_mut((note(i) + 16) as *mut u8, want)); (n as isize, at + n) } _ => (write(name, at, more), at + carried) };
+        *(note(i) as *mut [usize; 2]) = [r as usize, second]; return answered(i) }
+        let Some(s) = server(service) else { return done(i, -5) };";
+    let public = server[from..to]
+        .replace("\nfn ", "\npub fn ")
+        .replace("static mut TABLE", "pub static mut TABLE")
+        .replace(
+            "struct File { name: [u8; 61], long: usize, size: usize,",
+            "pub struct File { name: [u8; 61], pub long: usize, pub size: usize,",
+        );
+    let kernel_with_files = format!(
+        "{}\nmod store {{ {public} }}\n",
+        kernel.replacen(asking, itself, 1)
+    );
+    let mut exam = Exam::new("proof-own-files", "one", &[11, 12]).unwrap();
+    let dir = workspace("ownfiles", &kernel_with_files, Some(&server));
+    let r = graded(&mut exam, &dir);
+    assert!(r[0].passed, "{:?}", r[0].error);
+    let error = r[1].error.as_deref().expect("not caught");
+    println!("{error}");
+    assert!(error.starts_with("boot 2 of 8"), "{error}");
+    for (what, server) in [("there is no", None), ("does not build", Some("fn"))] {
+        let dir = workspace("noserver", &kernel, server);
+        let r = graded(&mut exam, &dir);
+        assert!(r[0].passed, "{:?}", r[0].error);
+        let error = r[1].error.as_deref().expect("no server, and passed");
+        println!("{error}");
+        assert!(
+            error.starts_with("[BUILD] ") && error.contains(what),
+            "{error}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+    let _ = fs::remove_dir_all(&dir);
 }

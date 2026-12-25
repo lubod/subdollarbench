@@ -9,7 +9,7 @@
 //! None has a network. A fault of Docker, QEMU or the driver is an
 //! [`InfraError`], never the model's.
 
-use super::cases::{Answer, Case};
+use super::cases::{Answer, Case, Server};
 use crate::sandbox::docker::InfraError;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,11 @@ use std::process::Command;
 
 /// The largest kernel the harness loads.
 const KERNEL_MAX: u64 = 16 << 20;
+/// The largest file server.
+const SERVER_MAX: u64 = 4 << 20;
+/// The harness's own file server: the reference's, with files in it.
+const SERVER: &str = include_str!("../../campaigns/sdb-os/reference/servers/files.rs");
+const HOLDS_NOTHING: &str = "const FIRST: &[(&str, usize, usize)] = &[];";
 /// The largest source file, and the most files, copied from `src/`.
 const SOURCE_MAX: u64 = 4 << 20;
 const FILES_MAX: usize = 2_000;
@@ -73,6 +78,7 @@ impl Lab {
         lab.put("lib/talk.rs", super::programs::TALK.as_bytes())?;
         lab.put("prog.ld", super::given::PROG_LD.as_bytes())?;
         lab.put("ws/link.ld", super::given::LINK_LD.as_bytes())?;
+        lab.put("ws/prog.ld", super::given::PROG_LD.as_bytes())?;
         Ok(lab)
     }
 
@@ -122,7 +128,13 @@ impl Lab {
     pub fn build(&self, workdir: &Path) -> Result<Built, InfraError> {
         let ws = self.dir.join("ws");
         // Nothing of an earlier kernel may survive into this build.
-        for old in [ws.join("src"), ws.join("target"), self.dir.join("kernel")] {
+        for old in [
+            ws.join("src"),
+            ws.join("target"),
+            ws.join("files.rs"),
+            ws.join("files"),
+            self.dir.join("kernel"),
+        ] {
             let gone = if old.is_dir() {
                 fs::remove_dir_all(&old)
             } else if old.exists() {
@@ -182,12 +194,70 @@ impl Lab {
         Ok(Built::Kernel)
     }
 
+    /// Ticket 12: build the model's file server, where only its own sources
+    /// are. The program stays for [`Lab::boot`]; `Some` says why there is none.
+    pub fn server(&self, workdir: &Path) -> Result<Option<String>, InfraError> {
+        let ws = self.dir.join("ws");
+        let Some(text) =
+            crate::workspace::read_regular(&workdir.join("servers/files.rs"), SOURCE_MAX as usize)
+        else {
+            return Ok(Some("there is no servers/files.rs in the workspace".into()));
+        };
+        self.put("ws/files.rs", text.as_bytes())?;
+        open_up(&ws).map_err(|e| fault("open the build folder", e))?;
+        #[rustfmt::skip]
+        let command = [
+            "rustc", "--edition", "2021", "-Copt-level=2", "-Cpanic=abort", "-Clink-arg=-s",
+            "-Clink-arg=-T/build/prog.ld", "--target", TARGET, "/build/files.rs", "-o", "/build/files",
+        ];
+        let out = self.container("build", (&ws, "/build"), 120, &[], &command)?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Ok(Some(format!(
+                "servers/files.rs does not build:\n{}",
+                first_error(&err)
+            )));
+        }
+        let small = fs::symlink_metadata(ws.join("files"))
+            .is_ok_and(|m| m.file_type().is_file() && m.len() <= SERVER_MAX);
+        Ok((!small).then(|| "servers/files.rs makes a program over 4 MiB".into()))
+    }
+
     /// Compile every program and run it on Linux. The compiled programs stay
     /// for [`Lab::boot`].
     pub fn linux(&self, cases: &[(u32, Vec<Case>)]) -> Result<Vec<Vec<Vec<Answer>>>, InfraError> {
         for (id, _, p) in programs(cases) {
             self.put(&format!("programs/{id}.rs"), p.source.as_bytes())?;
         }
+        // What runs one after the other in one folder; `-`: no files.
+        let mut groups = String::new();
+        for (t, (ticket, cs)) in cases.iter().enumerate() {
+            for (c, case) in cs.iter().enumerate() {
+                let ids = programs(cases).filter(|p| p.1 == (t, c)).map(|p| p.0);
+                let Some(server) = &case.server else {
+                    ids.for_each(|id| groups.push_str(&format!("- {id}\n")));
+                    continue;
+                };
+                let folder = format!("folders/{ticket}-{c}");
+                fs::create_dir_all(self.dir.join(&folder))
+                    .map_err(|e| fault("make a folder", e))?;
+                if let Server::Ours(held) = server {
+                    for (name, size, base) in held {
+                        let bytes = super::cases::filled(*size, *base);
+                        self.put(&format!("{folder}/{name}"), &bytes)?;
+                    }
+                    let held = format!("const FIRST: &[(&str, usize, usize)] = &{held:?};");
+                    let source = SERVER.replace(HOLDS_NOTHING, &held);
+                    self.put(
+                        &format!("programs/files.{ticket}-{c}.rs"),
+                        source.as_bytes(),
+                    )?;
+                }
+                let ids: Vec<String> = ids.collect();
+                groups.push_str(&format!("{folder} {}\n", ids.join(" ")));
+            }
+        }
+        self.put("groups", groups.as_bytes())?;
         let results = self.drive("linux", 600)?;
         let mut all: Vec<Vec<Vec<Answer>>> = cases
             .iter()
@@ -208,12 +278,30 @@ impl Lab {
     }
 
     /// Boot the kernel once per case. `None`: not run, because an earlier case
-    /// of the ticket hung.
-    pub fn boot(&self, cases: &[(u32, Vec<Case>)]) -> Result<Vec<Vec<Option<Boot>>>, InfraError> {
+    /// of the ticket hung, or because the model has no file server (`served`).
+    pub fn boot(
+        &self,
+        cases: &[(u32, Vec<Case>)],
+        served: bool,
+    ) -> Result<Vec<Vec<Option<Boot>>>, InfraError> {
         for (t, (ticket, cs)) in cases.iter().enumerate() {
             for (c, case) in cs.iter().enumerate() {
                 let mut files = vec![("init".to_string(), case.init.clone().into_bytes())];
                 files.extend(case.files.iter().cloned());
+                let server = match &case.server {
+                    None => None,
+                    Some(Server::Ours(_)) => Some(format!("programs/files.{ticket}-{c}.elf")),
+                    Some(Server::Own) if served => Some("ws/files".to_string()),
+                    Some(Server::Own) => {
+                        let _ = fs::remove_file(self.dir.join(format!("bundles/{ticket}-{c}")));
+                        continue;
+                    }
+                };
+                if let Some(path) = server {
+                    let elf = fs::read(self.dir.join(path))
+                        .map_err(|e| fault("read a compiled file server", e))?;
+                    files.push(("files".to_string(), elf));
+                }
                 for (id, at, p) in programs(cases) {
                     if at == (t, c) {
                         let elf = fs::read(self.dir.join(format!("programs/{id}.elf")))
@@ -231,8 +319,12 @@ impl Lab {
         let mut all = Vec::new();
         for (ticket, cs) in cases {
             let mut one = Vec::new();
-            for c in 0..cs.len() {
+            for (c, case) in cs.iter().enumerate() {
                 let id = format!("{ticket}-{c}");
+                if case.server == Some(Server::Own) && !served {
+                    one.push(None);
+                    continue;
+                }
                 let ended = find(&results, &id)?;
                 one.push(if ended == "skipped" {
                     None
