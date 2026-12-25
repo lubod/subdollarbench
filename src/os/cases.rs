@@ -1,7 +1,7 @@
 //! What each ticket boots, and the comparison with Linux. Pure code: the
 //! containers are in `lab.rs`.
 
-use super::programs::{Message, Program, Ptr, Rng, Step, Wrong, BAD_MAPS, WRONG_CALLS};
+use super::programs::{Message, Program, Ptr, Rng, Step, Wrong, BAD_MAPS, BAD_WRITES, WRONG_CALLS};
 
 /// Boots per ticket in one verification.
 pub const CASES: usize = 8;
@@ -9,7 +9,7 @@ pub const CASES: usize = 8;
 pub const READY: &str = "sdb-os: ready";
 
 /// The tickets that exist so far.
-pub const TITLES: [&str; 11] = [
+pub const TITLES: [&str; 12] = [
     "Boot and list the bundle",
     "Run programs one after the other",
     "A wrong access stops only its program",
@@ -21,6 +21,7 @@ pub const TITLES: [&str; 11] = [
     "Messages",
     "Shared memory",
     "A partner that dies",
+    "A console program",
 ];
 
 #[derive(Debug, Clone)]
@@ -519,6 +520,56 @@ fn talker(rng: &mut Rng, dying: bool) -> Vec<Step> {
         .collect()
 }
 
+/// Ticket 11: every step starts a console program of its own.
+fn writer(rng: &mut Rng) -> Vec<Step> {
+    (0..rng.range(2, 4))
+        .map(|_| {
+            let (v, how) = (rng.draw(), rng.range(0, 3));
+            Step::Message(match rng.range(0, 6) {
+                0..=2 => {
+                    let list: Vec<(u64, u64, u64)> = (0..rng.range(1, 8))
+                        .map(|_| {
+                            // One message, exactly one, one byte more, several.
+                            let any = rng.range(1, 12_000);
+                            let len = rng.pick(&[1, 100, 4064, 4065, 8128, any, any, any]);
+                            (rng.range(1, 2), rng.range(0, 4_300), len)
+                        })
+                        .collect();
+                    let all: u64 = list.iter().map(|w| w.2).sum();
+                    // Full in the middle of a piece, or exactly between two
+                    // pieces of one write: the second gives the error.
+                    let long = list.iter().position(|w| w.2 > 4064);
+                    let room = match (rng.range(0, 3), long) {
+                        (0, _) => Some(rng.range(0, all)),
+                        (1, Some(i)) => {
+                            let before: u64 = list[..i].iter().map(|w| w.2).sum();
+                            Some(before + 4064)
+                        }
+                        _ => None,
+                    };
+                    Message::Writes { list, room, v }
+                }
+                3 | 4 => Message::Writers {
+                    k: rng.range(2, 4),
+                    each: rng.range(1, 4),
+                    v,
+                },
+                5 => {
+                    let mut kinds: Vec<u64> = (0..BAD_WRITES.len() as u64).collect();
+                    rng.shuffle(&mut kinds);
+                    kinds.truncate(rng.range(3, 6) as usize);
+                    Message::BadWrites { kinds, v }
+                }
+                _ => Message::Fall {
+                    k: rng.range(2, 4),
+                    how,
+                    v,
+                },
+            })
+        })
+        .collect()
+}
+
 fn exit(rng: &mut Rng) -> Step {
     let any = rng.range(256, 1023);
     Step::Exit {
@@ -655,6 +706,8 @@ fn case(ticket: u32, seed: &str, n: usize) -> Case {
                 steps = sharer(rng);
             } else if ticket == 8 || ticket == 10 {
                 steps = talker(rng, ticket == 10);
+            } else if ticket == 11 {
+                steps = writer(rng);
             } else if ticket == 4 {
                 // A line at once, then at least 40 ms of work. With slices of
                 // up to 10 ms every program prints its first line in its first

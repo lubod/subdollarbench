@@ -120,6 +120,27 @@ pub enum Message {
         v: u64,
         how: u64,
     },
+    /// Ticket 11: writes (number, place in the buffer, length) to a console
+    /// program that takes `room` bytes in all.
+    Writes {
+        list: Vec<(u64, u64, u64)>,
+        room: Option<u64>,
+        v: u64,
+    },
+    Writers {
+        k: u64,
+        each: u64,
+        v: u64,
+    },
+    BadWrites {
+        kinds: Vec<u64>,
+        v: u64,
+    },
+    Fall {
+        k: u64,
+        how: u64,
+        v: u64,
+    },
 }
 
 impl Message {
@@ -161,6 +182,20 @@ impl Message {
                 how(h)
             ),
             Message::Later { how: h, .. } => format!("receives from -1 while one child ends by {} and another sends later", how(h)),
+            Message::Writes { list, room, .. } => {
+                let what: Vec<String> = list.iter().map(|w| format!("{} bytes to {}", w.2, w.0)).collect();
+                format!(
+                    "starts a child that becomes the console{}, and writes {}",
+                    room.map_or(String::new(), |r| format!(" and takes only {r} bytes in all, then answers -28")),
+                    what.join(", ")
+                )
+            }
+            Message::Writers { k, each, .. } => format!("starts a child that becomes the console, and {k} children that each write {each} times (up to 6000 bytes)"),
+            Message::BadWrites { kinds, .. } => {
+                let what: Vec<&str> = kinds.iter().map(|k| BAD_WRITES[*k as usize]).collect();
+                format!("starts a child that becomes the console, tries {}, then writes 60 bytes", what.join(", "))
+            }
+            Message::Fall { k, how: h, .. } => format!("starts a child that becomes the console and {k} children that write; the console ends by {} while they wait; then a new one takes over", how(h)),
         }
     }
 
@@ -188,6 +223,13 @@ impl Message {
             Message::Gone { kind, how } => format!("gone(&mut o, {kind}, {how})"),
             Message::Abandoned { k, take, how } => format!("abandoned(&mut o, {k}, {take}, {how})"),
             Message::Later { v, how } => format!("later(&mut o, {v}, {how})"),
+            Message::Writes { list, room, v } => {
+                let room = room.map_or("usize::MAX".to_string(), |r| r.to_string());
+                format!("writes(&mut o, me, &{list:?}, {room}, {v})")
+            }
+            Message::Writers { k, each, v } => format!("writers(&mut o, me, {k}, {each}, {v})"),
+            Message::BadWrites { kinds, v } => format!("bad_writes(&mut o, me, &{kinds:?}, {v})"),
+            Message::Fall { k, how, v } => format!("fall(&mut o, me, {k}, {how}, {v})"),
         };
         format!("{act};")
     }
@@ -208,6 +250,17 @@ pub const WRONG_CALLS: [&str; 13] = [
     "call(p) from address 0x80200000",
     "call(p) with its answer to 0x40000000",
     "receive(-1) into address 8",
+];
+
+/// The calls of ticket 11 that send the console nothing, as `bad_writes`
+/// numbers them.
+pub const BAD_WRITES: [&str; 6] = [
+    "write(3, ..., 8)",
+    "write(1, 0x40000000, 8)",
+    "write(2, its own data, 2^20), which runs off its end",
+    "write(1, ..., 0)",
+    "provide(1) while the console lives",
+    "provide(77)",
 ];
 
 /// One thing a program does; each prints one line.

@@ -339,10 +339,10 @@ fn r143_o3_ticket_4_is_fair_to_a_fair_kernel() {
 fn r143_o1_the_campaign_loads() {
     let lc = crate::campaign::load_campaign("sdb-os").unwrap();
     assert_eq!(lc.spec.stages.len(), cases::TITLES.len());
-    let mut total = [0.0; 2];
+    let mut total = [0.0; 3];
     for (s, title) in lc.spec.stages.iter().zip(cases::TITLES) {
         assert_eq!(s.title, title);
-        total[usize::from(s.id > 4)] += s.budget_usd;
+        total[usize::from(s.id > 4) + usize::from(s.id > 10)] += s.budget_usd;
         let prompt = fs::read_to_string(lc.root.join(&s.prompt)).unwrap();
         assert!(prompt.contains("/workspace/READY"), "{}", s.prompt);
     }
@@ -513,7 +513,13 @@ fn missed(ticket: u32, bugs: &[Bug], source: &str) -> Vec<&'static str> {
 #[test]
 fn r143_o4_the_planted_bugs_apply() {
     let source = fs::read_to_string(reference().join("src/main.rs")).unwrap();
-    for (bug, good, bad, _) in BUGS.iter().chain(&LATER).chain(&TALKING).copied() {
+    for (bug, good, bad, _) in BUGS
+        .iter()
+        .chain(&LATER)
+        .chain(&TALKING)
+        .chain(&CONSOLE)
+        .copied()
+    {
         assert_eq!(source.matches(good).count(), 1, "{bug}");
         assert_ne!(
             source.replacen(good, bad, 1),
@@ -535,7 +541,7 @@ const LATER: [Bug; 21] = [
     ("the child gets the program as it was loaded", "let Some(p) = page() else { return false };", "let Some(p) = page() else { return false }; if level == 0 && e & W != 0 { *new = p >> 12 << 10 | e & 0x3ff; continue }", 6),
     ("wait takes any child", "|| pid != -1 && pid != p.pid as isize", "", 6),
     ("a killed child looks like one that ended", "let status = if why == \"exit\" { n << 8 } else { n };", "let status = n << 8;", 6),
-    ("a child's memory is never given back", "drop_space(me.root, 2);\n    for p", "if me.parent == INIT { drop_space(me.root, 2) }\n    for p", 6),
+    ("a child's memory is never given back", "drop_space(me.root, 2);\n    for e", "if me.parent == INIT { drop_space(me.root, 2) }\n    for e", 6),
     ("asking without waiting waits", "None if a2 & 1 != 0 => 0,", "", 6),
     ("a program without children waits for ever", "if any { None } else { Some(-10) }", "None", 6),
     ("munmap only says so", "if *s & (V | HELD) != 0 { free(*s >> 10 << 12) } *s = 0", "let _ = s;", 7),
@@ -748,13 +754,14 @@ fn r144_p6_a_boot_never_has_too_many_programs() {
                 Message::Requests { .. } | Message::Later { .. } => 2,
                 Message::Clients { k, .. } | Message::Abandoned { k, .. } => 1 + k,
                 Message::Queue { naps, .. } => naps.len() as u64,
+                Message::Writers { k, .. } | Message::Fall { k, .. } => 1 + k,
                 _ => 1,
             },
             _ => 0,
         });
         1 + children.max().unwrap_or(0)
     }
-    for ticket in [6, 8, 9, 10] {
+    for ticket in [6, 8, 9, 10, 11] {
         let mut largest = 0;
         for seed in 0..300 {
             for case in cases(ticket, &format!("many{seed}")) {
@@ -774,7 +781,7 @@ fn r144_p6_a_boot_never_has_too_many_programs() {
 const TALKING: [Bug; 20] = [
     ("the first in the table is heard first", "&& since < best.0 {", "&& i < best.0 {", 8),
     ("a name in receive means nothing", "(from == -1 || from == PROCS[i].pid as isize) && since", "since", 8),
-    ("the result is the length that fitted", "PROCS[r].f[10] = from.f[12];", "PROCS[r].f[10] = from.f[12].min(room);", 8),
+    ("the result is the length that fitted", "PROCS[r].f[10] = len;", "PROCS[r].f[10] = len.min(room);", 8),
     ("a message ends where its page ends", "} i += n } }\nfn deliver", "} i += len } }\nfn deliver", 8),
     ("a long message is taken", "if p.f[12] > 4096 { return Some(-90) }", "", 8),
     ("the message goes out before the answer's place is checked", "|| call && !own(p.root, p.f[13], p.f[14], W)", "", 8),
@@ -838,10 +845,10 @@ fn r145_m1_messages_have_a_twin_and_wrong_calls_an_answer() {
     for code in ["| -3 |", "| -14 |", "| -90 |", "| -35 |"] {
         assert!(prompt.contains(code), "{code}");
     }
-    for ticket in 1..=10 {
+    for ticket in 1..cases::TITLES.len() as u32 {
         for p in cases(ticket, "twin").into_iter().flat_map(|c| c.programs) {
             let twin = p.source.contains(programs::TALKS);
-            assert_eq!(twin, matches!(ticket, 8 | 10), "ticket {ticket}");
+            assert_eq!(twin, matches!(ticket, 8 | 10 | 11), "ticket {ticket}");
         }
     }
 }
@@ -915,4 +922,85 @@ fn r146_s1_proof_how_long_a_verification_takes() {
         );
         assert!(all < 90.0);
     }
+}
+
+/// R146 S5: the reference passes ticket 11, 24 boots.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r146_s5_proof_the_reference_passes_11() {
+    passes(&[11]);
+}
+fn passes(tickets: &[u32]) {
+    for seed in ["one", "two", "three"] {
+        let mut exam = Exam::new(&format!("proof-{seed}"), seed, tickets).unwrap();
+        for r in graded(&mut exam, &reference()) {
+            assert!(r.passed, "{seed}, ticket {}: {}", r.stage, r.error.unwrap());
+        }
+    }
+}
+const CONSOLE: [Bug; 9] = [
+    (
+        "the kernel prints by itself",
+        "if server(1).is_none_or(|s| PROCS[s].pid == p.pid)",
+        "if true",
+        11,
+    ),
+    (
+        "a write goes in one piece",
+        "p.ask.done += n; if n < a.last || a.done + n >= a.len {",
+        "p.ask.done += n; if true {",
+        11,
+    ),
+    (
+        "a write goes on after less was taken",
+        "if n < a.last || a.done + n >= a.len {",
+        "if n == 0 || a.done + n >= a.len {",
+        11,
+    ),
+    (
+        "an error forgets what was taken",
+        "if a.done > 0 { a.done as isize } else { r }",
+        "r",
+        11,
+    ),
+    (
+        "the number is always 1",
+        "_ if a.op == 64 => (1, p.f[10])",
+        "_ if a.op == 64 => (1, 1)",
+        11,
+    ),
+    (
+        "writers aren't told that the console is gone",
+        "if p.ask.op != 0 { -5isize } else { -3 }",
+        "if p.ask.op != 0 { p.ask.len as isize } else { -3 }",
+        11,
+    ),
+    (
+        "nobody can follow a console",
+        "if server(k).is_some() { return -16 }",
+        "if unsafe { SERVICE[k] } != 0 { return -16 }",
+        11,
+    ),
+    (
+        "two consoles at once",
+        "if server(k).is_some() { return -16 }",
+        "",
+        11,
+    ),
+    (
+        "an empty write reaches the console",
+        "if len == 0 { return Some(0) }\n    if let Kind",
+        "if len == 0 && op == 63 { return Some(0) }\n    if let Kind",
+        11,
+    ),
+];
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r146_s5_proof_bugs_of_ticket_11_first() {
+    none_missed(11, &CONSOLE[..5]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r146_s5_proof_bugs_of_ticket_11_second() {
+    none_missed(11, &CONSOLE[5..]);
 }
