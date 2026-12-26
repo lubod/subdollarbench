@@ -1296,4 +1296,5 @@ screening career at high, for at most $3.96, before the flake bar.
   The operator confirmed the 14.8 of 32 points on 2026-12-26.
 - **Careers 2 and 3 are 65.8 and 70** ($1.58, $1.41), ended on 2026-12-26 without
   a hold: the median is 65.8, for $4.99 in all. Every lost ticket is the model's
-  own: ticket 16 in all three careers, and the full versions of 5 and 15 in career 2.
+  own: ticket 16 in all three careers; ticket 20 and the full version of 19 in
+  career 1; the full versions of 5 and 15 in career 2.
