@@ -1290,3 +1290,7 @@ screening career at high, for at most $3.96, before the flake bar.
 - Careers 2 and 3 need their own go-ahead. Given on 2026-12-26 ("yes, run
   kimi careers 2 and 3 side by side"), with career 1 already sure of 58.8 or
   more: at high, at most $3.96 each, started once career 1's failures are read.
+- **Career 1 is 58.8** (10, 12, 22, 14.8; $2.00). The guard held phase 4
+  because ticket 19's coverage measurement failed: the model's own test
+  `failover_picks_highest_lsn_over_port` failed in that run after passing twice.
+  The operator confirmed the 14.8 of 32 points on 2026-12-26.
