@@ -407,3 +407,10 @@ campaign_sdb-sql_openrouter_openai_gpt-6-luna_20261225_170529_w3 18
 # reproduced: the survivor's pull thread connects to the dead primary without a
 # timeout. The grading cores were quiet (runs/load-20261225.log, 22:30 UTC).
 campaign_sdb-sql_openrouter_particle-ai_particle-1_20261225_211849_w3 19
+# 2026-12-26, hy4.1-flash #3 phase 4 ticket 16: model. Its server panicked while
+# it replayed its own log at the start: src/db.rs:1867 of its ticket-16 code,
+# `final_rows[*ri]`, "the len is 2 but the index is 2" (live.log:743). Tickets
+# 18 and 20 are its own too: it replays its whole log at each start, 11 s at
+# ticket 17 and 20 s at ticket 20 with a 48 MB log (career 2's starts took
+# 0-1 s), and nothing else loaded the grading cores.
+campaign_sdb-sql_openrouter_tencent_hy4.1-flash_20261225_233644_w1 16
