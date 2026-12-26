@@ -412,5 +412,6 @@ campaign_sdb-sql_openrouter_particle-ai_particle-1_20261225_211849_w3 19
 # `final_rows[*ri]`, "the len is 2 but the index is 2" (live.log:743). Tickets
 # 18 and 20 are its own too: it replays its whole log at each start, 11 s at
 # ticket 17 and 20 s at ticket 20 with a 48 MB log (career 2's starts took
-# 0-1 s), and nothing else loaded the grading cores.
+# 0-1 s), and nothing else loaded the grading cores. The operator confirmed the
+# held phase's 13 of 32 points on 2026-12-26: career 3 is 54.6.
 campaign_sdb-sql_openrouter_tencent_hy4.1-flash_20261225_233644_w1 16
