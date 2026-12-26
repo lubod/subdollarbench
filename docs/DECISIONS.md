@@ -1287,4 +1287,6 @@ Operator, 2026-12-25: "i wean to add kimim K3.2 flash", then "yues" to adding
 screening career at high, for at most $3.96, before the flake bar.
 - **Order:** the bar, the merges of rounds 141-146, the site update and the
   sdb-os pilot move back by the length of that career (about 3 to 9 hours).
-- Careers 2 and 3 need their own go-ahead.
+- Careers 2 and 3 need their own go-ahead. Given on 2026-12-26 ("yes, run
+  kimi careers 2 and 3 side by side"), with career 1 already sure of 58.8 or
+  more: at high, at most $3.96 each, started once career 1's failures are read.
