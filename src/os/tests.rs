@@ -947,14 +947,19 @@ fn r146_s3_programs_of_one_name_do_not_meet() {
     assert_eq!(said.len(), 3, "{said:?}");
 }
 
-/// R146 S1: how long one verification of every ticket takes, on two cores.
+/// R146 S1: how long one verification of every ticket takes: on two cores, or
+/// with SDB_OS_GAP=1 on the eight of a cell (only when no cell runs).
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r146_s1_proof_how_long_a_verification_takes() {
     let all: Vec<u32> = (0..cases::TITLES.len() as u32).collect();
     for tickets in [&all[..11], &all[..]] {
         let started = Instant::now();
-        let exam = Exam::new("proof-time", "time", tickets).unwrap();
+        let mut exam = Exam::new("proof-time", "time", tickets).unwrap();
+        if std::env::var_os("SDB_OS_GAP").is_some() {
+            exam.lab.jobs = super::lab::jobs(false);
+        }
+        let cores = exam.lab.jobs;
         exam.lab.build(&reference()).unwrap();
         assert_eq!(exam.lab.server(&reference()).unwrap(), None);
         let built = started.elapsed().as_secs_f64();
@@ -963,7 +968,7 @@ fn r146_s1_proof_how_long_a_verification_takes() {
         exam.lab.boot(&exam.work, true).unwrap();
         let all = started.elapsed().as_secs_f64();
         println!(
-            "tickets 0-{}: build {built:.1} s, programs and Linux {:.1} s, boots {:.1} s, together {all:.1} s",
+            "{cores} cores, tickets 0-{}: build {built:.1} s, programs and Linux {:.1} s, boots {:.1} s, together {all:.1} s",
             tickets.len() - 1,
             linux - built,
             all - linux

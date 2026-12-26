@@ -35,7 +35,7 @@ pub struct Lab {
     /// How long one boot may take, in seconds. Only the proofs with planted
     /// bugs shorten it: many of those kernels hang.
     pub(super) boot_seconds: u32,
-    jobs: usize,
+    pub(super) jobs: usize,
 }
 
 /// How many programs or boots run at the same time, each on a core of its own.
