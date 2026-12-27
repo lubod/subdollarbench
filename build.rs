@@ -34,4 +34,17 @@ fn main() {
 
     let digest = graded_hash::compiled_digest(&root, &text);
     println!("cargo:rustc-env=SDB_COMPILED_RULES_DIGEST={digest}");
+
+    // R142 C2: sdb-os has its own list and digest.
+    let own = root.join("src/report/graded-files-os.txt");
+    println!("cargo:rerun-if-changed=src/report/graded-files-os.txt");
+    let own =
+        fs::read_to_string(&own).unwrap_or_else(|e| panic!("cannot read {}: {e}", own.display()));
+    let os = graded_hash::campaign_manifest(&text, &own);
+    println!("cargo:rerun-if-changed=src/os");
+    for rel in graded_hash::files(&root, &os, false) {
+        println!("cargo:rerun-if-changed={}", rel.display());
+    }
+    let digest = graded_hash::compiled_digest(&root, &os);
+    println!("cargo:rustc-env=SDB_COMPILED_OS_DIGEST={digest}");
 }

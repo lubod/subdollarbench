@@ -49,6 +49,9 @@ pub struct Acceptance {
     /// sdb-sql (differential SQL database) acceptance.
     #[serde(default)]
     pub sql_stages: Vec<u32>,
+    /// sdb-os (a microkernel checked against Linux) acceptance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub os_stages: Vec<u32>,
 }
 
 impl Acceptance {
@@ -72,13 +75,20 @@ impl Acceptance {
             "queue" => &self.queue_stages,
             "http" => &self.http_stages,
             "sql" => &self.sql_stages,
+            "os" => &self.os_stages,
             _ => &self.redis_stages,
         }
     }
 
     /// Task ids with a campaign stage adapter.
     pub fn supported_task(task: &str) -> bool {
-        matches!(task, "redis" | "proxy" | "queue" | "http" | "sql")
+        matches!(task, "redis" | "proxy" | "queue" | "http" | "sql" | "os")
+    }
+
+    /// Ladders that number their tickets from 0 and keep the contract in
+    /// `SPEC.md` (sdb-sql and sdb-os).
+    pub fn living_ladder(task: &str) -> bool {
+        matches!(task, "sql" | "os")
     }
 
     /// Highest acceptance id a campaign of `task` may reference.
@@ -93,7 +103,8 @@ impl Acceptance {
             // upload limits, hardening) extend the single-shot 5.
             "http" => 10,
             // sdb-sql: 21 stages (tiers 1-7).
-            "sql" => 21,
+            // sdb-os: 21 tickets, 0-20.
+            "sql" | "os" => 21,
             _ => 16,
         }
     }
@@ -537,7 +548,7 @@ pub fn validate_spec(spec: &CampaignSpec, root: &Path) -> Result<()> {
     }
     if !Acceptance::supported_task(&spec.task) {
         bail!(
-            "campaign '{}': task '{}' has no stage adapter yet (supported: redis, proxy, queue, http, sql)",
+            "campaign '{}': task '{}' has no stage adapter yet (supported: redis, proxy, queue, http, sql, os)",
             spec.name,
             spec.task
         );
@@ -598,7 +609,7 @@ pub fn validate_spec(spec: &CampaignSpec, root: &Path) -> Result<()> {
         // differential stages carry the same ids); every other suite
         // numbers its stages from 1. Both span `max_stage` stages, so the
         // 0-based ladder (21 tickets) ends at 20.
-        let (min_stage, max_stage) = if spec.task == "sql" {
+        let (min_stage, max_stage) = if Acceptance::living_ladder(&spec.task) {
             (0, max_stage.saturating_sub(1))
         } else {
             (1, max_stage)
@@ -2425,7 +2436,7 @@ pub struct BoardSortKey {
 
 impl BoardSortKey {
     pub fn of(rollup: &CampaignRollup) -> Self {
-        let current = is_current_rules(&rollup.rules_version);
+        let current = rollup.rules_version == rules_version_of(&rollup.task);
         // Q5: a phase cell is ranked as its career (the leaf's cumulative
         // points and spend), never as one phase in isolation.
         let (points, cost) = rollup
@@ -2448,6 +2459,14 @@ impl BoardSortKey {
             cost,
         }
     }
+}
+
+/// R142 C2: the rules version of a campaign's task, by its name. An
+/// unknown (retired) task keeps sdb-sql's, as before.
+pub fn rules_version_of(task: &str) -> &'static str {
+    crate::config::TaskType::from_name(task)
+        .unwrap_or(crate::config::TaskType::Sql)
+        .rules_version()
 }
 
 /// The one "current rules" predicate (round-13 B2): the console, the API and
@@ -3332,8 +3351,9 @@ where
         over_budget: false,
         cap_reached: false,
         over_wall: false,
-        rules_version: crate::report::rules::RULES_VERSION.to_string(),
-        sqlite_version: Some(crate::report::rules::sqlite_version().to_string()),
+        rules_version: rules_version_of(&lc.spec.task).to_string(),
+        sqlite_version: (lc.spec.task == "sql")
+            .then(|| crate::report::rules::sqlite_version().to_string()),
         cap_price_basis: Some(crate::report::rules::CAP_PRICE_BASIS.to_string()),
         sandbox_image: chain_image.map(str::to_string),
         price_row,

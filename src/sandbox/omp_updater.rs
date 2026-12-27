@@ -73,14 +73,13 @@ pub fn check_image_exists() -> bool {
 /// R36 F1: the exact image ID a run uses. None when the image is absent
 /// or Docker cannot inspect it (old rows and eval-only tests).
 pub fn sandbox_image_id() -> Option<String> {
+    image_id("subdollar-sandbox")
+}
+
+/// R142 C3: the same for another campaign's image.
+pub fn image_id(image: &str) -> Option<String> {
     let output = Command::new("docker")
-        .args([
-            "image",
-            "inspect",
-            "subdollar-sandbox",
-            "--format",
-            "{{.Id}}",
-        ])
+        .args(["image", "inspect", image, "--format", "{{.Id}}"])
         .output()
         .ok()?;
     if !output.status.success() {

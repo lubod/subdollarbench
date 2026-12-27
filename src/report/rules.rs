@@ -1088,6 +1088,9 @@ const GRADED_MANIFEST: &str = include_str!("graded-files.txt");
 /// The SHA-256 of the compiled-in graded inputs, emitted by `build.rs`.
 pub const COMPILED_GRADED_DIGEST: &str = env!("SDB_COMPILED_RULES_DIGEST");
 
+/// R142 C2: the same for sdb-os.
+const COMPILED_OS_DIGEST: &str = env!("SDB_COMPILED_OS_DIGEST");
+
 /// Keep 128 bits of the SHA-256 digest in the public stamp (the round asks
 /// for at least 64).
 const STAMP_BYTES: usize = 16;
@@ -1095,6 +1098,31 @@ const STAMP_BYTES: usize = 16;
 /// Hash of the graded inputs, as `"{RULES_VERSION}+{hex32}"`.
 pub fn fingerprint() -> String {
     fingerprint_root(&crate::config::get_repo_root())
+}
+
+/// R142 C2: the stamp of a run of `task`. sdb-os hashes its own files and
+/// version, so neither campaign's stamp moves with the other's tickets.
+pub fn fingerprint_for(task: crate::config::TaskType) -> String {
+    match task {
+        crate::config::TaskType::Sql => fingerprint(),
+        crate::config::TaskType::Os => fingerprint_os(&crate::config::get_repo_root()),
+    }
+}
+
+/// The shared manifest without sdb-sql's files, plus sdb-os's own list.
+fn os_manifest() -> String {
+    graded_hash::campaign_manifest(GRADED_MANIFEST, include_str!("graded-files-os.txt"))
+}
+
+fn fingerprint_os(root: &Path) -> String {
+    let digest = stamp_digest(
+        root,
+        crate::os::RULES_VERSION,
+        COMPILED_OS_DIGEST,
+        "",
+        &graded_hash::runtime_files(root, &os_manifest()),
+    );
+    stamp_as(crate::os::RULES_VERSION, &digest)
 }
 
 /// The static files plus every regular file under the manifest's
@@ -1115,12 +1143,16 @@ fn hash_entry(hasher: &mut Sha256, rel: &Path, content: &[u8]) {
 }
 
 fn stamp(digest: &[u8]) -> String {
+    stamp_as(RULES_VERSION, digest)
+}
+
+fn stamp_as(version: &str, digest: &[u8]) -> String {
     let hex: String = digest
         .iter()
         .take(STAMP_BYTES)
         .map(|b| format!("{b:02x}"))
         .collect();
-    format!("{RULES_VERSION}+{hex}")
+    format!("{version}+{hex}")
 }
 
 /// Hash exactly these files under `root` (relative paths). The tests use
@@ -1147,20 +1179,36 @@ pub fn fingerprint_files(root: &Path, files: &[PathBuf]) -> String {
 /// runtime files. Split from [`fingerprint_root`] so the oracle-version
 /// test can vary the two inputs without rebuilding the binary.
 fn stamp_with_oracle(root: &Path, compiled: &str, oracle: &str) -> String {
+    stamp(&stamp_digest(
+        root,
+        RULES_VERSION,
+        compiled,
+        oracle,
+        &runtime_files(root),
+    ))
+}
+
+fn stamp_digest(
+    root: &Path,
+    version: &str,
+    compiled: &str,
+    oracle: &str,
+    runtime: &[PathBuf],
+) -> Vec<u8> {
     let mut hasher = Sha256::new();
-    hasher.update(RULES_VERSION.as_bytes());
+    hasher.update(version.as_bytes());
     hasher.update([0]);
     hasher.update(compiled.as_bytes());
     hasher.update([0]);
     hasher.update(oracle.as_bytes());
     hasher.update([0]);
-    for f in runtime_files(root) {
-        let Ok(content) = fs::read(root.join(&f)) else {
+    for f in runtime {
+        let Ok(content) = fs::read(root.join(f)) else {
             continue;
         };
-        hash_entry(&mut hasher, &f, &content);
+        hash_entry(&mut hasher, f, &content);
     }
-    stamp(&hasher.finalize())
+    hasher.finalize().to_vec()
 }
 
 /// Hash the binary's compiled-in graded digest, the linked SQLite oracle

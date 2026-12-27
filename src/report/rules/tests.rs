@@ -646,3 +646,63 @@ fn r107_t4_graded_lists_agree() {
         );
     }
 }
+
+/// R142 C2: neither campaign's stamp moves with the other's tickets, in the
+/// files read at run time and in the compiled ones.
+#[test]
+fn r142_c2_stamps_are_independent() {
+    let root = std::env::temp_dir().join(format!("r142-c2-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let put = |name: &str, text: &str| {
+        let dir = root.join("campaigns").join(name).join("stages/0_a");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("prompt.md"), text).unwrap();
+    };
+    put("sdb-sql", "one");
+    put("sdb-os", "one");
+    let stamps = || (fingerprint_root(&root), fingerprint_os(&root));
+    let (sql, os) = stamps();
+    assert_ne!(sql, os);
+    put("sdb-os", "two");
+    let (sql2, os2) = stamps();
+    assert_eq!(sql, sql2, "an sdb-os ticket moved sdb-sql's stamp");
+    assert_ne!(os, os2, "an sdb-os ticket kept sdb-os's stamp");
+    put("sdb-sql", "two");
+    let (sql3, os3) = stamps();
+    assert_ne!(sql2, sql3, "an sdb-sql ticket kept sdb-sql's stamp");
+    assert_eq!(os2, os3, "an sdb-sql ticket moved sdb-os's stamp");
+    let _ = fs::remove_dir_all(&root);
+
+    let repo = crate::config::get_repo_root();
+    let sql = graded_hash::files(&repo, GRADED_MANIFEST, true);
+    let os = graded_hash::files(&repo, &os_manifest(), true);
+    let own = |f: &PathBuf| {
+        f.starts_with("src/os")
+            || f.starts_with("campaigns/sdb-os")
+            || f == Path::new("Dockerfile.os")
+    };
+    assert!(!sql.iter().any(own), "sdb-sql hashes an sdb-os file");
+    assert!(os.iter().any(|f| f == Path::new("src/os/mod.rs")));
+    assert!(os.iter().any(|f| f == Path::new("Dockerfile.os")));
+    assert!(
+        !os.iter().any(|f| f.starts_with("campaigns/sdb-sql")),
+        "sdb-os hashes an sdb-sql ticket"
+    );
+    // Every file of the sdb-os stamp is under a path of its key.
+    let read = |f: &str| fs::read_to_string(repo.join("scripts").join(f)).unwrap();
+    let (shared, mine) = (read("graded-paths.txt"), read("graded-paths-os.txt"));
+    let bases: Vec<&str> = shared
+        .lines()
+        .chain(mine.lines())
+        .filter_map(|l| l.split_once(' '))
+        .filter(|(class, _)| matches!(*class, "grader" | "plumbing"))
+        .map(|(_, path)| path.trim())
+        .collect();
+    for f in &os {
+        assert!(
+            bases.iter().any(|b| f.starts_with(b)),
+            "{} is in the stamp and not in the key",
+            f.display()
+        );
+    }
+}

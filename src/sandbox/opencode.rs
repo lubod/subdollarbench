@@ -745,7 +745,10 @@ impl OpenCodeRunner {
 
     /// Recovery nudge: short, tool-first. The model saw the full brief on
     /// turn 1 (then got cut off), so restate only the action contract.
-    fn cutoff_nudge(port: u16) -> String {
+    fn cutoff_nudge(task: crate::config::TaskType, port: u16) -> String {
+        if task == crate::config::TaskType::Os {
+            return crate::os::CUTOFF_NUDGE.to_string();
+        }
         format!(
             "Your previous response was cut off before creating any files (no tool calls reached /workspace). Do NOT write a long plan. Immediately call the `write` and `bash` tools: create the implementation with entrypoint `./start.sh` (it must exec the binary under `target/release/`) listening on port {port}, then test it. Brief thinking, then tools."
         )
@@ -804,14 +807,27 @@ impl OpenCodeRunner {
         (target_port, test_cmd, guidance)
     }
 
+    /// R142 C3: sdb-sql's templates speak of sockets and a port.
+    fn prompt_template(task: crate::config::TaskType) -> &'static str {
+        match task {
+            crate::config::TaskType::Sql => include_str!("../prompts/opencode_effective.md"),
+            crate::config::TaskType::Os => crate::os::EFFECTIVE_PROMPT,
+        }
+    }
+
     fn write_agents_md(
+        task: crate::config::TaskType,
         workdir: &std::path::Path,
         snippet: &str,
         port: u16,
         test: &str,
         effort: &str,
     ) {
-        let content = include_str!("../prompts/opencode_agents.md")
+        let template = match task {
+            crate::config::TaskType::Sql => include_str!("../prompts/opencode_agents.md"),
+            crate::config::TaskType::Os => crate::os::AGENTS_MD,
+        };
+        let content = template
             .replace("{{GUIDANCE}}", snippet)
             .replace("{{PORT}}", &port.to_string())
             .replace("{{TEST}}", test)
@@ -1114,11 +1130,13 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
             limits,
             effort,
             network,
-            task: _,
+            task,
             run_id,
             cancel_flag,
             worker,
         } = spec;
+        let task = task.unwrap_or(crate::config::TaskType::Sql);
+        let image = task.sandbox_image();
         let effort_level = effort.unwrap_or("high").trim().to_string();
         // Machine-level effort: `#variant` is active unless resolution fails
         // (variant_failed, set by the reader on provider.no-route), in which
@@ -1191,13 +1209,14 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
         let (target_port, test_cmd, guidance_snippet) =
             Self::agents_md_inputs(spec.task, prompt, worker);
         let effort_note = format!("reasoning effort requested: {}", effort_level);
-        let effective_prompt = include_str!("../prompts/opencode_effective.md")
+        let effective_prompt = Self::prompt_template(task)
             .replace("{{PROMPT}}", prompt)
             .replace("{{GUIDANCE}}", &guidance_snippet)
             .replace("{{PORT}}", &target_port.to_string())
             .replace("{{TEST}}", &test_cmd)
             .replace("{{EFFORT_NOTE}}", &effort_note);
         Self::write_agents_md(
+            task,
             &canonical_workdir,
             &guidance_snippet,
             target_port,
@@ -1207,7 +1226,7 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
         // Recovery prompt: attempts after a cutoff get the tool-first nudge
         // (the model already saw the full brief on turn 1). Selected in
         // make_cmd by cutoff_recoveries.
-        let recovery_nudge = Self::cutoff_nudge(target_port);
+        let recovery_nudge = Self::cutoff_nudge(task, target_port);
 
         // Model id validated above (OpenRouter-only); passed through
         // untouched so provider/model/variant strings keep working.
@@ -1306,7 +1325,7 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                 &effective_prompt
             };
             let mut oc_args: Vec<String> = vec![
-                "subdollar-sandbox".to_string(),
+                image.to_string(),
                 "opencode".to_string(),
                 "run".to_string(),
                 "--standalone".to_string(),

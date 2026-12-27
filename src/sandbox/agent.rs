@@ -425,9 +425,13 @@ pub(crate) fn compose_omp_agents_md(snippet: &str, port: u16, test: &str) -> Str
 }
 
 pub fn task_guidance(
-    _task: Option<crate::config::TaskType>,
+    task: Option<crate::config::TaskType>,
     _prompt: &str,
 ) -> (u16, &'static str, &'static str) {
+    // R142 C3: sdb-os has its own instructions and no port.
+    if task == Some(crate::config::TaskType::Os) {
+        return (5480, crate::os::TEST_COMMAND, crate::os::GUIDANCE);
+    }
     (
         5480,
         "printf 'SELECT 1\n' | nc 127.0.0.1 5480",
