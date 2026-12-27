@@ -264,3 +264,130 @@ fn load_all_skips_junk_and_sorts() {
     assert_eq!(all[0].stage, 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The reads of `sent` the checked engine answers unlike SQLite, as
+/// (index, its answer). `ERR limit` is an integer overflow.
+fn disagreeing_reads(sent: &Sentinel) -> Vec<(usize, String)> {
+    let mut toy = Toy::new(None);
+    for (sql, want) in sent.writes.iter().zip(&sent.write_expected) {
+        let got = frame(&toy.exec(sql)).unwrap();
+        assert!(same_answer(&got, want, true), "write {sql:?}: {got:?}");
+    }
+    let mut out = Vec::new();
+    for (i, q) in sent.queries.iter().enumerate() {
+        let got = frame(&toy.exec(&q.sql)).unwrap();
+        if !same_answer(&got, &q.expected, q.ordered) {
+            out.push((i, got));
+        }
+    }
+    out
+}
+
+/// R147 Z1: every failed persistence read recorded on rules `.56`. The
+/// grader's own are gone from the dataset; the model's are still asked, and
+/// nothing else changes.
+#[test]
+fn r147_z1_recorded_reads() {
+    let text = include_str!("../../../../scripts/fixtures/persistence-reads.tsv");
+    let (mut grader, mut model) = (0, 0);
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = line.split('\t').collect();
+        let [verdict, cell, _, _, seed, stages, read] = f[..] else {
+            panic!("bad fixture line {line:?}");
+        };
+        let seed = u64::from_str_radix(seed, 16).unwrap();
+        let stages: Vec<u32> = stages.split(',').map(|s| s.parse().unwrap()).collect();
+        let profile = Profile::for_passed(&stages);
+        let before = build_unfiltered(seed, 4, &profile).unwrap();
+        let after = build_one(seed, 4, &profile).unwrap();
+        let asks = |s: &Sentinel| s.queries.iter().any(|q| format!("{:?}", q.sql) == read);
+        assert!(asks(&before), "{cell}: the recorded read is not rebuilt");
+        assert_eq!(before.writes, after.writes, "{cell}: the writes changed");
+        let bad: Vec<usize> = disagreeing_reads(&before).iter().map(|b| b.0).collect();
+        let kept: Vec<&SentQuery> = (0..before.queries.len())
+            .filter(|i| !bad.contains(i))
+            .map(|i| &before.queries[i])
+            .collect();
+        assert_eq!(kept, after.queries.iter().collect::<Vec<_>>(), "{cell}");
+        match verdict {
+            "grader" => {
+                assert!(!asks(&after), "{cell}: the unfair read is still asked");
+                grader += 1;
+            }
+            _ => {
+                assert!(asks(&after), "{cell}: a fair read is gone");
+                model += 1;
+            }
+        }
+    }
+    assert_eq!((grader, model), (28, 39));
+}
+
+/// The last ticket of every grammar a dataset can have.
+const GRAMMARS: [u32; 11] = [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 13];
+
+/// R147 Z1: scan `n` seeds per grammar. Returns, per last ticket, the
+/// datasets with an unfair read before the filter; panics on one after it.
+fn unfair_datasets(n: u64, grammars: &[u32]) -> Vec<(u32, usize, usize, usize)> {
+    let mut out = Vec::new();
+    for &last in grammars {
+        let p = Profile::through(last);
+        let parts: Vec<(usize, usize, usize)> = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..8u64)
+                .map(|t| {
+                    let p = &p;
+                    sc.spawn(move || {
+                        let (mut bad, mut reads, mut kept) = (0, 0, 0);
+                        for k in 0..n / 8 {
+                            let seed = (t * 1_000_003 + k).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                            let raw = build_unfiltered(seed, 4, p).unwrap();
+                            reads += raw.queries.len();
+                            if disagreeing_reads(&raw).is_empty() {
+                                kept += raw.queries.len();
+                                continue;
+                            }
+                            bad += 1;
+                            let sent = build(seed, 4, p).expect("a dataset");
+                            assert!(disagreeing_reads(&sent).is_empty(), "seed {seed}");
+                            if sent.seed == seed {
+                                kept += sent.queries.len();
+                            }
+                        }
+                        (bad, reads, kept)
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let sum = |f: fn(&(usize, usize, usize)) -> usize| parts.iter().map(f).sum::<usize>();
+        out.push((last, sum(|p| p.0), sum(|p| p.1), sum(|p| p.2)));
+    }
+    out
+}
+
+/// R147 Z1: a sample for the fast set. Without the filter some datasets have
+/// an unfair read, so the scan can see one; with it none has.
+#[test]
+fn r147_z1_no_unfair_read_is_asked() {
+    let scan = unfair_datasets(160, &GRAMMARS);
+    let bad: usize = scan.iter().map(|s| s.1).sum();
+    assert!(bad > 0, "the sample holds no unfair read: {scan:?}");
+}
+
+/// R147 Z1: the full scan, on demand (`--ignored --nocapture`).
+/// `SDB_SCAN_LAST=<ticket>` scans one grammar, so eleven processes can share
+/// the work.
+#[test]
+#[ignore = "66k datasets; run manually for the scan evidence"]
+fn r147_z1_scan_6000_seeds() {
+    let one = std::env::var("SDB_SCAN_LAST").ok();
+    let grammars: Vec<u32> = match &one {
+        Some(l) => vec![l.parse().unwrap()],
+        None => GRAMMARS.to_vec(),
+    };
+    for (last, bad, reads, kept) in unfair_datasets(6000, &grammars) {
+        println!(
+            "through {last}: {bad} of 6000 datasets had an unfair read; {reads} reads, {kept} kept"
+        );
+    }
+}

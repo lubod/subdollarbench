@@ -20,6 +20,7 @@ use super::compare::{render_expected, render_response};
 use super::generator::{build_script, Kind, Profile};
 use super::oracle::{Oracle, OracleOutcome};
 use super::run::Candidate;
+use super::toy::Toy;
 use std::path::Path;
 use std::time::Duration;
 
@@ -82,6 +83,15 @@ pub fn build(seed: u64, stage: u32, profile: &Profile) -> Result<Sentinel, Strin
 }
 
 fn build_one(seed: u64, stage: u32, profile: &Profile) -> Result<Sentinel, String> {
+    let mut sent = build_unfiltered(seed, stage, profile)?;
+    keep_agreed_reads(&mut sent);
+    if sent.writes.is_empty() || sent.queries.is_empty() {
+        return Err(EMPTY_DATASET.to_string());
+    }
+    Ok(sent)
+}
+
+fn build_unfiltered(seed: u64, stage: u32, profile: &Profile) -> Result<Sentinel, String> {
     let script = build_script(seed, profile, SENTINEL_STEPS);
     if !script.unknown.is_empty() {
         return Err(format!(
@@ -132,10 +142,28 @@ fn build_one(seed: u64, stage: u32, profile: &Profile) -> Result<Sentinel, Strin
             ordered,
         });
     }
-    if sent.writes.is_empty() || sent.queries.is_empty() {
-        return Err(EMPTY_DATASET.to_string());
-    }
     Ok(sent)
+}
+
+/// R147 Z1: keep only the reads that a second, checked engine answers like
+/// SQLite on the finished dataset.
+///
+/// The generator bounds every integer expression by the values its columns
+/// held when the read was generated, but the reads run after *all* the
+/// writes. A later `9223372036854775807` makes an earlier `x * x` overflow.
+/// The task text says that never happens, and SQLite hides it: the product
+/// becomes a REAL inside a comparison, where the oracle cannot see it. The
+/// toy's arithmetic is checked, so it answers `ERR limit` there. A read about
+/// a name only a dropped `ALTER` would have made can also differ (which of
+/// two errors comes first is not specified). Neither may fail a candidate.
+fn keep_agreed_reads(sent: &mut Sentinel) {
+    let mut toy = Toy::new(None);
+    for sql in &sent.writes {
+        let _ = toy.exec(sql);
+    }
+    sent.queries.retain(|q| {
+        frame(&toy.exec(&q.sql)).is_ok_and(|got| same_answer(&got, &q.expected, q.ordered))
+    });
 }
 
 fn frame(got: &Result<super::wire::Response, String>) -> Result<String, String> {

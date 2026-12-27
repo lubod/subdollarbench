@@ -8,8 +8,8 @@
 //! `Candidate`), `client` (a TCP `Candidate` for the model's server),
 //! `shrink` (minimal repros), and later `scenarios`. The
 //! self-tests gate the verifier itself: oracle-vs-oracle agreement, an
-//! independent toy engine (`toy`, test-only) that must agree with the
-//! oracle, 26 planted-bug mutants that must be caught, profile-coverage
+//! independent toy engine (`toy`) that must agree with the oracle (it also
+//! filters the persistence reads, round 147), 26 planted-bug mutants that must be caught, profile-coverage
 //! assertions and per-stage comparable-check floors.
 
 pub mod client;
@@ -34,7 +34,6 @@ pub mod security;
 pub mod sentinel;
 pub mod shrink;
 pub mod store;
-#[cfg(test)]
 mod toy;
 pub mod txn;
 pub mod wire;
