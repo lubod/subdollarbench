@@ -1321,3 +1321,14 @@ to the question whether to open round 147 (the fix, then a free regrade of the
   (`docker update --cpuset-cpus 4-11,16-23`; undo with `0-23`) and the login
   session `session-c172.scope` (`systemctl set-property --runtime`, until the
   next reboot; undo with `AllowedCPUs=0-23`) may use cores 4-11 and 16-23 only.
+
+## 62. particle-1 runs one career at max (2026-12-27)
+
+Operator, 2026-12-27: "yes, run particle-1 at max after the merge, also think
+about money limit".
+
+- **particle-1 at max, one career,** at most $3.96, after rounds 141-147 are
+  merged and mistral-5-nano's phase 4 is rerun. It stays at one career unless
+  it beats its median at high (69).
+- **The money limit:** measured, not decided. See `docs/OPEN-QUESTIONS.md`,
+  "What the money limit really limits".

@@ -172,3 +172,39 @@ careers, rules `.45`, key `a249e9c32c47`).
   Both conditions hold, so this is the operator's call: (a) publish with
   the gates shown per career, or (b) a rules `.46` round and a new grid.
 
+## What the money limit really limits (2026-12-27)
+
+Asked by the operator (DECISIONS #62). Measured on the 67 scored `.56` careers
+(268 phases, $116.14 of a possible $265.32).
+
+**The phase cap ($0.99) rarely binds; the ticket's share does.** A phase's
+money is split over its undecided tickets by points (`src/scoring.rs:67`,
+`src/campaign.rs:3663`), and what a phase leaves is never used again.
+
+- 25 of 268 phases ended within 5 cents of the cap. The median phase left $0.62.
+- 100 tickets were lost when their own share ran out. In 41 of them the phase
+  still ended with at least the same amount again.
+- Ticket 16 is the worst: first in phase 4, so it gets 6/32 of the cap less
+  the reserve, about $0.155. 27 careers lost it that way. The 14 that passed it
+  spent a median of $0.155, so even the passes use the whole share.
+- More money doesn't always help. A second try in a later phase, on $0.03 to
+  $0.10, rescued 8 of 41 such tickets. A repair round in the same phase passed
+  72 of 126 times (round 111, B1).
+
+**Upper bound** if all 41 had passed on the leftover money (medians): muse-ember
+max 64 to 76, particle-1 69 to 76, kimi-k3.2-flash 65.8 to 71.8, hy4.1-flash
+59.8 to 65.8, deepseek-1214 high 73 to 76. The top would sit even closer to 76.
+
+**Options.**
+- **(a)** Raise the cap. It helps mainly models that already spend it all
+  (mistral-5-flash, intellect-4, qwen4-35b), and it ends "under $1".
+- **(b)** Keep $0.99 and spend what is left: when a phase's last ticket is
+  done, each ticket lost to its share gets another try, in ladder order, with
+  the leftover money. About $9 more for the same 67 careers if each gets its
+  share once more, $39 at the very most.
+- **(c)** Round 111's B1 (on hold): a 30 % reserve right after a failed try.
+  About $0.05 for ticket 16.
+
+**Reviewer's recommendation:** (b), in sdb-os from its first paid cell, since it
+has no scores to protect; in sdb-sql only with `.57`, together with or instead
+of (c), because it changes results and restarts every career.
