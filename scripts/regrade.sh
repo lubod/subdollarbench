@@ -27,6 +27,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 exec python3 - "$ROOT" "$@" <<'PY'
+import fcntl
 import json
 import os
 import shutil
@@ -88,6 +89,15 @@ def load(path):
         return json.load(open(path))
     except Exception:
         return None
+
+
+def share_grading_lock(trial_runs):
+    """R147: a trial has its own runs folder, and the grader's lock lives in
+    that folder, so trials graded beside each other (and beside a paid cell)
+    and shared the grading cores. Point the trial at the host's one lock."""
+    os.makedirs(trial_runs, exist_ok=True)
+    os.symlink(os.path.join(os.path.realpath(runs_dir), ".grading.lock"),
+               os.path.join(trial_runs, ".grading.lock"))
 
 
 def state_dir_problem(d):
@@ -322,6 +332,7 @@ def regrade_ticket(cell_dir, sid):
                   open(os.path.join(cell, "campaign.json"), "w"))
         runs = os.path.join(tmp, "runs")
         os.makedirs(runs)
+        share_grading_lock(runs)
         env = {**os.environ, "SDB_HOME": home, "SDB_RUNS_DIR": runs,
                "SDB_CAMPAIGN_TEST_WORKER_MAX": "99",
                "SDB_REGRADE_STATE_DIR": cell,
@@ -362,6 +373,7 @@ def regrade_cell(cell_dir, pass_no, state_dir=None, same_seed=False):
     if not os.path.isdir(ws):
         raise RuntimeError(f"{cell_dir}: no saved workspace")
     tmp = tempfile.mkdtemp(prefix=f"sdb-regrade-p{phase}-{pass_no}-", dir=work_dir)
+    share_grading_lock(tmp)
     env = os.environ.copy()
     env["SDB_RUNS_DIR"] = tmp
     env["SDB_CAMPAIGN_TEST_WORKER_MAX"] = "99"
@@ -635,6 +647,24 @@ def self_test():
             or any(sum((x["stages"] for x in p[0]), []) != list(range(21)) for p in parts)):
         print(f"[self-test] the ticket's own phase: {parts}", file=sys.stderr)
         return 1
+    # R147: two trials contend for the same lock.
+    global runs_dir
+    real, runs_dir = runs_dir, os.path.join(root, "host-runs")
+    os.makedirs(runs_dir)
+    trials = [os.path.join(root, f"trial-{n}") for n in (1, 2)]
+    for t in trials:
+        share_grading_lock(t)
+    held = open(os.path.join(trials[0], ".grading.lock"), "w")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    with open(os.path.join(trials[1], ".grading.lock"), "w") as other:
+        try:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            print("[self-test] two trials don't share the grading lock", file=sys.stderr)
+            return 1
+        except BlockingIOError:
+            pass
+    held.close()
+    runs_dir = real
     # R107 T3: a trailing flag without a value exits 2; a set state dir
     # without ladder_state.json is an error naming it.
     script = os.path.join(ROOT, "scripts", "regrade.sh")
