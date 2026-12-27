@@ -1342,3 +1342,17 @@ Operator, 2026-12-27: "yes", to opening round 148.
   scores the full points.
 - **sdb-sql is unchanged.** The same rule there would change results, so it waits
   for `.57`.
+
+## 64. The voice server gets 4 cores until grading is over (2026-12-27)
+
+Operator, 2026-12-27: "yes".
+
+- `voice-server.service` may use CPUs 8-11 only (was 4-11 and 16-23) until the
+  long check, mistral-5-nano's phase 4 and particle-1's career at max are done.
+  Runtime setting, gone after a reboot; undo with `systemctl set-property
+  --runtime voice-server.service AllowedCPUs=0-23`.
+- **Why:** from 07:37 UTC it used about 12 cores. It stayed off the grading
+  cores, yet one free regrade took 940 s instead of 492 s and missed a 5 ms
+  limit that the same server had met at 4.3-4.6 ms.
+- The long check waits for two quiet minutes before each of its stages
+  (`runs/chain-bar-147.sh`).
