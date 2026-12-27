@@ -902,6 +902,7 @@ fn ladder_derives_every_ticket() {
             stage(3, vec![2]),
         ],
         phases: Vec::new(),
+        leftover_retry: false,
     };
     let record = |id: u32, passed: bool, variant: &str, status: &str| StageRecord {
         id,
@@ -1123,6 +1124,7 @@ fn fixture_campaign() -> LoadedCampaign {
             },
         ],
         phases: Vec::new(),
+        leftover_retry: false,
     };
     std::fs::write(
         dir.join("campaign.json"),
@@ -2626,6 +2628,7 @@ fn ladder_fixture() -> LoadedCampaign {
             st(4, 1, vec![], None),
         ],
         phases: Vec::new(),
+        leftover_retry: false,
     };
     std::fs::write(
         dir.join("campaign.json"),

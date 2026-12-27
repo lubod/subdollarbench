@@ -190,6 +190,10 @@ pub struct CampaignSpec {
     /// single-cell campaigns (the archived app suites and pre-P1 specs).
     #[serde(default)]
     pub phases: Vec<PhaseSpec>,
+    /// R148 M1: spend what a phase leaves on its lost tickets. Off when the
+    /// field is missing (sdb-sql, whose rules are frozen).
+    #[serde(default)]
+    pub leftover_retry: bool,
 }
 
 #[derive(Debug, Clone)]

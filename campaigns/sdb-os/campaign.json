@@ -5,6 +5,7 @@
   "title": "sdb-os: a microkernel, checked against Linux",
   "description": "Tickets on one living workspace: a microkernel in Rust, without the standard library or crates, for a 64-bit RISC-V machine in QEMU. Fresh test programs run on Linux and on the kernel, and both must print the same and end the same. This definition holds tickets 0-13.",
   "ladder": "continue",
+  "leftover_retry": true,
   "stages": [
     {
       "id": 0,

@@ -2150,6 +2150,7 @@ mod tests {
                 description: String::new(),
                 stages: Vec::new(),
                 phases: Vec::new(),
+                leftover_retry: false,
             },
             root: dir.clone(),
         };
