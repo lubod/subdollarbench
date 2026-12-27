@@ -2851,7 +2851,7 @@
           ? `$${fmtMoney(rc.api)} API \u00b7 $${fmtMoney(rc.effective)} effective`
           : `$${fmtMoney(rc.api || rc.effective)}`;
         return `<div style="margin-bottom:8px;">
-          <div><b>${escapeHtml(rec.variant)}</b> \u00b7 ${rec.status} \u00b7 ${costText} \u00b7 ${rec.turns ?? '?'} turns${rec.git_commit ? ` \u00b7 <span style="font-family:ui-monospace;">${escapeHtml(String(rec.git_commit).slice(0, 8))}</span>` : ''}
+          <div><b>${escapeHtml(rec.variant)}${rec.retry ? ', second try' : ''}</b> \u00b7 ${rec.status} \u00b7 ${costText} \u00b7 ${rec.turns ?? '?'} turns${rec.git_commit ? ` \u00b7 <span style="font-family:ui-monospace;">${escapeHtml(String(rec.git_commit).slice(0, 8))}</span>` : ''}
             ${typeof inspectRun === 'function' ? ` \u00b7 <a href="#" onclick="event.preventDefault(); inspectRun('${escapeHtml(rec.run_id)}')" style="color:var(--primary);">console</a>` : ''}
           </div>
           ${roundRows}${fail}
@@ -2920,7 +2920,8 @@
       ladder.forEach(e => {
         const interrupted = e.status === 'not_reached' && d.state !== 'running' && liveTicket === e.id;
         const recs = byId[e.id] || [];
-        const full = recs.find(x => x.variant !== 'lite');
+        // R148 M4: a second try on leftover money comes last; it decides.
+        const full = recs.filter(x => x.variant !== 'lite').pop();
         const lite = recs.find(x => x.variant === 'lite');
         const costs = ticketCosts(recs);
         const cost = costs.api;

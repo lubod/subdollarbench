@@ -467,6 +467,7 @@ fn backfill_reads_rounds_from_the_console_and_classifies_the_failure() {
         duration_seconds: Some(200.0),
         status: "passed".into(),
         stop_reason: None,
+        retry: false,
         variant: "full".into(),
         tier: 1,
         points: 1.0,
@@ -495,6 +496,7 @@ fn backfill_reads_rounds_from_the_console_and_classifies_the_failure() {
         duration_seconds: Some(900.0),
         status: "failed".into(),
         stop_reason: None,
+        retry: false,
         variant: "full".into(),
         tier: 3,
         points: 0.0,
@@ -921,6 +923,7 @@ fn ladder_derives_every_ticket() {
         duration_seconds: Some(10.0),
         status: status.to_string(),
         stop_reason: None,
+        retry: false,
         variant: variant.to_string(),
         tier: 1,
         points: if passed && variant == "lite" {
@@ -3509,6 +3512,7 @@ fn failed_record(id: u32, title: &str, line: &str, detail: &str) -> StageRecord 
         duration_seconds: Some(60.0),
         status: "failed".into(),
         stop_reason: None,
+        retry: false,
         variant: "full".into(),
         tier: 3,
         points: 0.0,
@@ -6241,4 +6245,263 @@ fn r94_m3_add_model_base_price() {
         text.contains("RESULT: PASS (add-model self-test)"),
         "{text}"
     );
+}
+
+/// One attempt as the R148 tests see it.
+struct Seen {
+    id: u32,
+    budget: f64,
+    rollback: bool,
+    leftover: Option<Leftover>,
+    passed: Vec<u32>,
+    catch_up: bool,
+}
+
+/// Run one phase of `campaign`; `play` gets the ticket and how often it ran
+/// before, and answers with the outcome. Each attempt costs `cost` of its
+/// budget.
+async fn r148_phase(
+    campaign: &str,
+    phase: u32,
+    state: Option<&LadderState>,
+    cost: f64,
+    play: impl Fn(u32, usize) -> StageOutcome,
+) -> (CampaignRollup, Vec<Seen>) {
+    let lc = load_campaign(campaign).expect("the campaign loads");
+    let phase = lc.spec.phases.iter().find(|p| p.id == phase).unwrap();
+    let opts = CampaignRunOptions {
+        campaign_id: "r148".into(),
+        model: "m".into(),
+        harness: "opencode".into(),
+        effort: "high".into(),
+        budget_usd: 0.99,
+        wall_min: None,
+        replay_catch_ups: Vec::new(),
+        seed_id: None,
+        catch_up_state: None,
+    };
+    let seen = std::cell::RefCell::new(Vec::<Seen>::new());
+    let rollup = run_campaign_phase(
+        &lc,
+        &opts,
+        Some(phase),
+        state,
+        state.map(|_| "prev"),
+        None,
+        |a| {
+            let id = a.stage.id;
+            let before = seen.borrow().iter().filter(|s| s.id == id).count();
+            seen.borrow_mut().push(Seen {
+                id,
+                budget: a.budget_usd,
+                rollback: a.rollback_first,
+                leftover: a.leftover.clone(),
+                passed: a.passed.clone(),
+                catch_up: a.catch_up,
+            });
+            let mut out = play(id, before);
+            out.api_cost_usd = a.budget_usd * cost;
+            async move { Ok(out) }
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    (rollup, seen.into_inner())
+}
+
+/// A ticket's own verdict; a failure carries its line.
+fn r148_verdict(id: u32, passed: bool) -> StageOutcome {
+    let mut out = outcome(passed, &[(id, passed)]);
+    if !passed {
+        out.stop_reason = Some("dollars".into());
+        out.failure = failed_record(id, "t", &format!("ticket {id} broke"), "d").failure;
+    }
+    out
+}
+
+fn r148_ids(seen: &[Seen]) -> Vec<u32> {
+    seen.iter().map(|s| s.id).collect()
+}
+
+/// R148 M1: only sdb-os retries. sdb-sql's phase 4 runs each ticket once,
+/// with the shares it always had.
+#[tokio::test]
+async fn r148_m1_only_sdb_os_retries() {
+    assert!(load_campaign("sdb-os").unwrap().spec.leftover_retry);
+    assert!(!load_campaign("sdb-sql").unwrap().spec.leftover_retry);
+    let mut state = phase_state_with_failed(&[]);
+    state.outcomes.retain(|id, _| *id < 16);
+    state.passed.retain(|id| *id < 16);
+    let (rollup, seen) = r148_phase("sdb-sql", 4, Some(&state), 0.5, |id, _| {
+        r148_verdict(id, id != 16)
+    })
+    .await;
+    assert_eq!(r148_ids(&seen), [16, 17, 18, 19, 20]);
+    assert!(seen.iter().all(|s| s.leftover.is_none()));
+    // Its share by points of what is left, a lite's part kept back.
+    let lc = load_campaign("sdb-sql").unwrap();
+    let weight = |from: u32| -> f64 {
+        let open = lc.spec.stages.iter().filter(|s| s.id >= from);
+        open.map(stage_weight).sum()
+    };
+    let mut left = cap_headroom(0.99, 0.0, 0.0).unwrap();
+    for s in &seen {
+        let tier = lc.spec.stages[s.id as usize].tier as f64;
+        let want = left * tier / weight(s.id);
+        assert!((s.budget - want).abs() < 1e-9, "{}: {}", s.id, s.budget);
+        left -= s.budget * 0.5;
+    }
+    assert!(!serde_json::to_string(&rollup).unwrap().contains("retry"));
+}
+
+/// R148 M2: a ticket lost to its share passes on the leftover money, for its
+/// full points, and is graded with every ticket passed since.
+#[tokio::test]
+async fn r148_m2_a_second_try_scores_the_ticket() {
+    let (rollup, seen) = r148_phase("sdb-os", 1, None, 0.5, |id, n| {
+        r148_verdict(id, id != 2 || n == 1)
+    })
+    .await;
+    assert_eq!(r148_ids(&seen), [0, 1, 2, 3, 4, 2]);
+    let last = seen.last().unwrap();
+    assert_eq!(
+        last.leftover,
+        Some(Leftover::SecondTry(Some("ticket 2 broke".into())))
+    );
+    let mut passed = last.passed.clone();
+    passed.sort_unstable();
+    assert_eq!((passed, last.catch_up), (vec![0, 1, 3, 4], true));
+    // The only lost ticket gets all that is left.
+    let spent: f64 = seen[..5].iter().map(|s| s.budget * 0.5).sum();
+    let left = cap_headroom(0.99, spent, 0.0).unwrap();
+    assert!((last.budget - left).abs() < 1e-9, "{}", last.budget);
+    let lc = load_campaign("sdb-os").unwrap();
+    let max = phase_max_points(&lc.spec.phases[0], &lc.spec.stages);
+    assert!((rollup.points - max).abs() < 1e-9, "{}", rollup.points);
+    let state = rollup.ladder_state.unwrap();
+    assert_eq!(state.outcomes[&2], LadderOutcome::Full);
+    assert!(rollup.stages.last().unwrap().retry);
+}
+
+/// R148 M2: the tickets that were skipped for a lost one run once it passes.
+#[tokio::test]
+async fn r148_m2_a_second_try_unblocks_the_skipped() {
+    let (rollup, seen) = r148_phase("sdb-os", 1, None, 0.5, |id, n| {
+        r148_verdict(id, id != 1 || n == 1)
+    })
+    .await;
+    assert_eq!(r148_ids(&seen), [0, 1, 1, 2, 3, 4]);
+    // Ticket 1 shares the money with the three it blocks.
+    let spent: f64 = seen[..2].iter().map(|s| s.budget * 0.5).sum();
+    let left = cap_headroom(0.99, spent, 0.0).unwrap();
+    let lc = load_campaign("sdb-os").unwrap();
+    let tier = |id: usize| lc.spec.stages[id].tier as f64;
+    let share = tier(1) / (tier(1) + tier(2) + tier(3) + tier(4));
+    assert!((seen[2].budget - left * share).abs() < 1e-9);
+    assert!(seen[3..]
+        .iter()
+        .all(|s| s.leftover == Some(Leftover::Unblocked) && !s.rollback));
+    let max = phase_max_points(&lc.spec.phases[0], &lc.spec.stages);
+    assert!((rollup.points - max).abs() < 1e-9, "{}", rollup.points);
+    assert_eq!(rollup.stages.iter().filter(|r| r.retry).count(), 1);
+}
+
+/// R148 M2: one second try a ticket, inside the cap, none below the floor.
+#[tokio::test]
+async fn r148_m2_one_second_try_inside_the_cap() {
+    for cost in [0.05, 0.5, 0.9, 1.0] {
+        let (rollup, seen) =
+            r148_phase("sdb-os", 1, None, cost, |id, _| r148_verdict(id, id < 2)).await;
+        for id in [2, 3, 4] {
+            let n = seen.iter().filter(|s| s.id == id).count();
+            assert!(n <= 2, "ticket {id} ran {n} times at {cost}");
+            if cost <= 0.5 {
+                assert_eq!(n, 2, "ticket {id} at {cost}");
+            }
+        }
+        assert!(rollup.total_cost_usd <= 0.99, "{}", rollup.total_cost_usd);
+        assert!(seen.iter().all(|s| s.budget >= BUDGET_FLOOR_USD));
+    }
+}
+
+/// R148 M2: a failed second try takes nothing away, and the next one starts
+/// from the last green commit.
+#[tokio::test]
+async fn r148_m2_a_failed_second_try_costs_no_ticket() {
+    let (rollup, seen) = r148_phase("sdb-os", 1, None, 0.5, |id, n| {
+        r148_verdict(id, !(id == 2 || id == 3 && n == 0))
+    })
+    .await;
+    assert_eq!(r148_ids(&seen), [0, 1, 2, 3, 4, 2, 3]);
+    assert!(!seen[5].rollback, "ticket 4 passed just before");
+    assert!(seen[6].rollback, "ticket 2's second try failed just before");
+    let state = rollup.ladder_state.unwrap();
+    let mut passed = state.passed.clone();
+    passed.sort_unstable();
+    assert_eq!(passed, [0, 1, 3, 4]);
+    assert_eq!(state.outcomes[&2], LadderOutcome::Failed);
+    assert!(!state.dirty);
+}
+
+/// R148 M2: a harness fault in a second try stops the cell.
+#[tokio::test]
+async fn r148_m2_a_fault_in_a_second_try_stops_the_cell() {
+    let (rollup, seen) = r148_phase("sdb-os", 1, None, 0.5, |id, n| {
+        let mut out = r148_verdict(id, id != 2 && id != 3);
+        if id == 2 && n == 1 {
+            out.harness_fault = Some("the proxy died".into());
+        }
+        out
+    })
+    .await;
+    assert_eq!(r148_ids(&seen), [0, 1, 2, 3, 4, 2]);
+    assert_eq!(
+        rollup.harness_fault.as_deref(),
+        Some("ticket 2: the proxy died")
+    );
+    assert_eq!(rollup.stages.last().unwrap().status, "fault");
+}
+
+/// R148 M3: the note says that this is the second try, that the first one's
+/// work is gone, where it failed, and what the workspace holds.
+#[test]
+fn r148_m3_the_model_is_told() {
+    let lc = load_campaign("sdb-os").unwrap();
+    let stage = &lc.spec.stages[2];
+    let second = Leftover::SecondTry(Some("ticket 2 broke".into()));
+    let p = leftover_preamble(stage, &second, true, &[4, 0, 1, 3], &[0, 1, 2, 3, 4]);
+    assert_eq!(
+        p,
+        "Harness note (added by the benchmark, not the ticket):\n\
+         This is your second and last try at ticket 2 (A wrong access stops only its program) in this phase, paid with the money the phase had left. The first try failed and its work was rolled back.\n\
+         The first try failed on: ticket 2 broke\n\
+         The workspace was rolled back and holds the work of tickets 0-1 and 3-4, which passed.\n\
+         This ticket's acceptance suite is tickets 0-4.\n\
+         End of harness note."
+    );
+    let p = leftover_preamble(stage, &Leftover::Unblocked, false, &[0, 1], &[0, 1, 2]);
+    assert!(p.contains("was skipped earlier because a ticket it needs had failed"));
+    assert!(p.contains("The workspace holds the work of tickets 0-1, which passed."));
+    assert!(!p.contains("second"));
+}
+
+/// R148 M4: two records, one entry on the ladder.
+#[tokio::test]
+async fn r148_m4_the_ladder_counts_a_ticket_once() {
+    let lc = load_campaign("sdb-os").unwrap();
+    let (rollup, _) = r148_phase("sdb-os", 1, None, 0.5, |id, n| {
+        r148_verdict(id, id != 1 || n == 1)
+    })
+    .await;
+    let entries = phase_ladder(&lc.spec, &rollup, None, None);
+    assert_eq!(entries.len(), lc.spec.stages.len());
+    assert!(entries[..5].iter().all(|e| e.status == "pass"));
+    let (rollup, _) = r148_phase("sdb-os", 1, None, 0.5, |id, _| r148_verdict(id, id != 1)).await;
+    let entries = phase_ladder(&lc.spec, &rollup, None, None);
+    let states: Vec<&str> = entries[..5].iter().map(|e| e.status.as_str()).collect();
+    assert_eq!(states, ["pass", "fail", "skipped", "skipped", "skipped"]);
+    let back: CampaignRollup =
+        serde_json::from_str(&serde_json::to_string(&rollup).unwrap()).unwrap();
+    assert_eq!(back.stages.iter().filter(|r| r.retry).count(), 1);
 }
