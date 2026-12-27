@@ -1603,30 +1603,45 @@ fn corrections_section(
     colours: &HashMap<String, &'static str>,
 ) -> String {
     let mut rows = String::new();
+    // One reason often covers several tickets: it is said once, with them.
+    let mut why: Vec<(Vec<String>, String)> = Vec::new();
     for c in current {
         let name = labels
             .get(&c.campaign_id)
             .map(String::as_str)
             .unwrap_or(&c.campaign_id);
         for x in &c.corrections {
+            let who = format!("{} ticket {}", esc(short_model(&c.model)), x.ticket);
+            let reason = format!("{}: {}.", esc(&x.date), esc(&x.reason));
+            match why.iter_mut().find(|(_, r)| *r == reason) {
+                Some((whos, _)) => whos.push(who),
+                None => why.push((vec![who], reason)),
+            }
             rows.push_str(&format!(
-                "<tr>{}<td>{}</td><td class=\"num\">{}</td><td class=\"num\">{} → {}</td><td class=\"num\">{} → {}</td><td>{}: {}</td></tr>",
+                "<tr>{}<td>{}</td><td class=\"num\">{}</td><td class=\"num\">{} → {}</td><td class=\"num\">{} → {}</td></tr>",
                 model_cell(&c.model, colours),
                 esc(name.split_once(" · ").map(|(_, rest)| rest).unwrap_or(name)),
                 x.ticket,
                 fmt_pts(x.recorded),
                 fmt_pts(x.corrected),
                 fmt_pts(c.recorded_points()),
-                fmt_pts(c.points),
-                esc(&x.date),
-                esc(&x.reason)
+                fmt_pts(c.points)
             ));
         }
     }
     if rows.is_empty() {
         return rows;
     }
-    format!("<section id=\"corrections\"><h2>Corrected scores</h2><div class=\"mut\">The grader failed these tickets wrongly. Each was graded again on the code the model had written, with new random queries and no new model run. The points on every page are the corrected ones; the saved runs are unchanged.</div><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>Career</th><th class=\"num\">Ticket</th><th class=\"num\">Ticket's points</th><th class=\"num\">Career's points</th><th>Why</th></tr></thead><tbody>{rows}</tbody></table></div></section>")
+    let why: String = why
+        .iter()
+        .map(|(whos, reason)| {
+            format!(
+                "<div class=\"mut\"><b>{}</b>, {reason}</div>",
+                whos.join(", ")
+            )
+        })
+        .collect();
+    format!("<section id=\"corrections\"><h2>Corrected scores</h2><div class=\"mut\">The grader failed these tickets wrongly. Each was graded again on the code the model had written, with new random queries and no new model run. The points on every page are the corrected ones; the saved runs are unchanged.</div>{why}<div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>Career</th><th class=\"num\">Ticket</th><th class=\"num\">Ticket's points</th><th class=\"num\">Career's points</th></tr></thead><tbody>{rows}</tbody></table></div></section>")
 }
 
 /// R70 F1 (R69-2): the $0 rehearsals share one footnote with their count
@@ -7014,7 +7029,9 @@ mod tests {
         assert!(results.contains("<section id=\"corrections\">"));
         assert!(results.contains("0 → 5"));
         assert!(results.contains("60 → 65"));
-        assert!(results.contains("2026-12-27: the grader was &lt;wrong&gt;"));
+        assert!(
+            results.contains("<b>A ticket 15</b>, 2026-12-27: the grader was &lt;wrong&gt;.</div>")
+        );
         for page in [render_board(&before), render_results(&before)] {
             assert!(!page.to_lowercase().contains("corrected"));
         }
