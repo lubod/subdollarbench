@@ -1364,3 +1364,18 @@ Operator, 2026-12-27: "yes".
   and 153 s). The limit is not needed for grading, and the long check no longer
   waits for the voice server. The operator said "yes" to going
   back to CPUs 4-11 and 16-23, set the same day.
+
+## 65. Six `.56` scores are corrected from the free regrade (2026-12-27)
+
+Operator, 2026-12-27: "yes".
+
+- **Corrected**, because each ticket passed every fair try on its own commit with
+  the fixed grader: kimi-k3.2-flash career 2 (65.8 to 68.8), muse-ember high (67
+  to 70), deepseek-v4.1-flash-1214 max (71.8 to 76), qwen4-35b-a3b xhigh (55.4 to
+  59.6), mistral-5-nano (39.8 to 42.8), intellect-4 (27.2 to 30.2).
+- **Not corrected:** ernie-5.5's two tickets fail on the fixed grader too.
+  inkling-2-small at max keeps its 23.2: it earned the ticket's points in its next
+  phase. It never tried tickets 11 and 13 because of the fault; no paid rerun.
+- Each correction shows its ticket and the old score, and the saved runs stay as
+  they are. Round 149 builds it. Table: `docs/rounds/147.md`.
+- This settles the open point in #61.
