@@ -1298,3 +1298,26 @@ screening career at high, for at most $3.96, before the flake bar.
   a hold: the median is 65.8, for $4.99 in all. Every lost ticket is the model's
   own: ticket 16 in all three careers; ticket 20 and the full version of 19 in
   career 1; the full versions of 5 and 15 in career 2.
+
+## 61. A grader fault in the persistence reads; round 147; two load limits (2026-12-27)
+
+Operator, 2026-12-27: "yes, limit both programs and rerun mistral's last phase",
+to the question whether to open round 147 (the fix, then a free regrade of the
+9 affected tickets) and to limit two programs.
+- **The fault:** a persistence read can overflow 64 bits, which the task text
+  says never happens, and the server is failed for it. On `.56` it failed 26
+  gradings in paid cells, in 19 of 67 scored careers (`docs/rounds/147.md`). The
+  audit had called them the model's, so #60's "every lost ticket is the model's
+  own" is wrong for ticket 15 of Kimi K3.2 Flash's second career.
+- **No paid run before the fix is merged** (the standing rule on harness
+  findings).
+- **mistral-5-nano, career 1 phase 4** is rerun once, for at most $0.99, after
+  the fix. Its server restarted too slowly on 2026-12-22 while another service
+  loaded the grading cores (`runs/evidence-mistral-nano-starts-20261226.txt`),
+  and it answers an overflow with an error, so the fault would hit about one
+  full grading in six. The new result replaces the old one, even if it is lower.
+- **How the affected scores are corrected** is decided after the free regrade.
+- **Limits, until grading is over:** the container `buildx_buildkit_arm-builder0`
+  (`docker update --cpuset-cpus 4-11,16-23`; undo with `0-23`) and the login
+  session `session-c172.scope` (`systemctl set-property --runtime`, until the
+  next reboot; undo with `AllowedCPUs=0-23`) may use cores 4-11 and 16-23 only.
