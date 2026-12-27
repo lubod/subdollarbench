@@ -1,6 +1,7 @@
 pub mod archive;
 pub mod billed;
 pub mod canary;
+pub mod corrections;
 pub mod cost_annotate;
 pub mod cutoff_annotate;
 pub mod environment;

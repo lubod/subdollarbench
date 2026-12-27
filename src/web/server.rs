@@ -1823,6 +1823,7 @@ type BoardView = (
     crate::campaign::BoardSortKey,
     Option<crate::campaign::CampaignRollup>,
     serde_json::Value,
+    Vec<crate::report::corrections::Correction>,
 );
 
 fn campaign_board_view(
@@ -1853,6 +1854,9 @@ fn campaign_board_view(
         &mut rollup,
         &RunArchiver::resolve_runs_dir().join(campaign_id),
     );
+    // R149 C2: the Board counts the corrected points, as the site does.
+    let corrections =
+        crate::report::corrections::apply(&mut rollup, crate::report::corrections::all());
     let spec = specs
         .entry(rollup.name.clone())
         .or_insert_with(|| {
@@ -1900,6 +1904,7 @@ fn campaign_board_view(
         key,
         rollup_out,
         crate::campaign::phases_json(&spec),
+        corrections,
     ))
 }
 
@@ -1971,13 +1976,14 @@ pub(crate) async fn get_campaigns() -> Json<Vec<serde_json::Value>> {
             // derivation for the console and the board (gui-spec.md §5.3).
             // R43 F5: no derivable view (a retired task, or no spec) means
             // no row. `campaign_board_view` logs the retired-task case.
-            let Some((ladder, stop, key, rollup_out, phases)) =
+            let Some((ladder, stop, key, rollup_out, phases, corrections)) =
                 campaign_board_view(&v, &mut specs, &name)
             else {
                 continue;
             };
             v["ladder"] = serde_json::to_value(ladder).unwrap_or(serde_json::Value::Null);
             v["phases"] = phases;
+            v["corrections"] = serde_json::json!(corrections);
             add_health_fields(&mut v);
             v["stop_reason"] = serde_json::json!(stop);
             v["board_key"] = serde_json::to_value(key).unwrap_or_default();
@@ -2386,6 +2392,8 @@ pub(crate) async fn get_campaign_detail(AxumPath(id): AxumPath<String>) -> Respo
     // Old cells: derive rounds/failures from their manifests (marked
     // derived) so the Run view renders them too.
     crate::campaign::backfill_rounds(&mut rollup, &dir);
+    let corrections =
+        crate::report::corrections::apply(&mut rollup, crate::report::corrections::all());
     let stop = if live || state != "done" {
         // Only a finished cell has a stop reason; running and stalled ones
         // show their state instead.
@@ -2417,6 +2425,7 @@ pub(crate) async fn get_campaign_detail(AxumPath(id): AxumPath<String>) -> Respo
         "stop_reason": stop,
         "budget_usd": budget,
         "wall_min": wall,
+        "corrections": corrections,
     });
     if let Some(ladder) = ladder {
         body["ladder"] = serde_json::to_value(ladder).unwrap_or(serde_json::Value::Null);
@@ -6877,6 +6886,75 @@ global.fetch = async (url) => {
         );
         assert_eq!(first["rollup"]["max_points"], 76.0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R149 C2: the Board's list and its detail view count a corrected ticket
+    /// alike, and both carry the note.
+    #[tokio::test]
+    async fn r149_c2_board_and_detail_agree_on_a_correction() {
+        let fix = &crate::report::corrections::all()[0];
+        assert_eq!((fix.ticket, fix.recorded, fix.corrected), (15, 2.0, 5.0));
+        let base = serve_test_app(create_test_state()).await;
+        let client = authed_client();
+        // The folder is this test's own; the record inside names the real cell.
+        let id = format!("campaign_sdb-sql_ut_corrected_{}", std::process::id());
+        let dir = crate::report::archive::RunArchiver::resolve_runs_dir().join(&id);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = |variant: &str, passed: bool, points: f64| {
+            serde_json::json!({
+                "id": 15, "title": "Tests", "type": "feature", "passed": passed,
+                "pass_rate": 0.0, "passed_stages": 0, "total_stages": 1,
+                "regressed": [], "regression_severity": 0,
+                "effective_cost_usd": 0.10, "api_cost_usd": 0.02, "turns": 30,
+                "duration_seconds": 900.0,
+                "status": if passed { "passed" } else { "failed" },
+                "variant": variant, "tier": 5, "points": points,
+                "run_id": format!("{id}_s15_{variant}"), "git_commit": null,
+                "git_stat": null, "rounds": [], "failure": null
+            })
+        };
+        let rollup = serde_json::json!({
+            "campaign_id": fix.cell, "name": "sdb-sql", "model": "ut/model",
+            "harness": "opencode", "effort": "high", "task": "sql",
+            "started_at": "2026-12-26T09:51:29Z",
+            "finished_at": "2026-12-26T10:51:29Z",
+            "stages": [stage("full", false, 0.0), stage("lite", true, 2.0)],
+            "reached": 15, "regression_free_tickets": 1, "total_cost_usd": 0.04,
+            "over_budget": false, "over_wall": false,
+            "rules_version": crate::report::rules::RULES_VERSION,
+            "budget_usd": 0.99, "wall_min": 480, "points": 2.0, "max_points": 22.0,
+            "career": {"points": 30.0, "total_cost_usd": 1.0, "cells": [fix.cell]}
+        });
+        std::fs::write(dir.join("campaign.json"), rollup.to_string()).unwrap();
+        let get = |url: String| {
+            let client = client.clone();
+            async move {
+                let r = client.get(url).send().await.unwrap();
+                r.json::<serde_json::Value>().await.unwrap()
+            }
+        };
+        let detail = get(format!("{base}/api/campaigns/{id}")).await;
+        let list = get(format!("{base}/api/campaigns")).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let cell = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == serde_json::json!(id))
+            .expect("the corrected fixture in the list");
+        for v in [&detail, cell] {
+            assert_eq!(v["rollup"]["points"], 5.0, "{v}");
+            assert_eq!(v["rollup"]["career"]["points"], 33.0);
+            assert_eq!(v["corrections"][0]["ticket"], 15);
+            let square = v["ladder"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == 15);
+            assert_eq!(square.unwrap()["status"], "pass");
+        }
+        assert_eq!(cell["board_key"]["points"], 33.0);
     }
 
     /// R22-5 acceptance: the Board list and the detail endpoint agree on a
