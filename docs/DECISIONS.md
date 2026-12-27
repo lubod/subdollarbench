@@ -1356,3 +1356,10 @@ Operator, 2026-12-27: "yes".
   limit that the same server had met at 4.3-4.6 ms.
 - The long check waits for two quiet minutes before each of its stages
   (`runs/chain-bar-147.sh`).
+- **Correction, the same day: the reason above was wrong.** The regrade tool gave
+  each trial its own grading lock, so three gradings shared the four grading
+  cores; that slowed the trial (R147 Z3, `7f67b0d`). It missed the same limit
+  again at 08:16 UTC with the voice server idle, and the other regrades took as
+  long with it busy as with it idle (Kimi 238 s and 242 s, mistral-5-nano 140 s
+  and 153 s). The limit is not needed for grading, and the long check no longer
+  waits for the voice server. Whether the limit stays is the operator's call.
