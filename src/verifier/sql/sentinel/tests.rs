@@ -391,3 +391,23 @@ fn r147_z1_scan_6000_seeds() {
         );
     }
 }
+
+/// R147 Z2: a dataset saved before the filter loses its unfair read when it
+/// is loaded, and keeps every other one.
+#[test]
+fn r147_z2_a_saved_dataset_is_filtered() {
+    // Kimi K3.2 Flash, 2026-12-26, ticket 15.
+    let raw = build_unfiltered(0xf7f2_d5e8_fdd4_fe7d, 4, &Profile::through(4)).unwrap();
+    let bad = disagreeing_reads(&raw);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    assert_eq!(bad[0].1, "ERR limit");
+    let dir = std::env::temp_dir().join(format!("sdb-sentinel-r147-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    save(&dir.join("sentinel-4.json"), &raw).unwrap();
+    let all = load_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut want = raw.clone();
+    want.queries.remove(bad[0].0);
+    assert_eq!(all, vec![want]);
+}

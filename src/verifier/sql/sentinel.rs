@@ -294,7 +294,12 @@ pub fn load_all(dir: &Path) -> Vec<Sentinel> {
             .ok()
             .and_then(|t| serde_json::from_str::<Sentinel>(&t).ok())
         {
-            Some(s) => out.push(s),
+            Some(mut s) => {
+                // R147 Z2: a dataset saved before round 147 may still hold
+                // reads that overflow.
+                keep_agreed_reads(&mut s);
+                out.push(s)
+            }
             None => eprintln!("sdb-sql: unreadable sentinel {}", e.path().display()),
         }
     }
