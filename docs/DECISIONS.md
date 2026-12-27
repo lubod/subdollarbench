@@ -1362,4 +1362,5 @@ Operator, 2026-12-27: "yes".
   again at 08:16 UTC with the voice server idle, and the other regrades took as
   long with it busy as with it idle (Kimi 238 s and 242 s, mistral-5-nano 140 s
   and 153 s). The limit is not needed for grading, and the long check no longer
-  waits for the voice server. Whether the limit stays is the operator's call.
+  waits for the voice server. The operator said "yes" to going
+  back to CPUs 4-11 and 16-23, set the same day.
