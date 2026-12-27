@@ -147,3 +147,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [145](145.md) | sdb-os, tickets 8-10 | open |
 | [146](146.md) | sdb-os, faster grading and tickets 11-13 | open |
 | [147](147.md) | The persistence reads only ask what the task text promises (a grader fault in 19 of 67 careers) | open |
+| [148](148.md) | sdb-os spends what a phase leaves on its lost tickets | open |

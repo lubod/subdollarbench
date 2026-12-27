@@ -1332,3 +1332,13 @@ about money limit".
   it beats its median at high (69).
 - **The money limit:** measured, not decided. See `docs/OPEN-QUESTIONS.md`,
   "What the money limit really limits".
+
+## 63. sdb-os retries lost tickets with a phase's leftover money (2026-12-27)
+
+Operator, 2026-12-27: "yes", to opening round 148.
+
+- **sdb-os** gives each lost ticket one second try after the phase's last ticket,
+  with the money the phase has left. The cap stays at $0.99 per phase, and a pass
+  scores the full points.
+- **sdb-sql is unchanged.** The same rule there would change results, so it waits
+  for `.57`.
