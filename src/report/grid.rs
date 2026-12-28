@@ -2379,6 +2379,11 @@ fn bill_item(mc: &ModelCost) -> Option<String> {
     if over.is_empty() && mc.ratio.is_none() {
         return None;
     }
+    // R150 F4: a bill at list price needs no sentence; the table has it.
+    let at_list = mc.ratio.is_some_and(|r| (r - 1.0).abs() <= 0.05);
+    if at_list && mc.unbilled.is_empty() && !mc.whole_model {
+        return None;
+    }
     // The board never shows the provider prefix (R65 F7).
     let display = mc.model.strip_prefix("openrouter/").unwrap_or(&mc.model);
     let mut s = format!("<b>{}</b>", esc(display));
@@ -2408,7 +2413,7 @@ fn bill_explanation(items: &[String], unbilled: &[String]) -> String {
         "Points per dollar and the $0.99 per phase limit use each model's <b>list price</b>, so a provider's discount or surcharge moves no rank. Billed is what OpenRouter charged.",
     );
     if !items.is_empty() {
-        s.push_str(" By model: ");
+        s.push_str(" Where the two differ: ");
         s.push_str(&items.join("; "));
         s.push('.');
     }
@@ -2417,7 +2422,9 @@ fn bill_explanation(items: &[String], unbilled: &[String]) -> String {
         s.push_str(&unbilled.join(", "));
         s.push('.');
     }
-    s.push_str(" A whole-model bill is measured from the key, never split across careers.");
+    if items.iter().any(|i| i.contains("whole model")) {
+        s.push_str(" A whole-model bill is measured from the key, never split across careers.");
+    }
     s
 }
 
@@ -3805,6 +3812,11 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
         by_model.entry(result_key(c)).or_default().push(c);
     }
     let mut metrics = String::new();
+    // R150 F4: the kept-passing share is a column only when a model lost a
+    // passed ticket; 100 % in every row says nothing.
+    let lost_passes = current
+        .iter()
+        .any(|c| c.regression_free < c.tickets_passed() as u32);
     let mut bill_items: Vec<String> = Vec::new();
     let mut unbilled_items: Vec<String> = Vec::new();
     for key in &models {
@@ -3819,14 +3831,21 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
         let rate = (passed > 0).then(|| regfree as f64 / passed as f64);
         let mc = model_cost(model, &cs);
         let spend = model_spend_text(&mc);
+        let kept = if lost_passes {
+            format!(
+                "<td class=\"num\">{}</td>",
+                rate.map(|r| format!("{:.1}%", r * 100.0))
+                    .unwrap_or_else(|| "—".to_string())
+            )
+        } else {
+            String::new()
+        };
         metrics.push_str(&format!(
-            "<tr>{}<td class=\"num\">${:.2} / ${:.2} / ${:.2}</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
+            "<tr>{}<td class=\"num\">${:.2} / ${:.2} / ${:.2}</td>{kept}<td class=\"num\">{}</td></tr>",
             result_model_cell(key, &colours),
             costs.first().copied().unwrap_or(0.0),
             median(&costs).unwrap_or(0.0),
             costs.last().copied().unwrap_or(0.0),
-            rate.map(|r| format!("{:.1}%", r * 100.0))
-                .unwrap_or_else(|| "—".to_string()),
             spend
         ));
         if let Some(item) = bill_item(&mc) {
@@ -3932,7 +3951,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     }
     let shape_legend = chart_legend(&models, &colours, &indices);
     h.push_str(&format!(
-        "<section id=\"points\"><h2>Points against dollars</h2><div class=\"mut\">One mark is one career: filled at reasoning effort high, hollow at max. Up and to the left is better. The dashed line joins the careers that no other career beats on both. Dollars are at list price; the limit is ${CAREER_CAP_USD:.2} a career.</div>{shape_legend}<div class=\"chart-wrap\">{scatter}</div></section>"
+        "<section id=\"points\"><h2>Points against dollars</h2><div class=\"mut\">One mark is one career: filled at reasoning effort high, hollow (or dimmed) at max. Up and to the left is better. The dashed line joins the careers that no other career beats on both. Dollars are at list price; the limit is ${CAREER_CAP_USD:.2} a career.</div>{shape_legend}<div class=\"chart-wrap\">{scatter}</div></section>"
     ));
     // R65 F6 / R150 F4: one row per ticket, by name, one column per model.
     let columns: Vec<(&ResultKey, usize, [usize; 21])> = models
@@ -3992,26 +4011,29 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
         .filter(|r| !r.passed && !r.regressed.is_empty())
         .count();
     let any_ranked = page_cells.iter().any(|c| c.finished);
-    let regression_note = if broken > 0 {
-        format!(
-            "{broken} failed attempt(s) broke an earlier ticket and were rolled back; the rate counts passed tickets that stayed green."
-        )
-    } else if page_cells
-        .iter()
-        .any(|c| c.regression_free < c.tickets_passed() as u32)
-    {
-        "Some passed tickets regressed; the rate is per model in the table.".to_string()
+    let mut regression_note = if broken > 0 {
+        format!("{broken} failed attempt(s) broke an earlier ticket; that code was thrown away.")
     } else if !any_ranked {
         "No ranked career yet.".to_string()
     } else {
-        "No ranked career recorded a regression: every passed ticket stayed green, so each model's rate is 100.0%.".to_string()
+        "No failed attempt broke an earlier ticket.".to_string()
+    };
+    if lost_passes {
+        regression_note.push_str(
+            " Some passed tickets broke later; the table has the share that kept passing.",
+        );
+    }
+    let kept_head = if lost_passes {
+        "<th class=\"num\">Kept passing</th>"
+    } else {
+        ""
     };
     h.push_str(&format!(
         "<section id=\"tickets\"><h2>Tickets by model</h2><div class=\"mut\">The share of a model's careers that passed each ticket: green is every career, red is none. The second column counts all careers.</div><div class=\"wrap\"><table class=\"ticket-table\"><thead><tr><th>Ticket</th><th class=\"num\">All</th>{ticket_head}</tr></thead><tbody>{ticket_rows}</tbody></table></div></section>"
     ));
     h.push_str(&corrections_section(&scatter_cells, &labels, &colours));
     h.push_str(&format!(
-        "<section id=\"cost\"><h2>Cost</h2><div class=\"mut\">Dollars per passed ticket over a model's careers, and how many passed tickets stayed passed.</div><div class=\"wrap\"><table><thead><tr><th>Model</th><th class=\"num\">$ per ticket (lowest / middle / highest)</th><th class=\"num\">Kept passing</th><th class=\"num\">All careers (list / billed)</th></tr></thead><tbody>{metrics}</tbody></table></div><div class=\"mut\">{bill_note} {regression_note}</div></section>{measured}"
+        "<section id=\"cost\"><h2>Cost</h2><div class=\"mut\">Dollars per passed ticket, at list price: a model's cheapest, middle and dearest career.</div><div class=\"wrap\"><table><thead><tr><th>Model</th><th class=\"num\">$ per ticket (lowest / middle / highest)</th>{kept_head}<th class=\"num\">All careers (list / billed)</th></tr></thead><tbody>{metrics}</tbody></table></div><div class=\"mut\">{bill_note} {regression_note}</div></section>{measured}"
     ));
     let mut h2h_rows = String::new();
     for i in 0..models.len() {
@@ -5028,10 +5050,10 @@ mod tests {
         export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         assert!(html.contains("$ per ticket"), "{html}");
-        assert!(html.contains("Kept passing"), "{html}");
         assert!(
-            html.contains("100.0%"),
-            "all 21 tickets regression-free: {html}"
+            html.contains("No failed attempt broke an earlier ticket.")
+                && !html.contains("Kept passing"),
+            "all 21 tickets kept passing, so no column says so: {html}"
         );
         let _ = fs::remove_dir_all(&base);
     }
@@ -5310,7 +5332,7 @@ mod tests {
             "the computed regression note is missing: {html}"
         );
         assert!(
-            !html.contains("No ranked career recorded a regression"),
+            !html.contains("No failed attempt broke"),
             "the hard-coded note survived: {html}"
         );
         let _ = fs::remove_dir_all(&base);
@@ -7855,7 +7877,7 @@ mod tests {
             "archived page career count: {archived}"
         );
         assert!(
-            archived.contains("No ranked career recorded a regression"),
+            archived.contains("No failed attempt broke an earlier ticket."),
             "archived page picked up current-version regressions: {archived}"
         );
         assert!(
