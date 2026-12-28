@@ -1,0 +1,412 @@
+//! Round 150: the words on the public pages. What is tested, what the
+//! careers showed, the tickets by name, a model's speed in plain units and
+//! how the ranking works.
+
+use super::*;
+use crate::verifier::sql::perfscore::{PerfScore, WRONG_FLOOR};
+use std::sync::OnceLock;
+
+/// The one-page method; every page links to it.
+pub(super) const METHOD_URL: &str =
+    "https://github.com/lubod/subdollarbench/blob/master/docs/METHOD.md";
+
+pub(super) struct Ticket {
+    pub id: u32,
+    pub title: String,
+    pub phase: u32,
+}
+
+pub(super) struct Phase {
+    pub id: u32,
+    pub title: String,
+    pub points: f64,
+}
+
+pub(super) struct Ladder {
+    pub phases: Vec<Phase>,
+    pub tickets: Vec<Ticket>,
+}
+
+/// The ladder from the campaign spec this binary was built with, so a page
+/// needs no file beside the runs.
+pub(super) fn ladder() -> &'static Ladder {
+    static LADDER: OnceLock<Ladder> = OnceLock::new();
+    LADDER.get_or_init(|| {
+        let spec: CampaignSpec =
+            serde_json::from_str(include_str!("../../../campaigns/sdb-sql/campaign.json"))
+                .expect("the sdb-sql spec parses");
+        Ladder {
+            phases: spec
+                .phases
+                .iter()
+                .map(|p| Phase {
+                    id: p.id,
+                    title: p.title.clone(),
+                    points: campaign::phase_max_points(p, &spec.stages),
+                })
+                .collect(),
+            tickets: spec
+                .stages
+                .iter()
+                .map(|s| Ticket {
+                    id: s.id,
+                    title: s.title.clone(),
+                    phase: campaign::phase_of(&spec, s.id).map_or(0, |p| p.id),
+                })
+                .collect(),
+        }
+    })
+}
+
+/// A ticket's name; its number when the spec has none.
+pub(super) fn ticket_title(id: u32) -> String {
+    ladder()
+        .tickets
+        .iter()
+        .find(|t| t.id == id)
+        .map(|t| t.title.clone())
+        .unwrap_or_else(|| format!("ticket {id}"))
+}
+
+/// How many of these careers passed each ticket.
+pub(super) fn passed_by(careers: &[&CareerCell]) -> [usize; 21] {
+    let mut passed = [0usize; 21];
+    for c in careers {
+        for rec in unique_stage_records(&c.stage_records) {
+            if rec.passed && rec.id <= 20 {
+                passed[rec.id as usize] += 1;
+            }
+        }
+    }
+    passed
+}
+
+/// A rounded percentage: 2 of 3 is 67.
+pub(super) fn share_pct(part: usize, whole: usize) -> usize {
+    if whole == 0 {
+        0
+    } else {
+        (part * 100 + whole / 2) / whole
+    }
+}
+
+/// The colour class of a pass share, the same on both pages.
+pub(super) fn share_class(p: usize, n: usize) -> &'static str {
+    if p == 0 {
+        "agree-none"
+    } else if p == n {
+        "agree-full"
+    } else if p * 2 > n {
+        "agree-most"
+    } else {
+        "agree-some"
+    }
+}
+
+pub(super) fn about_html() -> String {
+    let l = ladder();
+    format!(
+        "<section class=\"about\"><p>Each model gets one job: build a SQL database server in Rust, using only the standard library. The work comes as <b>{} tickets</b> in <b>{} phases</b>. Every ticket adds to the same code, and what worked before must keep working. A phase may cost at most <b>$0.99</b>. One run through all phases is a <b>career</b>, worth up to {} points. A model needs at least {CAREERS_PER_MODEL} careers to be listed, and its row shows the middle one.</p></section>",
+        l.tickets.len(),
+        l.phases.len(),
+        CAREER_MAX_POINTS as u32,
+    )
+}
+
+/// What the published careers showed, computed from them.
+pub(super) fn findings_html(cells: &[CareerCell], groups: &[&ModelGroup]) -> String {
+    let careers: Vec<&CareerCell> = groups
+        .iter()
+        .flat_map(|g| g.careers.iter().map(|i| &cells[*i]))
+        .collect();
+    let n = careers.len();
+    if n == 0 {
+        return String::new();
+    }
+    let mut items: Vec<String> = Vec::new();
+
+    let perfect: Vec<&&CareerCell> = careers
+        .iter()
+        .filter(|c| c.points >= CAREER_MAX_POINTS - 0.05)
+        .collect();
+    if perfect.is_empty() {
+        items.push(format!(
+            "<b>No career got all {} points.</b> The best got {}.",
+            CAREER_MAX_POINTS as u32,
+            fmt_pts(careers.iter().map(|c| c.points).fold(0.0, f64::max))
+        ));
+    } else {
+        let mut names: Vec<&str> = Vec::new();
+        for g in groups {
+            if !names.contains(&g.model.as_str()) && perfect.iter().any(|c| c.model == g.model) {
+                names.push(&g.model);
+            }
+        }
+        let names: Vec<String> = names.iter().map(|m| bare_name(m)).collect();
+        items.push(format!(
+            "<b>{} of {n} careers got all {} points</b>, from {}.",
+            perfect.len(),
+            CAREER_MAX_POINTS as u32,
+            join_and(&names)
+        ));
+    }
+
+    let passed = passed_by(&careers);
+    let mut order: Vec<usize> = (0..=20).collect();
+    order.sort_by_key(|id| (passed[*id], *id));
+    let mut hard: Vec<usize> = order
+        .iter()
+        .copied()
+        .filter(|id| passed[*id] * 2 < n)
+        .take(3)
+        .collect();
+    if hard.is_empty() && passed[order[0]] < n {
+        hard.push(order[0]);
+    }
+    if hard.is_empty() {
+        items.push("<b>Every career passed every ticket.</b>".to_string());
+    } else {
+        let named: Vec<String> = hard
+            .iter()
+            .map(|id| {
+                format!(
+                    "<b>{}</b> (ticket {id}), passed in {} of {n} careers",
+                    esc(&ticket_title(*id as u32)),
+                    passed[*id]
+                )
+            })
+            .collect();
+        let rest = order
+            .iter()
+            .filter(|id| !hard.contains(id))
+            .map(|id| passed[*id])
+            .min()
+            .unwrap_or(0);
+        items.push(format!(
+            "The hardest {}: {}. Every other ticket was passed in at least {rest}.",
+            if hard.len() == 1 {
+                "ticket is"
+            } else {
+                "tickets are"
+            },
+            join_and(&named)
+        ));
+    }
+
+    let pairs: Vec<String> = groups
+        .iter()
+        .filter(|g| g.effort == "max")
+        .filter_map(|g| {
+            let h = groups
+                .iter()
+                .find(|h| h.effort == "high" && h.model == g.model && h.harness == g.harness)?;
+            Some(format!(
+                "{} {} against {}",
+                bare_name(&g.model),
+                fmt_pts(cells[g.median].points),
+                fmt_pts(cells[h.median].points)
+            ))
+        })
+        .collect();
+    if !pairs.is_empty() {
+        items.push(format!(
+            "<b>Reasoning effort max against high</b>, middle career: {}.",
+            pairs.join("; ")
+        ));
+    }
+    let items: String = items.iter().map(|i| format!("<li>{i}</li>")).collect();
+    format!("<section id=\"findings\" class=\"methodology\"><h2>What we found</h2><ul>{items}</ul></section>")
+}
+
+/// A model's name in a sentence: without its vendor.
+fn bare_name(model: &str) -> String {
+    break_name_html(short_model(model).rsplit('/').next().unwrap_or(model))
+}
+
+fn join_and(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [one] => one.clone(),
+        [head @ .., last] => format!(
+            "{}{} and {last}",
+            head.join(", "),
+            if parts.iter().any(|p| p.contains(',')) {
+                ","
+            } else {
+                ""
+            }
+        ),
+    }
+}
+
+/// The tickets by name and phase, each with how many careers passed it.
+pub(super) fn tickets_html(cells: &[CareerCell], groups: &[&ModelGroup]) -> String {
+    let careers: Vec<&CareerCell> = groups
+        .iter()
+        .flat_map(|g| g.careers.iter().map(|i| &cells[*i]))
+        .collect();
+    let n = careers.len();
+    let passed = passed_by(&careers);
+    let l = ladder();
+    let phases: String = l
+        .phases
+        .iter()
+        .map(|p| {
+            let rows: String = l
+                .tickets
+                .iter()
+                .filter(|t| t.phase == p.id)
+                .map(|t| {
+                    let k = passed.get(t.id as usize).copied().unwrap_or(0);
+                    let count = if n == 0 {
+                        String::new()
+                    } else {
+                        format!("<span class=\"tcount {}\">{k}</span>", share_class(k, n))
+                    };
+                    format!(
+                        "<li data-ticket=\"{}\"><span class=\"tno\">{}</span><span class=\"tname\">{}</span>{count}</li>",
+                        t.id,
+                        t.id,
+                        esc(&t.title)
+                    )
+                })
+                .collect();
+            format!(
+                "<div class=\"phase\"><h3>Phase {}: {} <span class=\"mut\">{} points</span></h3><ul>{rows}</ul></div>",
+                p.id,
+                esc(&p.title),
+                fmt_pts(p.points)
+            )
+        })
+        .collect();
+    let note = if n == 0 {
+        String::new()
+    } else {
+        format!("<div class=\"mut\">The number on the right is how many of the {n} careers passed the ticket.</div>")
+    };
+    format!("<section id=\"tickets\" class=\"methodology\"><h2>The {} tickets</h2>{note}<div class=\"phases\">{phases}</div></section>", l.tickets.len())
+}
+
+/// The tickets a model never passed and those it failed in some careers, by
+/// name: two of each, then a count.
+pub(super) fn misses_text(passed: &[usize; 21], n: usize) -> String {
+    let pick = |f: &dyn Fn(usize) -> bool| -> Vec<u32> {
+        (0..=20u32).filter(|id| f(passed[*id as usize])).collect()
+    };
+    let never = pick(&|p| p == 0);
+    let sometimes = pick(&|p| p > 0 && p < n);
+    let names = |ids: &[u32]| -> String {
+        let mut s: Vec<String> = ids
+            .iter()
+            .take(2)
+            .map(|id| esc(&ticket_title(*id)))
+            .collect();
+        if ids.len() > 2 {
+            s.push(format!("{} more", ids.len() - 2));
+        }
+        join_and(&s)
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if !never.is_empty() {
+        parts.push(format!(
+            "{}: {}",
+            if n == 1 { "failed" } else { "never passed" },
+            names(&never)
+        ));
+    }
+    if !sometimes.is_empty() {
+        parts.push(format!("failed in some: {}", names(&sometimes)));
+    }
+    if parts.is_empty() {
+        "passed every ticket".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn workload_name(id: &str) -> &str {
+    match id {
+        "W1" => "Find one row",
+        "W2" => "Sorted range of rows",
+        "W3" => "Join and group two tables",
+        "W4" => "Safe inserts, mean of 1 and 8 clients",
+        "W5" => "Reads and writes, 16 clients",
+        other => other,
+    }
+}
+
+fn speed_value(v: f64, metric: &str) -> String {
+    if v <= 0.0 {
+        "—".to_string()
+    } else if metric == "latency" {
+        if v < 0.1 {
+            format!("{v:.3} ms")
+        } else {
+            format!("{v:.1} ms")
+        }
+    } else {
+        format!("{} per s", fmt_count(v.round() as u64))
+    }
+}
+
+/// The speed test in plain units, as text, so a phone shows it too. W4's
+/// ratio is a mean over two loads, so its figures are the same mean.
+pub(super) fn speed_html(perf: Option<&PerfScore>) -> String {
+    let Some(perf) = perf.filter(|p| !p.workloads.is_empty()) else {
+        return String::new();
+    };
+    let rows: String = perf
+        .workloads
+        .iter()
+        .map(|w| {
+            let both = |a: &str, b: &str, or: f64| match (w.numbers.get(a), w.numbers.get(b)) {
+                (Some(x), Some(y)) if *x > 0.0 && *y > 0.0 => (x * y).sqrt(),
+                _ => or,
+            };
+            let (reference, candidate) = if w.id == "W4" {
+                (
+                    both(
+                        "reference_1_client_per_s",
+                        "reference_8_clients_per_s",
+                        w.reference,
+                    ),
+                    both(
+                        "candidate_1_client_per_s",
+                        "candidate_8_clients_per_s",
+                        w.candidate,
+                    ),
+                )
+            } else {
+                (w.reference, w.candidate)
+            };
+            let (ratio, note) = if w.correct {
+                (w.ratio, String::new())
+            } else {
+                (
+                    WRONG_FLOOR,
+                    format!(
+                        "<div class=\"mut\">counts as {WRONG_FLOOR}×: {}</div>",
+                        esc(w.note.as_deref().unwrap_or("a wrong answer"))
+                    ),
+                )
+            };
+            format!(
+                "<tr><td>{}{note}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{ratio:.2}×</td></tr>",
+                esc(workload_name(&w.id)),
+                speed_value(reference, &w.metric),
+                speed_value(candidate, &w.metric),
+            )
+        })
+        .collect();
+    format!("<div class=\"speed\"><div class=\"mut\">Speed of the middle career's server, tested against SQLite</div><table class=\"speed-table\"><thead><tr><th>Test</th><th class=\"num\">SQLite</th><th class=\"num\">This server</th><th class=\"num\">Ratio</th></tr></thead><tbody>{rows}</tbody></table></div>")
+}
+
+/// How the ranking works, short; the method page has the rest.
+pub(super) fn ranking_html(corrected: bool) -> String {
+    let corrected = if corrected {
+        "<li><b>Corrected</b>: our grader had failed a ticket wrongly, so we graded the same code again. The old score is on the career's line; the <a href=\"results.html#corrections\">results page</a> says why.</li>"
+    } else {
+        ""
+    };
+    format!("<section class=\"methodology\"><h2>How the ranking works</h2><ul><li><b>Points</b>: harder tickets are worth more. A ticket passed only in its smaller version, or late in a later phase, earns 40%. Answers are compared with SQLite's. A model is ranked by its middle career; models with equal points share a rank (<code>#1=</code>).</li><li><b>likely #1–#4</b>: careers of one model differ. This is where the model lands in 80% of all ways to pick one career per model.</li><li><b>Speed</b>: 1.00× is as fast as SQLite, and higher is faster. It only orders models with equal points. The test tables have no index, so SQLite reads every row; a server that builds its own index can be many times faster.</li><li><b>Cost</b>: the middle career at the model's list price, which the $0.99 limit and points per dollar use too. If the provider charged clearly more or less, the row says so.</li><li><b>Only finished results</b>: at least {CAREERS_PER_MODEL} careers under the same rules, and every failed ticket checked for a fault of ours.</li>{corrected}</ul><div class=\"mut\"><a href=\"{METHOD_URL}\">The full method</a></div></section>")
+}

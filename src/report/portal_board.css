@@ -162,7 +162,7 @@ tr.model-row:first-child > td { border-top: none; }
 .points-bar .track { stroke: var(--line); stroke-width: 2; }
 .points-bar .range { opacity: 0.28; }
 .points-bar .dot { opacity: 0.95; }
-.points-bar .med { fill: var(--warn); }
+.points-bar .med { fill: #fff; stroke: var(--bg); stroke-width: 1.5; }
 td.rank { font-weight: 800; color: #fff; white-space: nowrap; }
 .rank { display: inline-block; font-size: var(--fs-lg); font-weight: 800; color: #fff; line-height: 1.1; }
 .likely { display: block; margin-top: 3px; font-size: var(--fs-xs); color: var(--mut); white-space: nowrap; cursor: help; }
@@ -178,27 +178,13 @@ details.more summary { cursor: pointer; color: var(--pri); font-weight: 600; }
 .more-row .more { width: 100%; }
 .more-row summary { padding: 4px 10px 4px 111px; }
 .more-row .agree, .more-row .more-strips, .more-row .table-scroll { margin: 6px 10px; }
-.more-row .table-scroll { overflow-x: visible; }
 .more-row .agree .strip { margin-top: 0; }
 details.more .line { margin: 2px 0 0 12px; }
 .more-strips { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin: var(--sp-2) 0; }
 .strip-metric { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
 .strip-metric .val { font-size: var(--fs-xs); }
 .career-table td { font-size: var(--fs-xs); padding: 6px; }
-.career-table { width: 100%; min-width: 0; table-layout: fixed; }
-.career-table th:nth-child(1), .career-table td:nth-child(1) { width: 24px; }
-.career-table th:nth-child(2), .career-table td:nth-child(2) { width: 140px; }
-.career-table th:nth-child(3), .career-table td:nth-child(3) { width: 380px; }
-.career-table th:nth-child(4), .career-table td:nth-child(4) { width: 90px; }
-.career-table th:nth-child(5), .career-table td:nth-child(5) { width: 80px; }
-.career-table th:nth-child(6), .career-table td:nth-child(6) { width: 60px; }
-.career-table th:nth-child(7), .career-table td:nth-child(7) { width: 55px; }
-.career-table th:nth-child(8), .career-table td:nth-child(8) { width: 60px; }
-.career-table th:nth-child(9), .career-table td:nth-child(9) { width: 55px; }
-.career-table th:nth-child(10), .career-table td:nth-child(10) { width: 70px; }
-.career-table th:nth-child(11), .career-table td:nth-child(11) { width: 55px; }
-.career-table th:nth-child(12), .career-table td:nth-child(12) { width: 110px; }
-.career-table th:nth-child(13), .career-table td:nth-child(13) { width: 60px; }
+.career-table { width: 100%; min-width: 0; table-layout: auto; }
 .career-table th { white-space: normal; line-height: 1.2; }
 .career-table .strip { flex-wrap: nowrap; margin-top: 0; }
 .career-table .col-career { white-space: nowrap; }
@@ -245,7 +231,7 @@ details.more .line { margin: 2px 0 0 12px; }
 .dots { display: block; margin: 3px 0 0 auto; vertical-align: middle; }
 .dots .d { fill: var(--pri); opacity: 0.85; }
 .dots .d.m { fill: var(--line); opacity: 1; }
-.dots .med { fill: var(--warn); }
+.dots .med { fill: #fff; stroke: var(--bg); stroke-width: 1; }
 .dots .baseline { stroke: var(--line); stroke-width: 1; }
 
 /* Methodology and the measured card. */
@@ -336,43 +322,19 @@ section[id] { scroll-margin-top: 72px; }
   .career-table tbody { display: block; }
   .career-table tr.career-row {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, auto));
-    gap: 4px 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 12px;
     padding: 10px;
     margin: 8px 0;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--card-2);
   }
-  .career-table td { display: block; padding: 0; border: 0; background: transparent; }
-  .career-table td:first-child { display: none; }
-  .career-table td.col-career { grid-column: 1 / 4; grid-row: 1; white-space: nowrap; font-weight: 600; }
-  .career-table td.col-points { grid-column: 4; grid-row: 1; text-align: right; font-weight: 700; }
-  .career-table td.col-perf { grid-column: 1; grid-row: 2; }
-  .career-table td.col-spend { grid-column: 2; grid-row: 2; }
-  .career-table td.col-highest { grid-column: 3; grid-row: 2; }
-  .career-table td.col-green { grid-column: 4; grid-row: 2; text-align: right; }
-  .career-table td.col-tickets { grid-column: 1 / -1; grid-row: 3; }
-  .career-table td.col-tickets .strip { max-width: 190px; flex-wrap: wrap; }
-  .career-table td.col-ppd { grid-column: 1; grid-row: 4; }
-  .career-table td.col-duration { grid-column: 2; grid-row: 4; }
-  .career-table td.col-turns { grid-column: 3; grid-row: 4; }
-  .career-table td.col-tokens { grid-column: 4; grid-row: 4; text-align: right; }
-  .career-table td.col-state { display: none; }
-  .career-table td.col-points::before { content: "points "; color: var(--mut); font-weight: 400; }
-  .career-table td.col-perf::before { content: "perf "; color: var(--mut); font-weight: 400; }
-  .career-table td.col-spend::before { content: "spend "; color: var(--mut); font-weight: 400; }
-  .career-table td.col-highest::before { content: "highest "; color: var(--mut); font-weight: 400; }
-  .career-table td.col-green::before { content: "kept "; color: var(--mut); font-weight: 400; }
-  .career-table td.col-ppd::before { content: "pts/$ "; color: var(--mut); font-weight: 400; }
-  .career-table td.col-duration::before { content: "duration "; color: var(--mut); font-weight: 400; }
-  .career-table td.col-turns::before { content: "turns "; color: var(--mut); font-weight: 400; }
-  .career-table td.col-tokens::before { content: "tokens "; color: var(--mut); font-weight: 400; }
-  .career-table td.col-perf, .career-table td.col-spend, .career-table td.col-highest,
-  .career-table td.col-green, .career-table td.col-ppd, .career-table td.col-duration,
-  .career-table td.col-turns, .career-table td.col-tokens { font-size: 0.64rem; white-space: nowrap; }
-  .career-table .col-tokens > span[data-short] { font-size: 0; }
-  .career-table .col-tokens > span[data-short]::before { content: attr(data-short); font-size: 0.64rem; }
+  .career-table td, .career-table td.num { display: block; padding: 0; border: 0; background: transparent; text-align: left; white-space: normal; }
+  .career-table td.col-career, .career-table td.col-tickets { grid-column: 1 / -1; }
+  .career-table td.col-tickets .strip { flex-wrap: wrap; }
+  .career-table td[data-label]::before { content: attr(data-label) " "; color: var(--mut); font-weight: 400; }
+  .career-table td .mut { display: inline; }
   .measured-table { grid-template-columns: 1fr; }
   .measured-table tr:nth-child(odd) { border-right: 0; }
   .measured .wrap { overflow-x: visible; }
@@ -443,3 +405,69 @@ tr.model-row > td { border-bottom: 0; }
 details.tech { margin: 0 14px 12px; font-size: var(--fs-sm); color: var(--mut); }
 details.tech summary { cursor: pointer; color: var(--pri); font-weight: 600; padding: 6px 0; }
 details.tech .wrap { margin-top: 6px; }
+
+/* R150: the opening text, the findings and the tickets by name. */
+.about p { max-width: 860px; font-size: var(--fs-md); }
+#findings ul { font-size: var(--fs-md); color: var(--text); line-height: 1.6; }
+#findings li + li { margin-top: var(--sp-1); }
+.phases { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: var(--sp-3) var(--sp-5); }
+.phase h3 { margin: var(--sp-2) 0; color: #fff; }
+.methodology .phase ul { list-style: none; margin: 0; color: var(--text); }
+.phase li { display: flex; align-items: baseline; gap: var(--sp-2); padding: 3px 0; border-bottom: 1px solid var(--line); }
+.phase li .tname { flex: 1; }
+.tno { display: inline-block; min-width: 1.6em; color: var(--mut); font-variant-numeric: tabular-nums; }
+.tcount { min-width: 2.6em; text-align: center; border-radius: 4px; padding: 0 6px; font-weight: 600; }
+
+/* R150: a pass share has the same colour on both pages. */
+.agree-full { background: rgba(63,185,80,0.20); }
+.agree-most { background: rgba(190,190,60,0.16); }
+.agree-some { background: rgba(210,153,34,0.24); }
+.agree-none { background: rgba(248,81,73,0.26); }
+tbody tr:nth-child(even) > td.agree-full { background: rgba(63,185,80,0.20); }
+tbody tr:nth-child(even) > td.agree-most { background: rgba(190,190,60,0.16); }
+tbody tr:nth-child(even) > td.agree-some { background: rgba(210,153,34,0.24); }
+tbody tr:nth-child(even) > td.agree-none { background: rgba(248,81,73,0.26); }
+
+/* R150: tickets are the rows, so their names read across; models stand. */
+.ticket-table td { padding: 5px 8px; }
+.ticket-table .tname { white-space: nowrap; }
+.ticket-table .all { font-weight: 600; }
+.ticket-table td.num:not(.all) { text-align: center; }
+.ticket-table .vname { width: 5%; vertical-align: bottom; text-align: center; text-transform: none; letter-spacing: 0; color: var(--text); padding: 8px 4px; }
+.ticket-table .vname > span { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; }
+.ticket-table .vname .swatch { margin: 0 0 6px; vertical-align: middle; }
+
+/* R150: the board's columns and the open row. */
+.board-table th.col-perf, .board-table td.col-perf { width: 130px; }
+.board-table th.col-spend, .board-table td.col-spend { width: 130px; }
+.board-table th .mut { text-transform: none; letter-spacing: 0; }
+.facts, .speed { margin: 6px 10px; }
+.speed-table { width: auto; margin-top: 4px; }
+.speed-table th, .speed-table td { padding: 3px 16px 3px 0; font-size: var(--fs-xs); border: 0; background: transparent; }
+.career-table .col-career { min-width: 130px; }
+.career-table .col-tokens { white-space: normal; min-width: 120px; }
+
+/* R150: expert tables, folded. */
+details.fold { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; }
+details.fold summary { cursor: pointer; color: var(--pri); font-weight: 600; }
+details.fold .wrap { margin-top: var(--sp-2); }
+
+@media (max-width: 700px) {
+  .board-table td.col-perf::before { content: "speed "; color: var(--mut); font-size: var(--fs-xs); }
+  .board-table td.col-spend::before { content: "cost "; color: var(--mut); font-size: var(--fs-xs); }
+  .secondary { display: block; }
+  .facts, .speed { margin: 6px; }
+  .speed-table { width: 100%; }
+  .board-table .speed-table thead { display: table-header-group; }
+  .board-table .speed-table tr { display: table-row; }
+  .board-table .career-table td.col-career { white-space: normal; }
+  .speed-table th, .speed-table td { padding: 3px 6px 3px 0; }
+  .speed-table td.num, .speed-table th.num { white-space: normal; }
+  .cards { grid-template-columns: 1fr; }
+  .methodology { padding: var(--sp-3); }
+  .ticket-table .tname { white-space: normal; min-width: 130px; }
+  /* The career cards sit inside the board, whose phone grid names cells. */
+  .board-table .career-table td { grid-column: auto; grid-row: auto; text-align: left; width: auto; }
+  .board-table .career-table td.col-career, .board-table .career-table td.col-tickets { grid-column: 1 / -1; }
+  .board-table .career-table td.col-perf::before, .board-table .career-table td.col-spend::before { content: attr(data-label) " "; }
+}
