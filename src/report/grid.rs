@@ -4261,8 +4261,8 @@ pub fn variance_report(runs_dir: &str) -> Result<String> {
     for (name, within, between, ratio) in variance_rows(&cells, &current) {
         out.push_str(&format!(
             "{name}: within a model {} · between models {} · between / within {}\n",
-            fmt_variance(&name, within),
-            fmt_variance(&name, between),
+            fmt_variance(name, within),
+            fmt_variance(name, between),
             ratio
                 .map(|r| format!("{r:.1}×"))
                 .unwrap_or_else(|| "—".to_string())
