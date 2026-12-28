@@ -19,6 +19,8 @@ use crate::report::portal::{is_hidden, is_poisoned, publishable, PortalSummary};
 mod front;
 #[cfg(test)]
 mod round150;
+#[cfg(test)]
+mod round151;
 
 /// The published career cap: four phases at $0.99.
 pub const CAREER_CAP_USD: f64 = 4.0 * 0.99;
@@ -1294,18 +1296,6 @@ fn harness_note(harness: &str) -> String {
         format!("<span class=\"b harness\">harness {}</span>", esc(harness))
     }
 }
-
-fn result_model_cell(k: &ResultKey, colours: &HashMap<String, &'static str>) -> String {
-    format!(
-        "<td title=\"{}\">{}<span class=\"mname\">{}</span>{}{}</td>",
-        esc(&k.model),
-        swatch(&k.model, colours),
-        model_name_html(&k.model),
-        maker_html(&k.model),
-        result_key_note(k)
-    )
-}
-
 pub fn model_groups(cells: &[CareerCell]) -> Vec<ModelGroup> {
     model_groups_for(cells, crate::report::rules::RULES_VERSION)
 }
@@ -1393,8 +1383,7 @@ fn strip_html(ladder: &[LadderEntry]) -> String {
         .map(|e| {
             // R71 F1 (R70-2): one-letter status classes and a terse title;
             // the legend explains the letters, the square keeps its number.
-            let cls = square_state(&e.status);
-            format!("<span class=\"sq {cls}\">{}</span>", e.id)
+            format!("<span class=\"sq {}\">{}</span>", square_of(e), e.id)
         })
         .collect();
     format!("<div class=\"strip\">{squares}</div>")
@@ -1405,11 +1394,14 @@ fn legend_html(cells: &[&CareerCell]) -> String {
     let states: HashSet<&str> = cells
         .iter()
         .flat_map(|c| c.ladder.iter())
-        .map(|e| square_state(&e.status))
+        .map(square_of)
         .collect();
     let keys: String = [
         ("p", "passed"),
-        ("l", "passed the smaller version"),
+        (
+            "l",
+            "passed late or in its smaller version: 40% of the points",
+        ),
         ("f", "failed"),
         ("x", "our fault, not counted"),
         ("s", "skipped: needs a failed ticket"),
@@ -1426,6 +1418,15 @@ fn legend_html(cells: &[&CareerCell]) -> String {
     format!(
         "<div class=\"legend\"><span class=\"mut\">Squares are tickets 0 to 20:</span>{keys}</div>"
     )
+}
+
+/// R151 F3: a ticket's square. A pass that earned the 40% of a late or a
+/// smaller one never looks like a full pass.
+fn square_of(e: &LadderEntry) -> &'static str {
+    match square_state(&e.status) {
+        "p" if front::is_reduced(e.id, e.points) => "l",
+        state => state,
+    }
 }
 
 /// A ladder status as its one-letter class.
@@ -1727,13 +1728,13 @@ fn perf_tooltip(perf: &crate::verifier::sql::perfscore::PerfScore) -> String {
             if !w.correct {
                 line.push_str(" · floored");
                 if let Some(note) = &w.note {
-                    line.push_str(&format!(" · {note}"));
+                    line.push_str(&format!(" · {}", front::speed_note(note)));
                 }
                 if let Some(raw) = w.numbers.get("raw_ratio") {
                     line.push_str(&format!(" · measured {raw:.2}×"));
                 }
             } else if let Some(note) = &w.note {
-                line.push_str(&format!(" · {note}"));
+                line.push_str(&format!(" · {}", front::speed_note(note)));
             }
             if w.id == "W4" {
                 line.push_str(" · the ratio is a mean over 1 and 8 clients");
@@ -1741,8 +1742,9 @@ fn perf_tooltip(perf: &crate::verifier::sql::perfscore::PerfScore) -> String {
             line
         })
         .collect();
-    if let Some(err) = &perf.error {
-        parts.push(format!("harness: {err}"));
+    // R151 F4: the recorded error can hold a path of this server.
+    if perf.error.is_some() {
+        parts.push("the speed test could not run".to_string());
     }
     if parts.is_empty() {
         "no perf workloads recorded".to_string()
@@ -2171,7 +2173,7 @@ fn model_cell(model: &str, colours: &HashMap<String, &'static str>) -> String {
 
 /// R150 F4: the page's sections in order; every target id exists below.
 fn section_nav() -> &'static str {
-    "<nav class=\"section-nav\" aria-label=\"Sections\"><a href=\"#points\">Points against dollars</a><a href=\"#tickets\">Tickets by model</a><a href=\"#cost\">Cost</a><a href=\"#measured\">Setup</a><a href=\"#experts\">For experts</a></nav>"
+    "<nav class=\"section-nav\" aria-label=\"Sections\"><a href=\"#points\">Points against dollars</a><a href=\"#tickets\">Tickets by model</a><a href=\"#cost\">List price and bill</a><a href=\"#measured\">Setup</a></nav>"
 }
 
 /// R70 F5 (R69-7): the expanded career table's columns are named.
@@ -2383,7 +2385,8 @@ fn bill_item(mc: &ModelCost, note: &str) -> Option<String> {
     if over.is_empty() && mc.ratio.is_none() {
         return None;
     }
-    // R150 F4: a bill at list price needs no sentence; the table has it.
+    // R150 F4: a bill at list price needs no sentence; the open row on the board
+    // has it.
     let at_list = mc.ratio.is_some_and(|r| (r - 1.0).abs() <= 0.05);
     if at_list && mc.unbilled.is_empty() && !mc.whole_model {
         return None;
@@ -2413,20 +2416,21 @@ fn bill_item(mc: &ModelCost, note: &str) -> Option<String> {
 /// had no bill and were left out of a ratio.
 fn bill_explanation(items: &[String], unbilled: &[String]) -> String {
     let mut s = String::from(
-        "Points per dollar and the $0.99 per phase limit use each model's <b>list price</b>, so a provider's discount or surcharge moves no rank. Billed is what OpenRouter charged.",
+        "<div class=\"mut\">Points per dollar and the $0.99 per phase limit use each model's <b>list price</b>, so a provider's discount or surcharge moves no rank. Billed is what OpenRouter charged.",
     );
-    if !items.is_empty() {
-        s.push_str(" Where the two differ: ");
-        s.push_str(&items.join("; "));
-        s.push('.');
+    if items.iter().any(|i| i.contains("whole model")) {
+        s.push_str(" A whole-model bill is measured from the key, never split across careers.");
     }
     if !unbilled.is_empty() {
         s.push_str(" Careers with no bill (left out of the ratio): ");
         s.push_str(&unbilled.join(", "));
         s.push('.');
     }
-    if items.iter().any(|i| i.contains("whole model")) {
-        s.push_str(" A whole-model bill is measured from the key, never split across careers.");
+    if items.is_empty() {
+        s.push_str("</div>");
+    } else {
+        let items: String = items.iter().map(|i| format!("<li>{i}</li>")).collect();
+        s.push_str(&format!(" The two differ for:</div><ul>{items}</ul>"));
     }
     s
 }
@@ -2621,7 +2625,7 @@ fn model_row(
     let likely = stability
         .map(|s| {
             format!(
-                "<div class=\"mut\">Rank over all combinations of careers: {}</div>",
+                "<div class=\"mut\">If one career per model counted, picked at random, its rank would be: {}</div>",
                 esc(&rank_distribution(s))
             )
         })
@@ -2694,7 +2698,8 @@ fn model_row(
     ));
     // R72 F1: the careers span the board's six columns in their own row.
     html.push_str(&format!(
-        "<tr class=\"more-row\"><td colspan=\"7\">{more}</td></tr>"
+        "<tr class=\"more-row\"><td colspan=\"7\">{}{more}</td></tr>",
+        front::notes_html(&g.model, &g.effort, &career_points(cells, g))
     ));
 }
 
@@ -3136,35 +3141,36 @@ fn ticket_agreement(cells: &[CareerCell], g: &ModelGroup) -> String {
     format!("<div class=\"strip\">{squares}</div><div class=\"mut\">Tickets 0 to 20, green when every career passed. Same result in every career: {same} of {} tickets.{diff}</div>", passed.len())
 }
 
+/// R151 F1: the points of a model's careers, lowest first, as the notes file
+/// names them: `70 76 76`.
+fn career_points(cells: &[CareerCell], g: &ModelGroup) -> String {
+    let mut points: Vec<f64> = g.careers.iter().map(|i| cells[*i].points).collect();
+    points.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    let points: Vec<String> = points.into_iter().map(fmt_pts).collect();
+    points.join(" ")
+}
+
 /// R71 F1 / R150 F3: the row says which tickets the model misses, by name,
 /// and links to the one strip.
 fn agreement_link(cells: &[CareerCell], g: &ModelGroup) -> String {
-    let passed = agreement_passed(cells, g);
+    // R151 F4: a career of 0 points failed all 21 tickets; it is said apart,
+    // so that it doesn't hide what the other careers miss.
+    let scored: Vec<&CareerCell> = g
+        .careers
+        .iter()
+        .map(|i| &cells[*i])
+        .filter(|c| c.points > 0.0)
+        .collect();
+    let zero = g.careers.len() - scored.len();
+    let misses = if scored.is_empty() {
+        front::misses_text(&agreement_passed(cells, g), g.careers.len(), 0)
+    } else {
+        front::misses_text(&front::passed_by(&scored), scored.len(), zero)
+    };
     format!(
-        "<a class=\"agree-link\" href=\"#agree-{}\">{}</a>",
-        g.median,
-        front::misses_text(&passed, g.careers.len())
+        "<a class=\"agree-link\" href=\"#agree-{}\">{misses}</a>",
+        g.median
     )
-}
-
-/// R64 F6: the share of career pairs where A outscores B on points.
-fn head_to_head(a: &[&CareerCell], b: &[&CareerCell]) -> (f64, f64, f64) {
-    let mut aw = 0usize;
-    let mut bw = 0usize;
-    let mut ties = 0usize;
-    for x in a {
-        for y in b {
-            if x.points > y.points {
-                aw += 1;
-            } else if x.points < y.points {
-                bw += 1;
-            } else {
-                ties += 1;
-            }
-        }
-    }
-    let total = (aw + bw + ties).max(1) as f64;
-    (aw as f64 / total, bw as f64 / total, ties as f64 / total)
 }
 
 /// R64 F6: per metric, the median within-model spread against the span of
@@ -3809,9 +3815,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     for c in &current {
         by_model.entry(result_key(c)).or_default().push(c);
     }
-    let mut metrics = String::new();
-    // R150 F4: the kept-passing share is a column only when a model lost a
-    // passed ticket; 100 % in every row says nothing.
+    // Some passed ticket broke later.
     let lost_passes = current
         .iter()
         .any(|c| c.regression_free < c.tickets_passed() as u32);
@@ -3820,32 +3824,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     for key in &models {
         let model = &key.model;
         let cs = by_model.get(key).cloned().unwrap_or_default();
-        let costs = sorted_unique(cs.iter().filter_map(|c| {
-            let n = c.tickets_passed();
-            (n > 0).then(|| c.cost / n as f64)
-        }));
-        let passed: usize = cs.iter().map(|c| c.tickets_passed()).sum();
-        let regfree: u32 = cs.iter().map(|c| c.regression_free).sum();
-        let rate = (passed > 0).then(|| regfree as f64 / passed as f64);
         let mc = model_cost(model, &cs);
-        let spend = model_spend_text(&mc);
-        let kept = if lost_passes {
-            format!(
-                "<td class=\"num\">{}</td>",
-                rate.map(|r| format!("{:.1}%", r * 100.0))
-                    .unwrap_or_else(|| "—".to_string())
-            )
-        } else {
-            String::new()
-        };
-        metrics.push_str(&format!(
-            "<tr>{}<td class=\"num\">${:.2} / ${:.2} / ${:.2}</td>{kept}<td class=\"num\">{}</td></tr>",
-            result_model_cell(key, &colours),
-            costs.first().copied().unwrap_or(0.0),
-            median(&costs).unwrap_or(0.0),
-            costs.last().copied().unwrap_or(0.0),
-            spend
-        ));
         if let Some(item) = bill_item(&mc, &result_key_note(key)) {
             bill_items.push(item);
         }
@@ -3892,23 +3871,6 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
             .then_with(|| b.points.partial_cmp(&a.points).unwrap_or(Ordering::Equal))
             .then_with(|| a.campaign_id.cmp(&b.campaign_id))
     });
-    let mut scatter_rows = String::new();
-    for c in &scatter_cells {
-        let id = esc(&c.campaign_id);
-        let fp = esc(c.fingerprints.first().map(String::as_str).unwrap_or("—"));
-        let name = labels
-            .get(&c.campaign_id)
-            .map(String::as_str)
-            .unwrap_or(&c.campaign_id);
-        scatter_rows.push_str(&format!(
-            "<tr id=\"{id}\" title=\"{id} · {fp}\">{}<td>{}</td><td>{}</td><td class=\"num\">{:.1}</td><td class=\"num\">${:.2}</td></tr>",
-            model_cell(&c.model, &colours),
-            esc(&c.effort),
-            esc(name.split_once(" · ").map(|(_, rest)| rest).unwrap_or(name)),
-            c.points,
-            c.cost
-        ));
-    }
     let mut h = head_html(
         "SubDollarBench: results",
         "How AI models did at building a SQL database on a budget: points against dollars, every ticket by model, and what it cost.",
@@ -4018,56 +3980,17 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     };
     if lost_passes {
         regression_note.push_str(
-            " Some passed tickets broke later; the table has the share that kept passing.",
+            " Some passed tickets broke later; a model's open row on the board counts those that kept passing.",
         );
     }
-    let kept_head = if lost_passes {
-        "<th class=\"num\">Kept passing</th>"
-    } else {
-        ""
-    };
     h.push_str(&format!(
-        "<section id=\"tickets\"><h2>Tickets by model</h2><div class=\"mut\">The share of a model's careers that passed each ticket: green is every career, red is none. The second column counts all careers.</div><div class=\"wrap\"><table class=\"ticket-table\"><thead><tr><th>Ticket</th><th class=\"num\">All</th>{ticket_head}</tr></thead><tbody>{ticket_rows}</tbody></table></div></section>"
+        "<section id=\"tickets\"><h2>Tickets by model</h2><div class=\"mut\">The share of a model's careers that passed each ticket: green is every career, red is none. The second column counts all careers. {regression_note}</div><div class=\"wrap\"><table class=\"ticket-table\"><thead><tr><th>Ticket</th><th class=\"num\">All</th>{ticket_head}</tr></thead><tbody>{ticket_rows}</tbody></table></div></section>"
     ));
     h.push_str(&corrections_section(&scatter_cells, &labels, &colours));
+    // R151 F2: a dollar figure per model is on the board; here only where the
+    // bill differs from the list price.
     h.push_str(&format!(
-        "<section id=\"cost\"><h2>Cost</h2><div class=\"mut\">Dollars per passed ticket, at list price: a model's cheapest, middle and dearest career.</div><div class=\"wrap\"><table><thead><tr><th>Model</th><th class=\"num\">$ per ticket (lowest / middle / highest)</th>{kept_head}<th class=\"num\">All careers (list / billed)</th></tr></thead><tbody>{metrics}</tbody></table></div><div class=\"mut\">{bill_note} {regression_note}</div></section>{measured}"
-    ));
-    let mut h2h_rows = String::new();
-    for i in 0..models.len() {
-        for j in (i + 1)..models.len() {
-            let a = by_model.get(&models[i]).cloned().unwrap_or_default();
-            let b = by_model.get(&models[j]).cloned().unwrap_or_default();
-            if a.is_empty() || b.is_empty() {
-                continue;
-            }
-            let (aw, bw, ties) = head_to_head(&a, &b);
-            h2h_rows.push_str(&format!(
-                "<tr>{}{}<td class=\"num\">{:.0}%</td><td class=\"num\">{:.0}%</td><td class=\"num\">{:.0}%</td></tr>",
-                result_model_cell(&models[i], &colours),
-                result_model_cell(&models[j], &colours),
-                aw * 100.0,
-                bw * 100.0,
-                ties * 100.0
-            ));
-        }
-    }
-    let vars = variance_rows(cells, &current_groups);
-    let mut var_rows = String::new();
-    for (name, within, between, ratio) in &vars {
-        var_rows.push_str(&format!(
-            "<tr><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
-            esc(name),
-            fmt_variance(name, *within),
-            fmt_variance(name, *between),
-            ratio
-                .map(|r| format!("{r:.1}×"))
-                .unwrap_or_else(|| "—".to_string())
-        ));
-    }
-    // R150 F4: tables for a reader who wants every figure, folded.
-    h.push_str(&format!(
-        "<section id=\"experts\"><h2>For experts</h2><details class=\"fold\" id=\"careers\"><summary>Every career ({caps})</summary><div class=\"wrap\"><table><thead><tr><th>Model</th><th>Effort</th><th>Career</th><th class=\"num\">Points</th><th class=\"num\">Cost (list price)</th></tr></thead><tbody>{scatter_rows}</tbody></table></div></details><details class=\"fold\" id=\"head-to-head\"><summary>Model against model</summary><div class=\"mut\">The share of career pairs in which model A's career has more points than model B's.</div><div class=\"wrap\"><table><thead><tr><th>Model A</th><th>Model B</th><th class=\"num\">A wins</th><th class=\"num\">B wins</th><th class=\"num\">Ties</th></tr></thead><tbody>{h2h_rows}</tbody></table></div></details><details class=\"fold\" id=\"variance\"><summary>Do the models differ more than one model's careers?</summary><div class=\"mut\">We publish only when they do: the last column has to be above 1.</div><div class=\"wrap\"><table><thead><tr><th>Metric</th><th class=\"num\">Spread within a model (median)</th><th class=\"num\">Spread of the models' middle careers</th><th class=\"num\">Between / within</th></tr></thead><tbody>{var_rows}</tbody></table></div></details></section>"
+        "<section id=\"cost\"><h2>List price and bill</h2>{bill_note}</section>{measured}"
     ));
     h.push_str(&unranked_section(cells, page_rules, &colours));
     h.push_str(&footer_html(
@@ -4176,6 +4099,15 @@ fn export_with(runs_dir: &str, out: &str, published_only: bool) -> Result<Portal
             out_dir.join("results-45.html"),
             render_results_for(&cells, "2026-10-19.45"),
         )?;
+    }
+    // R151 F1: comments written for other careers are left out of the page.
+    let commented: Vec<(String, String, String)> = model_groups(&cells)
+        .iter()
+        .filter(|g| g.current && g.complete)
+        .map(|g| (g.model.clone(), g.effort.clone(), career_points(&cells, g)))
+        .collect();
+    for stale in front::stale_notes(&commented) {
+        eprintln!("[grid] comments not shown, their careers changed: {stale}");
     }
     let mut ranked_rules: Vec<&str> = ranked.iter().map(|c| c.rules.as_str()).collect();
     ranked_rules.sort();
@@ -4323,6 +4255,18 @@ pub fn variance_report(runs_dir: &str) -> Result<String> {
                 a.model, b.model, a.model, cells[a.worst].points, b.model, cells[b.best].points
             ));
         }
+    }
+    // R151 F2: our own check before publishing: the models have to differ more
+    // than the careers of one model do.
+    for (name, within, between, ratio) in variance_rows(&cells, &current) {
+        out.push_str(&format!(
+            "{name}: within a model {} · between models {} · between / within {}\n",
+            fmt_variance(name, within),
+            fmt_variance(name, between),
+            ratio
+                .map(|r| format!("{r:.1}×"))
+                .unwrap_or_else(|| "—".to_string())
+        ));
     }
     if current.is_empty() {
         out.push_str("no finished current-rules careers\n");
@@ -4689,7 +4633,7 @@ mod tests {
     }
 
     /// R51 F3: rewrite (or remove) a phase's effort in both files.
-    fn set_effort(runs: &Path, prefix: &str, phase: u32, effort: Option<&str>) {
+    pub(super) fn set_effort(runs: &Path, prefix: &str, phase: u32, effort: Option<&str>) {
         let dir = runs.join(format!("campaign_{prefix}_p{phase}"));
         for file in ["campaign.json", "status.json"] {
             let path = dir.join(file);
@@ -5047,11 +4991,10 @@ mod tests {
         career(&runs, "c1", "m", [4.0; 4], [0.1; 4]); // 16 pts, $0.40, 21 tickets
         export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
-        assert!(html.contains("$ per ticket"), "{html}");
         assert!(
             html.contains("No failed attempt broke an earlier ticket.")
-                && !html.contains("Kept passing"),
-            "all 21 tickets kept passing, so no column says so: {html}"
+                && !html.contains("Some passed tickets broke later"),
+            "all 21 tickets kept passing: {html}"
         );
         let _ = fs::remove_dir_all(&base);
     }
@@ -5941,8 +5884,8 @@ mod tests {
             "the archive does not show the .45 career: {archived}"
         );
         assert!(
-            archived.contains("oldmodel") && visible_text(&archived).contains("career 1 · "),
-            "the archive does not number the .45 career: {archived}"
+            visible_text(&archived).contains("Tickets by model"),
+            "the archive has the ticket table: {archived}"
         );
         assert!(
             !archived.contains("newmodel"),
@@ -6233,11 +6176,6 @@ mod tests {
                 "AI models build a SQL database on a budget: at most $0.99 per phase, checked against SQLite."
             ),
             "the one-line definition is under the title: {text}"
-        );
-        let results = read(&out.join("results.html"));
-        assert!(
-            results.contains("id=\"campaign_c_p4\""),
-            "the results page anchors the career the board links to: {results}"
         );
         let _ = fs::remove_dir_all(&base);
     }
@@ -6673,10 +6611,10 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    /// R137 D: the career table has an Effort column, and a model's finished
-    /// careers are numbered 1, 2, 3 per effort; an unfinished one is not.
+    /// R137 D: a model's finished careers are numbered 1, 2, 3 per effort;
+    /// an unfinished one is not.
     #[test]
-    fn r137_d_career_table() {
+    fn r137_d_career_numbers() {
         let (base, runs, out) = fixture("r137dt");
         for k in 0..3 {
             career(&runs, &format!("h{k}"), "m", [15.0; 4], [0.10; 4]);
@@ -6701,29 +6639,23 @@ mod tests {
             0.01,
         );
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
-        let html = read(&out.join("results.html"));
-        let fold = &html[pos(&html, "<details class=\"fold\" id=\"careers\">")..];
-        let table = &fold[pos(fold, "<table>")..pos(fold, "</table>")];
-        assert!(
-            table.contains("<th>Effort</th>"),
-            "an Effort column: {table}"
-        );
-        let text = visible_text(table);
-        for n in 1..=3 {
-            assert_eq!(
-                text.matches(&format!("career {n} ·")).count(),
-                2,
-                "career {n} once per effort: {text}"
+        let html = read(&out.join("index.html"));
+        // R151 F2: the numbers now stand only in the board's open rows.
+        for effort in html.split("<table class=\"career-table\">").skip(1) {
+            let text = visible_text(&effort[..pos(effort, "</table>")]);
+            for n in 1..=3 {
+                assert_eq!(
+                    text.matches(&format!("career {n} ·")).count(),
+                    1,
+                    "career {n} once per effort: {text}"
+                );
+            }
+            assert!(
+                !text.contains("career 4"),
+                "the unfinished career is not numbered: {text}"
             );
         }
-        assert!(
-            !text.contains("career 4"),
-            "the unfinished career is not numbered: {text}"
-        );
-        assert!(
-            text.contains("max") && text.contains("high"),
-            "the effort is shown: {text}"
-        );
+        assert_eq!(html.matches("<table class=\"career-table\">").count(), 2);
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -7016,62 +6948,6 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    /// R64 F6: the results page's head-to-head and within/between variance
-    /// on the reviewer's 2026-11-06 12-career table.
-    #[test]
-    fn r64_f6_head_to_head_and_spread() {
-        let (base, runs, out) = fixture("r64f6h2h");
-        let table: [(&str, &str, &[f64]); 5] = [
-            (
-                "haiku",
-                "openrouter/anthropic/claude-haiku-5.5",
-                &[55.6, 57.6, 64.6],
-            ),
-            (
-                "deepseek",
-                "openrouter/deepseek/deepseek-v4.1-flash-1017",
-                &[70.0, 63.0, 65.0],
-            ),
-            ("luna", "openrouter/openai/gpt-6-luna", &[27.4, 47.0]),
-            ("qwen", "openrouter/qwen/qwen3.8-flash", &[37.0, 37.0]),
-            ("mimo", "openrouter/xiaomi/mimo-v2.6-flash", &[67.0, 62.8]),
-        ];
-        for (prefix, model, points) in table {
-            for (i, p) in points.iter().enumerate() {
-                career(
-                    &runs,
-                    &format!("{prefix}{i}"),
-                    model,
-                    [p / 4.0; 4],
-                    [0.01; 4],
-                );
-            }
-        }
-        export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
-        let html = read(&out.join("results.html"));
-        let h2h = &html[pos(&html, "<details class=\"fold\" id=\"head-to-head\">")..];
-        let at = pos(
-            h2h,
-            "title=\"openrouter/deepseek/deepseek-v4.1-flash-1017\"",
-        );
-        let row = &h2h[at..at + h2h[at..].find("</tr>").unwrap()];
-        assert!(
-            row.contains("title=\"openrouter/xiaomi/mimo-v2.6-flash\""),
-            "deepseek vs mimo row: {row}"
-        );
-        assert!(
-            row.contains("67%"),
-            "deepseek beats mimo in 4 of 6 pairs: {row}"
-        );
-        let var = &html[pos(&html, "<details class=\"fold\" id=\"variance\">")..];
-        let at = pos(var, "<td>points</td>");
-        let row = &var[at..at + var[at..].find("</tr>").unwrap()];
-        assert!(row.contains("7.0"), "points within-model spread: {row}");
-        assert!(row.contains("37.6"), "points between models: {row}");
-        assert!(row.contains("5.4×"), "the bar ratio: {row}");
-        let _ = fs::remove_dir_all(&base);
-    }
-
     /// R64 F6: each dot strip is inline SVG, one dot per career, with the
     /// values in its title.
     #[test]
@@ -7139,7 +7015,7 @@ mod tests {
                 "{page} holds a dollar amount with more than two decimals: {text}"
             );
         }
-        let text = visible_text(&results.replace("<wbr>", ""));
+        let text = visible_text(&board.replace("<wbr>", ""));
         for (i, date) in ["2026-11-04", "2026-11-05", "2026-11-06"]
             .iter()
             .enumerate()
@@ -7408,8 +7284,8 @@ mod tests {
             "{results}"
         );
         assert!(
-            results.contains("title=\"campaign_a1_p4 · fp-a\""),
-            "the results row carries its fingerprint: {results}"
+            read(&out.join("index.html")).contains("title=\"campaign_a1_p4 · fp-a · m\""),
+            "the career's row carries its fingerprint"
         );
         let board = read(&out.join("index.html"));
         assert!(
@@ -7631,8 +7507,8 @@ mod tests {
         let results = read(&out.join("results.html"));
         assert!(results.contains("Careers with no bill"), "{results}");
         assert!(
-            results.contains("list $0.20 / billed $0.27 (2.70×)"),
-            "{results}"
+            board.contains("list $0.20 / billed $0.27 (2.70×)"),
+            "{board}"
         );
         assert!(
             results.contains("billed 2.70× list price over billed careers, list $0.10"),
@@ -7818,23 +7694,15 @@ mod tests {
         }
         export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let results = read(&out.join("results.html"));
-        let metrics_at = pos(&results, "<section id=\"cost\">");
-        let metrics = &results[metrics_at..];
-        let metrics = &metrics[..metrics.find("</table>").unwrap()];
+        let tickets = &results[pos(&results, "<table class=\"ticket-table\">")..];
+        let tickets = &tickets[..tickets.find("</thead>").unwrap()];
         assert_eq!(
-            metrics.matches("title=\"m\"").count(),
+            tickets.matches("title=\"m\"").count(),
             2,
-            "one metrics row per model/harness/effort key: {metrics}"
+            "one ticket column per model/harness/effort key: {tickets}"
         );
-        assert!(metrics.contains("harness omp"), "{metrics}");
-        assert!(metrics.contains("harness opencode"), "{metrics}");
-        let h2h = &results[pos(&results, "<details class=\"fold\" id=\"head-to-head\">")..];
-        let h2h = &h2h[..h2h.find("</details>").unwrap()];
-        assert_eq!(
-            h2h.matches("title=\"m\"").count(),
-            2,
-            "head-to-head compares the two keys: {h2h}"
-        );
+        assert!(tickets.contains("harness omp"), "{tickets}");
+        assert!(tickets.contains("harness opencode"), "{tickets}");
         let board = read(&out.join("index.html"));
         assert_eq!(
             board.matches("<tr class=\"model-row\">").count(),
@@ -8228,7 +8096,7 @@ mod tests {
         career(&runs, "m", "m", [1.0; 4], [0.01; 4]);
         export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
-        assert!(html.contains("list $0.04 / billed —"), "{html}");
+        assert!(!html.contains("The two differ for"), "{html}");
         assert!(
             html.contains("$0.99 per phase limit use each model's <b>list price</b>"),
             "{html}"
@@ -8239,7 +8107,7 @@ mod tests {
         export_all(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
         let html = read(&out.join("results.html"));
         assert!(
-            html.contains("list $0.04 / billed $1.00 (25.00×)"),
+            html.contains("<li><b>m</b> (billed 25.00× list price)</li>"),
             "{html}"
         );
         assert!(
@@ -8594,12 +8462,12 @@ mod tests {
                 first[..160].contains(&format!("data-colour=\"{colour}\"")),
                 "{model} must keep {colour} in the shape legend: {first}"
             );
-            // Every results table names the model beside the same colour.
+            // The ticket table names the model beside the same colour.
             assert!(
                 results.contains(&format!(
-                    "<td title=\"{model}\"><span class=\"swatch\" style=\"background:{colour}\"></span>"
+                    "title=\"{model}\"><span><span class=\"swatch\" style=\"background:{colour}\"></span>"
                 )),
-                "{model} must keep {colour} in the results tables: {results}"
+                "{model} must keep {colour} in the ticket table: {results}"
             );
         }
         // Twelve distinct colours, so the palette cannot silently collapse.
@@ -8796,9 +8664,8 @@ mod tests {
         let labels = [
             "Points against dollars",
             "Tickets by model",
-            "Cost",
+            "List price and bill",
             "Setup",
-            "For experts",
         ];
         let mut cursor = 0;
         for label in labels {
