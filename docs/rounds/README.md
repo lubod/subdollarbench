@@ -140,12 +140,12 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [138](138.md) | The portal shows ranked, validated results only | merged |
 | [139](139.md) | The public site: right counts, clear marks, its own tags | merged |
 | [140](140.md) | Audit and publishing tools: no pass on nothing, no false alarms; a laptop archive | draft |
-| [141](141.md) | `.56` maintenance: what needs no rerun | open |
-| [142](142.md) | A second campaign can run beside sdb-sql | open |
-| [143](143.md) | sdb-os, tickets 0-4 | open |
-| [144](144.md) | sdb-os, tickets 5-7 | open |
-| [145](145.md) | sdb-os, tickets 8-10 | open |
-| [146](146.md) | sdb-os, faster grading and tickets 11-13 | open |
-| [147](147.md) | The persistence reads only ask what the task text promises (a grader fault in 19 of 67 careers) | open |
-| [148](148.md) | sdb-os spends what a phase leaves on its lost tickets | open |
-| [149](149.md) | Six scores corrected, each with a visible note | open |
+| [141](141.md) | `.56` maintenance: what needs no rerun | merged |
+| [142](142.md) | A second campaign can run beside sdb-sql | merged |
+| [143](143.md) | sdb-os, tickets 0-4 | merged |
+| [144](144.md) | sdb-os, tickets 5-7 | merged |
+| [145](145.md) | sdb-os, tickets 8-10 | merged |
+| [146](146.md) | sdb-os, faster grading and tickets 11-13 | merged |
+| [147](147.md) | The persistence reads only ask what the task text promises (a grader fault in 19 of 67 careers) | merged |
+| [148](148.md) | sdb-os spends what a phase leaves on its lost tickets | merged |
+| [149](149.md) | Six scores corrected, each with a visible note | merged |

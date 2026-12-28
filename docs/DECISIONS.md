@@ -1379,3 +1379,16 @@ Operator, 2026-12-27: "yes".
 - Each correction shows its ticket and the old score, and the saved runs stay as
   they are. Round 149 builds it. Table: `docs/rounds/147.md`.
 - This settles the open point in #61.
+
+## 66. Rounds 141-149 are merged; the canary may cost a few cents (2026-12-28)
+
+Operator, 2026-12-28: "yes", to merging and pushing rounds 141-149, to rebuilding
+and restarting the engine and the Board, and to the canary with `muse-ember-1.1`
+for about $0.10, at most $0.50.
+
+- **The "free" canary was not free.** `scripts/free-canary.sh` defaults to a free
+  model, which took 3 to 5 hours. On 2026-12-24 it ran with `muse-ember-1.1`
+  (33 minutes, $0.09) and the reviewer called it free. A canary with a paid model
+  needs the operator's word, like any paid cell.
+- **Next, already approved:** mistral-5-nano's phase 4 (#61), then particle-1 at
+  max (#62).
