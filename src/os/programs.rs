@@ -120,6 +120,27 @@ pub enum Message {
         v: u64,
         how: u64,
     },
+    /// Ticket 11: writes (number, place in the buffer, length) to a console
+    /// program that takes `room` bytes in all.
+    Writes {
+        list: Vec<(u64, u64, u64)>,
+        room: Option<u64>,
+        v: u64,
+    },
+    Writers {
+        k: u64,
+        each: u64,
+        v: u64,
+    },
+    BadWrites {
+        kinds: Vec<u64>,
+        v: u64,
+    },
+    Fall {
+        k: u64,
+        how: u64,
+        v: u64,
+    },
 }
 
 impl Message {
@@ -161,6 +182,20 @@ impl Message {
                 how(h)
             ),
             Message::Later { how: h, .. } => format!("receives from -1 while one child ends by {} and another sends later", how(h)),
+            Message::Writes { list, room, .. } => {
+                let what: Vec<String> = list.iter().map(|w| format!("{} bytes to {}", w.2, w.0)).collect();
+                format!(
+                    "starts a child that becomes the console{}, and writes {}",
+                    room.map_or(String::new(), |r| format!(" and takes only {r} bytes in all, then answers -28")),
+                    what.join(", ")
+                )
+            }
+            Message::Writers { k, each, .. } => format!("starts a child that becomes the console, and {k} children that each write {each} times (up to 6000 bytes)"),
+            Message::BadWrites { kinds, .. } => {
+                let what: Vec<&str> = kinds.iter().map(|k| BAD_WRITES[*k as usize]).collect();
+                format!("starts a child that becomes the console, tries {}, then writes 60 bytes", what.join(", "))
+            }
+            Message::Fall { k, how: h, .. } => format!("starts a child that becomes the console and {k} children that write; the console ends by {} while they wait; then a new one takes over", how(h)),
         }
     }
 
@@ -188,6 +223,13 @@ impl Message {
             Message::Gone { kind, how } => format!("gone(&mut o, {kind}, {how})"),
             Message::Abandoned { k, take, how } => format!("abandoned(&mut o, {k}, {take}, {how})"),
             Message::Later { v, how } => format!("later(&mut o, {v}, {how})"),
+            Message::Writes { list, room, v } => {
+                let room = room.map_or("usize::MAX".to_string(), |r| r.to_string());
+                format!("writes(&mut o, me, &{list:?}, {room}, {v})")
+            }
+            Message::Writers { k, each, v } => format!("writers(&mut o, me, {k}, {each}, {v})"),
+            Message::BadWrites { kinds, v } => format!("bad_writes(&mut o, me, &{kinds:?}, {v})"),
+            Message::Fall { k, how, v } => format!("fall(&mut o, me, {k}, {how}, {v})"),
         };
         format!("{act};")
     }
@@ -208,6 +250,17 @@ pub const WRONG_CALLS: [&str; 13] = [
     "call(p) from address 0x80200000",
     "call(p) with its answer to 0x40000000",
     "receive(-1) into address 8",
+];
+
+/// The calls of ticket 11 that send the console nothing, as `bad_writes`
+/// numbers them.
+pub const BAD_WRITES: [&str; 6] = [
+    "write(3, ..., 8)",
+    "write(1, 0x40000000, 8)",
+    "write(2, its own data, 2^20), which runs off its end",
+    "write(1, ..., 0)",
+    "provide(1) while the console lives",
+    "provide(77)",
 ];
 
 /// One thing a program does; each prints one line.
@@ -331,8 +384,68 @@ pub enum Step {
         len: u64,
         times: u64,
     },
-    /// Tickets 8 and 10 (`lab/messages.rs`).
+    /// Tickets 8, 10 and 11 (`lab/messages.rs`).
     Message(Message),
+    /// Ticket 12: one call on the open file in `slot`.
+    Open {
+        slot: u64,
+        name: String,
+        flags: u64,
+    },
+    Shut(u64),
+    Put {
+        slot: u64,
+        at: u64,
+        len: u64,
+        seed: u64,
+    },
+    Get {
+        slot: u64,
+        at: u64,
+        len: u64,
+    },
+    Seek {
+        slot: u64,
+        by: i64,
+        whence: u64,
+    },
+    Remove(String),
+    /// One of `BAD_FILES`, on the open file in `slot`.
+    BadFile {
+        kind: u64,
+        slot: u64,
+    },
+    Appenders {
+        name: String,
+        k: u64,
+        each: u64,
+        len: u64,
+        seed: u64,
+    },
+    Holes {
+        name: String,
+        times: u64,
+        seed: u64,
+    },
+    Few {
+        name: String,
+        count: u64,
+        seed: u64,
+    },
+    /// Ticket 13: a pipe; its two ends are the open files `slot` and `slot + 1`.
+    Pipe(u64),
+    /// A second number for `from`: `number`, or the one that `slot` has now.
+    Dup {
+        from: u64,
+        slot: u64,
+        number: Option<u64>,
+    },
+    /// One of `BAD_PIPES`, on the open file in `slot`.
+    BadPipe {
+        kind: u64,
+        slot: u64,
+    },
+    Flow(Flow),
     /// `exit` or `exit_group` with the whole argument.
     Exit {
         group: bool,
@@ -379,6 +492,169 @@ pub const BAD_MAPS: [(&str, &str); 9] = [
         "sys(226, data() / 4096 * 4096, 0, 3)",
     ),
 ];
+
+/// Calls of ticket 12 that must give an error: in words, and as code. `#` is
+/// the number of an open file.
+pub const BAD_FILES: [(&str, &str); 10] = [
+    (
+        "openat of a name at 0x40000000",
+        "sys6(56, [-100isize as usize, 0x4000_0000, 0x42, 0o644, 0, 0])",
+    ),
+    ("close(33)", "sys(57, 33, 0, 0)"),
+    ("read(33, ..., 8)", "sys(63, 33, big(0), 8)"),
+    ("write(33, ..., 8)", "sys(64, 33, big(0), 8)"),
+    ("lseek(33, 0, 1)", "sys(62, 33, 0, 1)"),
+    ("lseek(1, 0, 1)", "sys(62, 1, 0, 1)"),
+    ("lseek with whence 7", "sys(62, #, 0, 7)"),
+    ("lseek to position -1", "sys(62, #, -1isize as usize, 0)"),
+    (
+        "write from address 0x40000000",
+        "{ let r = sys(64, #, big(0), 0); if r < 0 { r } else { sys(64, #, 0x4000_0000, 10) } }",
+    ),
+    (
+        "read into address 8",
+        "{ let r = sys(63, #, big(0), 0); if r < 0 { r } else { sys(63, #, 8, 10) } }",
+    ),
+];
+
+/// What the open file of a `BAD_PIPES` call must be.
+pub enum Needs {
+    Nothing,
+    Any,
+    Read,
+    Write,
+    /// An end to read from, with bytes in the pipe.
+    Data,
+    /// An end to write to, with room and a reader.
+    Room,
+}
+
+/// Calls of ticket 13 that must give an error, like `BAD_FILES`. `pipe2` with a
+/// bad address is not here: qemu-riscv64 then leaves the two numbers in use,
+/// which Linux does not.
+pub const BAD_PIPES: [(&str, &str, Needs); 10] = [
+    ("close(50)", "sys(57, 50, 0, 0)", Needs::Nothing),
+    (
+        "write(50, ..., 8)",
+        "sys(64, 50, big(0), 8)",
+        Needs::Nothing,
+    ),
+    ("dup3(50, 51, 0)", "sys(24, 50, 51, 0)", Needs::Nothing),
+    (
+        "dup3 with the same number twice",
+        "sys(24, #, #, 0)",
+        Needs::Any,
+    ),
+    ("lseek(..., 0, 1)", "sys(62, #, 0, 1)", Needs::Any),
+    ("write(..., 8)", "sys(64, #, big(0), 8)", Needs::Read),
+    ("read(..., 8)", "sys(63, #, big(0), 8)", Needs::Write),
+    ("read(..., 0)", "sys(63, #, big(0), 0)", Needs::Read),
+    ("read into address 8", "sys(63, #, 8, 10)", Needs::Data),
+    (
+        "write from address 0x40000000",
+        "sys(64, #, 0x4000_0000, 10)",
+        Needs::Room,
+    ),
+];
+
+/// Ticket 13: programs joined by pipes (the functions of `lab/prelude.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Flow {
+    Stream {
+        total: u64,
+        v: u64,
+        wp: u64,
+        rp: u64,
+        up: bool,
+        late: u64,
+    },
+    Records {
+        k: u64,
+        each: u64,
+        len: u64,
+        v: u64,
+    },
+    Ends {
+        naps: Vec<u64>,
+        how: u64,
+    },
+    Broken {
+        total: u64,
+        take: u64,
+        v: u64,
+    },
+    Sieve {
+        max: u64,
+    },
+    Redirect {
+        len: u64,
+        v: u64,
+    },
+    Churn {
+        times: u64,
+        v: u64,
+    },
+}
+
+impl Flow {
+    fn story(&self) -> String {
+        match self {
+            Flow::Stream { total, wp, rp, up, late, .. } => format!(
+                "{} {total} bytes through a pipe, {wp} a write and up to {rp} a read{}",
+                if *up { "gets from a child" } else { "sends a child" },
+                ["", "; the reader starts 30 ms late", "; the writer starts 30 ms late"][*late as usize]
+            ),
+            Flow::Records { k, each, len, .. } => format!("{k} children each write {each} records of {len} bytes into one pipe at the same time"),
+            Flow::Ends { naps, how } => format!(
+                "children hold a pipe open, write one letter after {naps:?} ms and end by {}; prints the letters and the last read's result",
+                ["exit(5)", "a bad access"][*how as usize]
+            ),
+            Flow::Broken { total, take, .. } => format!("a child writes {total} bytes at once; the program reads {take} of them and closes the pipe"),
+            Flow::Sieve { max } => format!("finds the primes up to {max} with a chain of programs, one for each prime"),
+            Flow::Redirect { len, .. } => format!("a child gets pipes as its 0 and 1, reads {len} bytes at 0 and prints a line; the program prints what came"),
+            Flow::Churn { times, .. } => format!("{times} pipes, one after the other; a child leaves every eighth open when it ends"),
+        }
+    }
+
+    fn code(&self) -> String {
+        match self {
+            Flow::Stream {
+                total,
+                v,
+                wp,
+                rp,
+                up,
+                late,
+            } => format!("stream(&mut o, {total}, {v}, {wp}, {rp}, {up}, {late})"),
+            Flow::Records { k, each, len, v } => {
+                format!("records(&mut o, {k}, {each}, {len}, {v})")
+            }
+            Flow::Ends { naps, how } => format!("ends(&mut o, &{naps:?}, {how})"),
+            Flow::Broken { total, take, v } => format!("broken(&mut o, {total}, {take}, {v})"),
+            Flow::Sieve { max } => format!("sieve(&mut o, {max})"),
+            Flow::Redirect { len, v } => format!("redirect(&mut o, me, {len}, {v})"),
+            Flow::Churn { times, v } => {
+                format!("o.s(b\"pipes \").d(many_pipes({times}, {v}) as isize)")
+            }
+        }
+    }
+}
+
+/// `openat`'s flags in words.
+fn flags_say(flags: u64) -> String {
+    let mut out = ["for reading", "for writing", "for both"][(flags & 3) as usize].to_string();
+    for (bit, word) in [
+        (0x40, "make it"),
+        (0x80, "only if it is new"),
+        (0x200, "empty it"),
+        (0x400, "write at the end"),
+    ] {
+        if flags & bit != 0 {
+            out.push_str(&format!(", {word}"));
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
@@ -486,6 +762,29 @@ impl Step {
             Step::Relay { rounds, .. } => format!("counts to {rounds} in turn with a child through a shared page"),
             Step::ChurnShared { len, times } => format!("{times} times: shares {len} bytes with a child that writes every page, reads them, gives them back"),
             Step::Message(m) => m.story(),
+            Step::Open { slot, name, flags } => format!("opens {name} as file {slot} ({})", flags_say(*flags)),
+            Step::Shut(slot) => format!("closes file {slot}"),
+            Step::Put { slot, len, .. } => format!("writes {len} bytes to file {slot}"),
+            Step::Get { slot, len, .. } => format!("reads up to {len} bytes of file {slot} (result, and a hash of the buffer)"),
+            Step::Seek { slot, by, whence } => format!("lseek(file {slot}, {by}, {whence})"),
+            Step::Remove(name) => format!("removes {name}"),
+            Step::BadFile { kind, slot } => format!("{} (file {slot}) and prints the result", BAD_FILES[*kind as usize].0),
+            Step::Appenders { name, k, each, len, .. } => format!("starts {k} children that each write {each} records of {len} bytes to the end of {name}, then reads them and removes the file"),
+            Step::Holes { name, times, .. } => format!("{times} times: makes {name} with 8 bytes behind position 1000000, reads zeros in the hole, removes it"),
+            Step::Pipe(slot) => format!("makes a pipe: file {slot} to read, file {} to write; prints both numbers", slot + 1),
+            Step::Dup { from, slot, number } => match number {
+                Some(n) => format!("dup3(file {from}, {n}, 0), now also file {slot}"),
+                None => format!("dup3(file {from}, the number of file {slot}, 0)"),
+            },
+            Step::BadPipe { kind, slot } => {
+                let (say, _, needs) = &BAD_PIPES[*kind as usize];
+                match needs {
+                    Needs::Nothing => format!("{say} and prints the result"),
+                    _ => format!("{say} on file {slot} and prints the result"),
+                }
+            }
+            Step::Flow(f) => f.story(),
+            Step::Few { name, count, .. } => format!("makes {count} small files {name}00, {name}01, ..., reads and removes them"),
             Step::Sparse { len, touches, .. } => format!("maps {len} bytes, uses {touches} pages of them and one more through clock_gettime, and gives them back"),
             Step::Exit { group, code } => format!(
                 "calls {}({code})",
@@ -499,6 +798,7 @@ impl Step {
             Ptr::Data => "data()".to_string(),
             Ptr::At(a) => format!("{a}usize"),
         };
+        let gives = |what: String| format!("let r = {what}; o.s(b\"gives \").d(r).end();");
         let result = |what: String| format!("let r = {what}; o.s(b\" gives \").d(r).end();");
         let line = match self {
             Step::Say(t) => format!("o.s(b\"{t}\").end();"),
@@ -598,6 +898,23 @@ impl Step {
             Step::Relay { rounds, seed } => format!("o.s(b\"relay \").d(relay({rounds}, {seed}) as isize).end();"),
             Step::ChurnShared { len, times } => format!("o.s(b\"shared churn \").d(churn_shared({len}, {times}) as isize).end();"),
             Step::Message(m) => m.code(),
+            Step::Open { slot, name, flags } => format!("let r = open({slot}, b\"{name}\\0\", {flags}); o.s(b\"open \").d(r).end();"),
+            Step::Shut(slot) => format!("let r = shut({slot}); o.s(b\"close \").d(r).end();"),
+            Step::Put { slot, at, len, seed } => format!("let r = put({slot}, {at}, {len}, {seed}); o.s(b\"put \").d(r).end();"),
+            Step::Get { slot, at, len } => format!("get(&mut o, {slot}, {at}, {len}); o.end();"),
+            Step::Seek { slot, by, whence } => format!("let r = seek({slot}, {by}, {whence}); o.s(b\"seek \").d(r).end();"),
+            Step::Remove(name) => format!("let r = remove(b\"{name}\\0\"); o.s(b\"remove \").d(r).end();"),
+            Step::BadFile { kind, slot } => gives(BAD_FILES[*kind as usize].1.replace('#', &format!("fd({slot})"))),
+            Step::Appenders { name, k, each, len, seed } => format!("appenders(&mut o, b\"{name}\\0\", {k}, {each}, {len}, {seed}); o.end();"),
+            Step::Holes { name, times, seed } => format!("o.s(b\"holes \").d(holes(b\"{name}\\0\", {times}, {seed}) as isize).end();"),
+            Step::Pipe(slot) => format!("let r = pipe({slot}); o.s(b\"pipe \").d(r).s(b\" \").d(fd({slot}) as isize).s(b\" \").d(fd({slot} + 1) as isize).end();"),
+            Step::Dup { from, slot, number } => {
+                let number = number.map_or(format!("fd({slot})"), |n| n.to_string());
+                format!("let r = dup({from}, {slot}, {number}); o.s(b\"dup \").d(r).end();")
+            }
+            Step::BadPipe { kind, slot } => gives(BAD_PIPES[*kind as usize].1.replace('#', &format!("fd({slot})"))),
+            Step::Flow(f) => format!("{}; o.end();", f.code()),
+            Step::Few { name, count, seed } => format!("few(&mut o, b\"{name}\\0\", {count}, {seed}); o.end();"),
             Step::Exit { group, code } => {
                 return format!("    sys({}, {code}, 0, 0);\n", if *group { 94 } else { 93 })
             }
@@ -605,6 +922,13 @@ impl Step {
         format!("    o.start(me); {line}\n")
     }
 }
+
+/// The libraries of the test programs (`lab/drive.py` compiles them).
+pub const LAB: &str = include_str!("lab/prelude.rs");
+pub const TALK: &str = include_str!("lab/messages.rs");
+const HEAD: &str = "#![no_std]\n#![no_main]\n#![allow(unused, static_mut_refs)]\nuse core::arch::asm;\nuse core::hint::black_box;\nuse core::ptr::addr_of_mut;\nuse lab::*;\n";
+/// A program with this line has a twin for Linux, which has no such calls.
+pub const TALKS: &str = "use talk::*;\n";
 
 /// The program's source. The loop body, constants, table sizes and the order
 /// of functions come from the seed.
@@ -654,13 +978,13 @@ fn source(steps: &[Step], rng: &mut Rng) -> String {
     rng.shuffle(&mut parts);
     let main: String = steps.iter().map(Step::code).collect();
     let messages = if steps.iter().any(|s| matches!(s, Step::Message(_))) {
-        format!("{}{}", include_str!("lab/messages.rs"), serve(rng))
+        format!("{TALKS}{}", serve(rng))
     } else {
         String::new()
     };
     format!(
         "{}{}{messages}#[no_mangle]\nextern \"C\" fn umain(sp: *const usize) -> ! {{\n    let mut o = Line {{ b: [0; 256], n: 0 }};\n    let me = name(sp);\n{main}    loop {{}}\n}}\n",
-        include_str!("lab/prelude.rs"),
+        HEAD,
         parts.join("")
     )
 }
@@ -669,7 +993,7 @@ fn source(steps: &[Step], rng: &mut Rng) -> String {
 /// for each of eight clients.
 fn serve(rng: &mut Rng) -> String {
     format!(
-        "#[inline(never)]\nfn serve(st: &mut [usize; 8], b: &mut [u8], n: usize) -> usize {{\n    let c = b[0] as usize & 7; let mut h = st[c] ^ {};\n    for i in 1..n {{ h = (h ^ b[i] as usize).wrapping_mul({}); b[i] = (h >> {}) as u8; }}\n    st[c] = h.rotate_left({}); let m = 1 + (h >> {}) % 4096;\n    for i in n..m {{ b[i] = (h >> (i & 7) * 8) as u8 ^ i as u8; }}\n    b[0] = (h >> 3) as u8; m\n}}\n",
+        "#[no_mangle]\nfn serve(st: &mut [usize; 8], b: &mut [u8], n: usize) -> usize {{\n    let c = b[0] as usize & 7; let mut h = st[c] ^ {};\n    for i in 1..n {{ h = (h ^ b[i] as usize).wrapping_mul({}); b[i] = (h >> {}) as u8; }}\n    st[c] = h.rotate_left({}); let m = 1 + (h >> {}) % 4096;\n    for i in n..m {{ b[i] = (h >> (i & 7) * 8) as u8 ^ i as u8; }}\n    b[0] = (h >> 3) as u8; m\n}}\n",
         rng.draw(),
         rng.draw() | 1,
         rng.range(8, 50),

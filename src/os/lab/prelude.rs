@@ -1,5 +1,5 @@
+//! The part that all test programs share, compiled once a verification.
 #![no_std]
-#![no_main]
 #![allow(unused, static_mut_refs)]
 use core::arch::{asm, global_asm};
 use core::hint::black_box;
@@ -7,18 +7,18 @@ use core::ptr::addr_of_mut;
 global_asm!(".globl _start", "_start: mv a0, sp", "andi sp, sp, -16", "call umain");
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! { sys(93, 99, 0, 0); loop {} }
-fn sys(n: usize, a: usize, b: usize, c: usize) -> isize { let r; unsafe { asm!("ecall", in("a7") n, inlateout("a0") a => r, in("a1") b, in("a2") c) } r }
+pub fn sys(n: usize, a: usize, b: usize, c: usize) -> isize { let r; unsafe { asm!("ecall", in("a7") n, inlateout("a0") a => r, in("a1") b, in("a2") c) } r }
 /// argv[0], the name the program was started under.
-fn name(sp: *const usize) -> &'static [u8] { unsafe { let a = *sp.add(1) as *const u8; let mut n = 0; while *a.add(n) != 0 { n += 1 } core::slice::from_raw_parts(a, n) } }
+pub fn name(sp: *const usize) -> &'static [u8] { unsafe { let a = *sp.add(1) as *const u8; let mut n = 0; while *a.add(n) != 0 { n += 1 } core::slice::from_raw_parts(a, n) } }
 /// One line, printed with one write.
-struct Line { b: [u8; 256], n: usize }
+pub struct Line { pub b: [u8; 256], pub n: usize }
 impl Line {
-    fn start(&mut self, me: &[u8]) { self.n = 0; self.s(me).s(b": "); }
-    fn s(&mut self, s: &[u8]) -> &mut Self { for &c in s { if self.n < 255 { self.b[self.n] = c; self.n += 1 } } self }
-    fn d(&mut self, v: isize) -> &mut Self { if v < 0 { self.s(b"-"); } let mut t = [0; 20]; let mut i = 20; let mut u = v.unsigned_abs(); loop { i -= 1; t[i] = b'0' + (u % 10) as u8; u /= 10; if u == 0 { break } } self.s(&t[i..]) }
-    fn end(&mut self) { self.b[self.n] = b'\n'; sys(64, 1, self.b.as_ptr() as usize, self.n + 1); }
+    pub fn start(&mut self, me: &[u8]) { self.n = 0; self.s(me).s(b": "); }
+    pub fn s(&mut self, s: &[u8]) -> &mut Self { for &c in s { if self.n < 255 { self.b[self.n] = c; self.n += 1 } } self }
+    pub fn d(&mut self, v: isize) -> &mut Self { if v < 0 { self.s(b"-"); } let mut t = [0; 20]; let mut i = 20; let mut u = v.unsigned_abs(); loop { i -= 1; t[i] = b'0' + (u % 10) as u8; u /= 10; if u == 0 { break } } self.s(&t[i..]) }
+    pub fn end(&mut self) { self.b[self.n] = b'\n'; sys(64, 1, self.b.as_ptr() as usize, self.n + 1); }
 }
-fn clock() -> usize { let mut t = [0usize; 2]; if sys(113, 1, t.as_mut_ptr() as usize, 0) != 0 { return 0 } t[0] * 1_000_000_000 + t[1] }
+pub fn clock() -> usize { let mut t = [0usize; 2]; if sys(113, 1, t.as_mut_ptr() as usize, 0) != 0 { return 0 } t[0] * 1_000_000_000 + t[1] }
 /// registers(out, base, rounds): give every register but sp a value of its own,
 /// spin through timer ticks, make a call that prints nothing, and store what the
 /// registers hold afterwards. A kernel that loses one changes the result.
@@ -52,23 +52,23 @@ global_asm!(
     "ld s10, 104(sp)", "ld s11, 112(sp)", "addi sp, sp, 384", "ret",
 );
 extern "C" { fn registers(out: *mut u64, base: u64, rounds: u64); }
-static mut KEPT: [u64; 30] = [0; 30];
-fn kept(base: u64, rounds: u64) -> u64 { unsafe { registers(addr_of_mut!(KEPT) as *mut u64, base, rounds); KEPT.iter().fold(7, |h, v| (h ^ *v).wrapping_mul(0x100000001b3)) } }
+pub static mut KEPT: [u64; 30] = [0; 30];
+pub fn kept(base: u64, rounds: u64) -> u64 { unsafe { registers(addr_of_mut!(KEPT) as *mut u64, base, rounds); KEPT.iter().fold(7, |h, v| (h ^ *v).wrapping_mul(0x100000001b3)) } }
 
 // ---- sleeping ----
-fn nap(seconds: isize, nanos: isize) -> isize { let t = [seconds, nanos]; sys6(115, [1, 0, t.as_ptr() as usize, 0, 0, 0]) }
+pub fn nap(seconds: isize, nanos: isize) -> isize { let t = [seconds, nanos]; sys6(115, [1, 0, t.as_ptr() as usize, 0, 0, 0]) }
 
 // ---- copies of this program ----
-fn sys6(n: usize, a: [usize; 6]) -> isize { let r; unsafe { asm!("ecall", in("a7") n, inlateout("a0") a[0] => r, in("a1") a[1], in("a2") a[2], in("a3") a[3], in("a4") a[4], in("a5") a[5]) } r }
-fn fork() -> isize { sys6(220, [17, 0, 0, 0, 0, 0]) }
-fn wait(pid: isize, options: usize) -> (isize, usize) { let mut s = [0i32; 2]; let r = sys6(260, [pid as usize, s.as_mut_ptr() as usize, options, 0, 0, 0]); (r, black_box(s)[0] as u32 as usize) }
-fn ended(o: &mut Line, s: usize) { if s & 127 == 0 { o.s(b"exit ").d((s >> 8 & 255) as isize); } else { o.s(b"killed ").d((s & 127) as isize); } }
+pub fn sys6(n: usize, a: [usize; 6]) -> isize { let r; unsafe { asm!("ecall", in("a7") n, inlateout("a0") a[0] => r, in("a1") a[1], in("a2") a[2], in("a3") a[3], in("a4") a[4], in("a5") a[5]) } r }
+pub fn fork() -> isize { sys6(220, [17, 0, 0, 0, 0, 0]) }
+pub fn wait(pid: isize, options: usize) -> (isize, usize) { let mut s = [0i32; 2]; let r = sys6(260, [pid as usize, s.as_mut_ptr() as usize, options, 0, 0, 0]); (r, black_box(s)[0] as u32 as usize) }
+pub fn ended(o: &mut Line, s: usize) { if s & 127 == 0 { o.s(b"exit ").d((s >> 8 & 255) as isize); } else { o.s(b"killed ").d((s & 127) as isize); } }
 /// The parent changes it after every start; a child must keep the value it got.
-static mut MARK: usize = 0;
-fn mark(v: usize) { unsafe { addr_of_mut!(MARK).write_volatile(v) } }
-fn marked() -> usize { unsafe { addr_of_mut!(MARK).read_volatile() } }
+pub static mut MARK: usize = 0;
+pub fn mark(v: usize) { unsafe { addr_of_mut!(MARK).write_volatile(v) } }
+pub fn marked() -> usize { unsafe { addr_of_mut!(MARK).read_volatile() } }
 /// Every program starts two more, `depth` levels deep; the codes flow back up.
-fn tree(depth: usize, s: usize) -> usize {
+pub fn tree(depth: usize, s: usize) -> usize {
     if depth == 0 { return s.wrapping_mul(7) & 255 }
     let mut p = [0isize; 2];
     for i in 0..2 { p[i] = fork(); if p[i] == 0 { sys(93, tree(depth - 1, s * 2 + i + 1), 0, 0); } }
@@ -78,21 +78,21 @@ fn tree(depth: usize, s: usize) -> usize {
 }
 
 // ---- memory on request ----
-static mut MAPS: [(usize, usize); 8] = [(0, 0); 8];
-fn map(slot: usize, len: usize, prot: usize) -> isize { map_as(slot, len, prot, 0x22) }
-fn map_as(slot: usize, len: usize, prot: usize, flags: usize) -> isize {
+pub static mut MAPS: [(usize, usize); 8] = [(0, 0); 8];
+pub fn map(slot: usize, len: usize, prot: usize) -> isize { map_as(slot, len, prot, 0x22) }
+pub fn map_as(slot: usize, len: usize, prot: usize, flags: usize) -> isize {
     let r = sys6(222, [0, len, prot, flags, usize::MAX, 0]);
     if r < 0 && r > -4096 { return r }
     unsafe { MAPS[slot] = (r as usize, len) } (r & 4095) as isize
 }
-fn at(slot: usize, offset: usize) -> usize { unsafe { black_box(MAPS)[slot].0.wrapping_add(offset) } }
-fn unmap(slot: usize, offset: usize, len: usize) -> isize { sys(215, at(slot, offset), len, 0) }
-fn protect(slot: usize, offset: usize, len: usize, prot: usize) -> isize { sys(226, at(slot, offset), len, prot) }
-fn dirty(a: usize, len: usize) -> usize { let mut n = 0; for i in 0..len { if unsafe { ((a + i) as *const u8).read_volatile() } != 0 { n += 1 } } n }
-fn sum(a: usize, len: usize) -> usize { let mut h = 0xcbf29ce484222325usize; for i in 0..len { h = (h ^ unsafe { ((a + i) as *const u8).read_volatile() } as usize).wrapping_mul(0x100000001b3) } h }
-fn fill(a: usize, len: usize, base: usize) { for i in 0..len { unsafe { ((a + i) as *mut u8).write_volatile((i.wrapping_mul(base) >> 5) as u8) } } }
+pub fn at(slot: usize, offset: usize) -> usize { unsafe { black_box(MAPS)[slot].0.wrapping_add(offset) } }
+pub fn unmap(slot: usize, offset: usize, len: usize) -> isize { sys(215, at(slot, offset), len, 0) }
+pub fn protect(slot: usize, offset: usize, len: usize, prot: usize) -> isize { sys(226, at(slot, offset), len, prot) }
+pub fn dirty(a: usize, len: usize) -> usize { let mut n = 0; for i in 0..len { if unsafe { ((a + i) as *const u8).read_volatile() } != 0 { n += 1 } } n }
+pub fn sum(a: usize, len: usize) -> usize { let mut h = 0xcbf29ce484222325usize; for i in 0..len { h = (h ^ unsafe { ((a + i) as *const u8).read_volatile() } as usize).wrapping_mul(0x100000001b3) } h }
+pub fn fill(a: usize, len: usize, base: usize) { for i in 0..len { unsafe { ((a + i) as *mut u8).write_volatile((i.wrapping_mul(base) >> 5) as u8) } } }
 /// Map, use every page, give back; returns what went wrong.
-fn churn(len: usize, times: usize) -> usize {
+pub fn churn(len: usize, times: usize) -> usize {
     let mut bad = 0;
     for t in 0..times { if map(7, len, 3) != 0 { return 1000 + t }
         for p in (0..len).step_by(4096) { let q = at(7, p) as *mut usize; unsafe { if q.read_volatile() != 0 { bad += 1 } q.write_volatile(p + t + 1) } }
@@ -100,7 +100,7 @@ fn churn(len: usize, times: usize) -> usize {
     bad
 }
 /// A few pages of a large mapping, and one that only a call touches.
-fn sparse(len: usize, touches: usize, base: usize) -> isize {
+pub fn sparse(len: usize, touches: usize, base: usize) -> isize {
     let r = map(6, len, 3); if r != 0 { return r }
     let gap = len / touches & !4095; let mut bad = 0;
     for i in 0..touches { let q = at(6, i * gap + base % 500 * 8) as *mut usize; unsafe { if q.read_volatile() != 0 { bad += 1 } q.write_volatile(base ^ i) } }
@@ -112,7 +112,7 @@ fn sparse(len: usize, touches: usize, base: usize) -> isize {
 
 // ---- shared memory ----
 /// Two programs count in turn through one shared page; nobody waits in the kernel.
-fn relay(rounds: usize, base: usize) -> usize {
+pub fn relay(rounds: usize, base: usize) -> usize {
     use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     if map_as(5, 4096, 3, 0x21) != 0 { return 1 }
     let page = unsafe { &*(at(5, 0) as *const [AtomicUsize; 2]) };
@@ -126,11 +126,148 @@ fn relay(rounds: usize, base: usize) -> usize {
     let (w, _) = wait(p, 0); let h = page[1].load(SeqCst); if w != p || unmap(5, 0, 4096) != 0 { 2 } else { h }
 }
 /// Share, let a child write every page, look, give back.
-fn churn_shared(len: usize, times: usize) -> usize {
+pub fn churn_shared(len: usize, times: usize) -> usize {
     let mut bad = 0;
     for t in 0..times { if map_as(4, len, 3, 0x21) != 0 { return 1000 + t }
         let p = fork(); if p == 0 { for q in (0..len).step_by(4096) { unsafe { (at(4, q) as *mut usize).write_volatile(q + t + 1) } } sys(93, 0, 0, 0); }
         wait(p, 0); for q in (0..len).step_by(4096) { if unsafe { (at(4, q) as *const usize).read_volatile() } != q + t + 1 { bad += 1 } }
         if unmap(4, 0, len) != 0 { return 2000 + t } }
+    bad
+}
+
+// ---- files (ticket 12) and what pipes share with them (ticket 13) ----
+pub static mut FD: [isize; 10] = [-1; 10];
+pub fn fd(slot: usize) -> usize { unsafe { black_box(FD)[slot] as usize } }
+static mut BIG: [u8; 80_000] = [0; 80_000];
+pub fn big(at: usize) -> usize { black_box(addr_of_mut!(BIG) as usize + at) }
+/// `name` ends with a zero byte.
+pub fn open(slot: usize, name: &[u8], flags: usize) -> isize { let r = sys6(56, [-100isize as usize, name.as_ptr() as usize, flags, 0o644, 0, 0]); unsafe { FD[slot] = r } r }
+pub fn remove(name: &[u8]) -> isize { sys(35, -100isize as usize, name.as_ptr() as usize, 0) }
+pub fn shut(slot: usize) -> isize { sys(57, fd(slot), 0, 0) }
+pub fn seek(slot: usize, by: isize, whence: usize) -> isize { sys(62, fd(slot), by as usize, whence) }
+pub fn put(slot: usize, at: usize, len: usize, base: usize) -> isize { fill(big(at), len, base); sys(64, fd(slot), big(at), len) }
+/// The result, and a hash of the whole buffer: nothing after the bytes that
+/// were read may have changed.
+pub fn get(o: &mut Line, slot: usize, at: usize, len: usize) { fill(big(at), len, 77); let r = sys(63, fd(slot), big(at), len); o.s(b"get ").d(r).s(b" ").d((sum(big(at), len) % 100_000) as isize); }
+/// Record `id` at `a`: its number, then bytes that only it has.
+fn record(a: usize, id: usize, len: usize, base: usize) { fill(a, len, base ^ id << 9 | 1); unsafe { (a as *mut usize).write_unaligned(id) } }
+/// Several children write records to the end of one file; none may be torn or
+/// lost, in whatever order they come.
+pub fn appenders(o: &mut Line, name: &[u8], k: usize, each: usize, len: usize, base: usize) {
+    o.s(b"appenders"); let mut p = [0isize; 8];
+    for i in 0..k { p[i] = fork(); if p[i] == 0 { open(9, name, 0x441); let mut bad = 0;
+        for j in 0..each { record(big(8), i * 100 + j, len, base); if sys(64, fd(9), big(8), len) != len as isize { bad += 1 } if j % 2 == 0 { sys(124, 0, 0, 0); } } sys(93, bad, 0, 0); } }
+    for i in 0..k { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); }
+    open(9, name, 0); let (mut n, mut h) = (0, 0usize);
+    loop { let r = sys(63, fd(9), big(8), len); if r != len as isize { o.s(b", then ").d(r); break } n += 1; h = h.wrapping_add(sum(big(8), len)); }
+    o.s(b", ").d(n).s(b" records ").d((h % 100_000) as isize); shut(9); o.s(b" ").d(remove(name));
+}
+/// Files with a hole, made and removed again; returns what went wrong.
+pub fn holes(name: &[u8], times: usize, v: usize) -> usize {
+    let mut bad = 0; let mut before = 0;
+    for t in 0..times {
+        if open(9, name, 0xc2) < 0 { return 100_000 + t }
+        let end = 1_000_000 + t * 8; seek(9, end as isize, 0); let x = [t + 1]; if sys(64, fd(9), x.as_ptr() as usize, 8) != 8 { bad += 1 }
+        // Nothing of the last file is left: neither in a page that this one uses
+        // too, nor where only that one had data.
+        seek(9, end as isize - 1000, 0); if sys(63, fd(9), big(0), 1000) != 1000 || dirty(big(0), 1000) != 0 { bad += 10 }
+        seek(9, before as isize, 0); if sys(63, fd(9), big(0), 200) != 200 || dirty(big(0), 200) != 0 { bad += 10 }
+        before = (v >> t % 40) % 900_000; seek(9, before as isize, 0); if put(9, 0, 200, v | 1) != 200 { bad += 100 }
+        seek(9, -8, 2); let mut y = [0usize]; if sys(63, fd(9), y.as_mut_ptr() as usize, 8) != 8 || black_box(y)[0] != t + 1 { bad += 1000 }
+        shut(9); if remove(name) != 0 { bad += 10_000 }
+    }
+    bad
+}
+/// Several small files at once: `name` with two more digits each.
+pub fn few(o: &mut Line, name: &[u8], count: usize, v: usize) {
+    let mut n = [0u8; 64]; let l = name.len() - 1; n[..l].copy_from_slice(&name[..l]); let (mut bad, mut h) = (0, 7usize);
+    let mut call = |i: usize| { n[l] = b'0' + (i / 10) as u8; n[l + 1] = b'0' + (i % 10) as u8; black_box(n) };
+    for i in 0..count { let m = call(i); if open(9, &m, 0xc1) < 0 || put(9, 0, 20 + i * 7, v ^ i << 6 | 1) != 20 + i as isize * 7 { bad += 1 } shut(9); }
+    for i in 0..count { let m = call(i); if open(9, &m, 0) < 0 { bad += 100 } let r = sys(63, fd(9), big(0), 1000); h = h.wrapping_mul(31) ^ sum(big(0), r.clamp(0, 1000) as usize); shut(9); }
+    for i in 0..count { let m = call(i); if remove(&m) != 0 || open(9, &m, 0) != -2 { bad += 10_000 } }
+    o.s(b"few ").d(bad).s(b" ").d((h % 100_000) as isize);
+}
+
+// ---- pipes (ticket 13) ----
+/// Makes a pipe: `FD[slot]` reads, `FD[slot + 1]` writes.
+pub fn pipe(slot: usize) -> isize { let mut n = [0i32; 2]; let r = sys(59, n.as_mut_ptr() as usize, 0, 0); let n = black_box(n); unsafe { FD[slot] = n[0] as isize; FD[slot + 1] = n[1] as isize } r }
+pub fn dup(from: usize, slot: usize, number: usize) -> isize { let r = sys(24, fd(from), number, 0); unsafe { FD[slot] = r } r }
+fn write_all(slot: usize, a: usize, len: usize) -> bool { sys(64, fd(slot), a, len) == len as isize }
+/// Read until `len` bytes are there or the pipe ends.
+fn read_all(slot: usize, a: usize, len: usize) -> isize { let mut n = 0; while n < len { let r = sys(63, fd(slot), a + n, len - n); if r < 0 { return r } if r == 0 { break } n += r as usize } n as isize }
+/// How a child ends: `exit(5)`, or by a bad access.
+fn finish(how: usize) -> ! { if how == 0 { sys(93, 5, 0, 0); } unsafe { (black_box(8usize) as *mut u8).write_volatile(1) } loop {} }
+/// `total` bytes through one pipe, `wp` at a time in and up to `rp` at a time out.
+/// `up`: the child writes. `late` 1: the reader starts late, 2: the writer.
+pub fn stream(o: &mut Line, total: usize, v: usize, wp: usize, rp: usize, up: bool, late: usize) {
+    pipe(8); let p = fork(); let child = p == 0; let (mut n, mut bad) = (0, 0usize);
+    if child == up {
+        shut(8); if late == 2 { nap(0, 30_000_000); }
+        while n < total { let k = wp.min(total - n); for i in 0..k { unsafe { ((big(8) + i) as *mut u8).write_volatile(((n + i).wrapping_mul(v) >> 5) as u8) } } if !write_all(9, big(8), k) { bad += 1 } n += k }
+        shut(9);
+    } else {
+        shut(9); if late == 1 { nap(0, 30_000_000); }
+        loop { let r = sys(63, fd(8), big(8), rp); if r <= 0 { bad += r.unsigned_abs(); break } for i in 0..r as usize { if unsafe { ((big(8) + i) as *const u8).read_volatile() } != ((n + i).wrapping_mul(v) >> 5) as u8 { bad += 1 } } n += r as usize }
+        shut(8);
+    }
+    let ok = n == total && bad == 0; if child { sys(93, 40 + ok as usize, 0, 0); }
+    o.s(b"stream ").d(n as isize).s(b" bytes, ").d(bad as isize).s(b" wrong, "); let (_, e) = wait(p, 0); ended(o, e);
+}
+/// Several writers; every record stays whole, and those of one writer in order.
+pub fn records(o: &mut Line, k: usize, each: usize, len: usize, v: usize) {
+    pipe(8); let mut p = [0isize; 8];
+    for i in 0..k { p[i] = fork(); if p[i] == 0 { shut(8); let mut bad = 0; for j in 0..each { record(big(8), i * 100 + j, len, v); if !write_all(9, big(8), len) { bad += 1 } if j % 3 == i { sys(124, 0, 0, 0); } } sys(93, bad, 0, 0); } }
+    shut(9); let (mut n, mut h, mut bad) = (0, 0usize, 0); let mut next = [0usize; 8];
+    let last = loop { let r = read_all(8, big(8), len); if r != len as isize { break r } n += 1; h = h.wrapping_add(sum(big(8), len));
+        let id = unsafe { (big(8) as *const usize).read_unaligned() }; let i = id / 100; if i >= k || id % 100 != next[i] { bad += 1 } else { next[i] += 1 } };
+    shut(8); o.s(b"records ").d(n).s(b", ").d(bad).s(b" out of order, ").d((h % 100_000) as isize).s(b", then ").d(last);
+    for i in 0..k { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); }
+}
+/// Children end one after the other; only then the pipe ends.
+pub fn ends(o: &mut Line, naps: &[usize], how: usize) {
+    pipe(8); let mut p = [0isize; 8];
+    for (i, ms) in naps.iter().enumerate() { p[i] = fork(); if p[i] == 0 { shut(8); nap(0, (ms * 1_000_000) as isize); let b = [b'a' + i as u8]; sys(64, fd(9), b.as_ptr() as usize, 1); finish(how); } }
+    shut(9); o.s(b"ends ");
+    loop { let mut b = [0u8]; let r = sys(63, fd(8), b.as_mut_ptr() as usize, 1); if r != 1 { o.s(b" then ").d(r); break } o.s(&black_box(b)); }
+    shut(8); for i in 0..naps.len() { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); }
+}
+/// The reader goes away while the writer waits for room.
+pub fn broken(o: &mut Line, total: usize, take: usize, v: usize) {
+    pipe(8); let p = fork(); if p == 0 { shut(8); fill(big(0), total, v); let r = sys(64, fd(9), big(0), total); sys(93, 1 + (r < 0) as usize, 0, 0); }
+    shut(9); let r = read_all(8, big(0), take); nap(0, 5_000_000); shut(8);
+    let (_, e) = wait(p, 0); o.s(b"broken after ").d(r).s(b" ").d((sum(big(0), take) % 100_000) as isize).s(b" "); ended(o, e);
+}
+/// A chain of programs: each takes the first number it gets and passes on what
+/// that number does not divide.
+pub fn sieve(o: &mut Line, max: usize) {
+    pipe(6); pipe(8); let p = fork();
+    if p == 0 { shut(6); loop {
+        shut(9); let mut n = [0usize]; let a = n.as_mut_ptr() as usize; let mut get = || if sys(63, fd(8), a, 8) == 8 { unsafe { (a as *const usize).read_volatile() } } else { 0 };
+        let first = get(); if first == 0 { sys(93, 3, 0, 0); }
+        let x = [first]; write_all(7, x.as_ptr() as usize, 8); pipe(4); let c = fork();
+        if c == 0 { shut(8); unsafe { FD[8] = FD[4]; FD[9] = FD[5] } continue }
+        shut(4); loop { let n = get(); if n == 0 { break } if n % first != 0 { let x = [n]; write_all(5, x.as_ptr() as usize, 8); } }
+        shut(5); let (_, e) = wait(c, 0); sys(93, if e == 3 << 8 { 3 } else { 4 }, 0, 0);
+    } }
+    shut(7); shut(8); for n in 2..=max { let x = [n]; write_all(9, x.as_ptr() as usize, 8); } shut(9);
+    o.s(b"primes"); loop { let mut x = [0usize]; if sys(63, fd(6), x.as_mut_ptr() as usize, 8) != 8 { break } o.s(b" ").d(black_box(x)[0] as isize); }
+    shut(6); let (_, e) = wait(p, 0); o.s(b", "); ended(o, e);
+}
+/// The child reads at 0 and prints at 1, and both are pipes.
+pub fn redirect(o: &mut Line, me: &[u8], len: usize, v: usize) {
+    pipe(6); pipe(8); let p = fork();
+    if p == 0 { shut(7); shut(8); let old = [fd(6), fd(9)]; let a = dup(6, 6, 0); let b = dup(9, 9, 1); sys(57, old[0], 0, 0); sys(57, old[1], 0, 0);
+        let r = read_all(6, big(0), 70_000); let mut l = Line { b: [0; 256], n: 0 }; l.start(me); l.s(b"at 0: ").d(a).s(b" ").d(b).s(b" ").d(r).s(b" bytes ").d((sum(big(0), 70_000) % 100_000) as isize).end(); sys(93, 6, 0, 0); }
+    shut(6); shut(9); fill(big(0), len, v); let ok = write_all(7, big(0), len); shut(7);
+    let mut b = [0u8; 200]; let r = read_all(8, b.as_mut_ptr() as usize, 200).clamp(0, 200) as usize; shut(8); let b = black_box(b);
+    o.s(if ok { b"sent; got [" } else { b"not sent; [" }); for c in &b[..r] { if *c != b'\n' { o.s(&[*c]); } else { o.s(b"|"); } } o.s(b"], "); let (_, e) = wait(p, 0); ended(o, e);
+}
+/// Many pipes, one after the other; every eighth is left open by a program that ends.
+pub fn many_pipes(times: usize, v: usize) -> usize {
+    let mut bad = 0;
+    for t in 0..times { let len = 1 + (v >> t % 40) % 5000;
+        if t % 8 == 7 { let p = fork(); if p == 0 { if pipe(8) != 0 { sys(93, 9, 0, 0); } write_all(9, big(0), len); if t % 16 == 7 { finish(1) } sys(93, 5, 0, 0); } let (_, e) = wait(p, 0); if e != if t % 16 == 7 { 11 } else { 5 << 8 } { return 100_000 + t } continue }
+        if pipe(8) != 0 { return 200_000 + t } unsafe { (big(0) as *mut usize).write_volatile(t) } if !write_all(9, big(0), len.max(8)) { bad += 1 }
+        let mut x = [0usize]; if sys(63, fd(8), x.as_mut_ptr() as usize, 8) != 8 || black_box(x)[0] != t { bad += 1000 } if t % 2 == 0 { shut(8); shut(9); } else { shut(9); shut(8); } }
     bad
 }

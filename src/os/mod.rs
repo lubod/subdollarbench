@@ -142,15 +142,25 @@ impl Exam {
         if let lab::Built::Failed(why) = self.lab.build(workdir)? {
             return Ok(all(&format!("[BUILD] {why}")));
         }
+        // Ticket 12 also needs a program of the model's; the others don't.
+        let own = |case: &cases::Case| case.server == Some(cases::Server::Own);
+        let mut no_server = None;
+        if self.work.iter().any(|w| w.1.iter().any(own)) {
+            no_server = self.lab.server(workdir)?;
+        }
         if self.answers.is_none() {
             log("[VERIFY] Asking Linux for the answers...");
             self.answers = Some(self.lab.linux(&self.work)?);
         }
         let answers = self.answers.as_ref().expect("asked above");
         log("[VERIFY] Booting the kernel...");
-        let boots = self.lab.boot(&self.work)?;
+        let boots = self.lab.boot(&self.work, no_server.is_none())?;
         let mut out = Vec::new();
         for (t, (ticket, cs)) in self.work.iter().enumerate() {
+            if let Some(why) = no_server.as_ref().filter(|_| cs.iter().any(own)) {
+                out.push(result(*ticket, Some(format!("[BUILD] {why}"))));
+                continue;
+            }
             let error = cs.iter().enumerate().find_map(|(c, case)| {
                 let boot = boots[t][c].as_ref()?;
                 cases::judge(case, &answers[t][c], &boot.serial, &boot.ended)

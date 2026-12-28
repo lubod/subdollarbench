@@ -3,7 +3,7 @@
   "version": 1,
   "task": "os",
   "title": "sdb-os: a microkernel, checked against Linux",
-  "description": "Tickets on one living workspace: a microkernel in Rust, without the standard library or crates, for a 64-bit RISC-V machine in QEMU. Fresh test programs run on Linux and on the kernel, and both must print the same and end the same. This definition holds tickets 0-10.",
+  "description": "Tickets on one living workspace: a microkernel in Rust, without the standard library or crates, for a 64-bit RISC-V machine in QEMU. Fresh test programs run on Linux and on the kernel, and both must print the same and end the same. This definition holds tickets 0-13.",
   "ladder": "continue",
   "stages": [
     {
@@ -237,6 +237,90 @@
       "needs": [
         8
       ]
+    },
+    {
+      "id": 11,
+      "type": "feature",
+      "title": "A console program",
+      "prompt": "stages/11_console/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ]
+      },
+      "budget_usd": 0.15,
+      "max_turns": 200,
+      "needs": [
+        10
+      ]
+    },
+    {
+      "id": 12,
+      "type": "feature",
+      "title": "A file server",
+      "prompt": "stages/12_files/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12
+        ]
+      },
+      "budget_usd": 0.25,
+      "max_turns": 200,
+      "needs": [
+        11
+      ]
+    },
+    {
+      "id": 13,
+      "type": "feature",
+      "title": "Pipes",
+      "prompt": "stages/13_pipes/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13
+        ]
+      },
+      "budget_usd": 0.2,
+      "max_turns": 200,
+      "needs": [
+        6
+      ]
     }
   ],
   "phases": [
@@ -261,6 +345,15 @@
         8,
         9,
         10
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Servers",
+      "stages": [
+        11,
+        12,
+        13
       ]
     }
   ]
