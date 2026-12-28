@@ -1,6 +1,10 @@
 # Spec: sdb-sql — build a SQL database, one ticket at a time
 
-Drafted 2026-10-15. Status: **spec, not built**. Replaces the four-campaign
+> **Built and in use.** This is the first plan, kept as a record. Where it differs,
+> [`docs/METHOD.md`](METHOD.md) and the code are right: every model now writes Rust,
+> the harness is opencode, and the budget is $0.99 per phase in four phases.
+
+Drafted 2026-10-15. Status then: spec, not built. Replaces the four-campaign
 portfolio (DECISIONS #11) and the single-shot tasks once landed.
 Supersedes `docs/PROPOSAL-platform-campaign.md` (rejected: weak coupling
 between subsystems, heavily memorized products).
