@@ -1893,7 +1893,7 @@ fn page_header(
 /// R69 F1: the footer both pages share.
 fn footer_html(updated: &str, rules: &str) -> String {
     format!(
-        "<footer class=\"page-foot\"><a href=\"https://github.com/lubod/subdollarbench\">GitHub</a><a href=\"{}\">Method</a><span>Rules {}</span><span>Updated {}</span></footer>",
+        "<footer class=\"page-foot\"><a href=\"https://github.com/lubod/subdollarbench\">GitHub</a><a href=\"{}\">Method</a><span>sdb-sql campaign · Rules {}</span><span>Updated {}</span></footer>",
         front::METHOD_URL,
         esc(rules),
         esc(updated)
