@@ -3156,7 +3156,7 @@ mod tests {
         assert!(html.contains("class=\"legend\""), "one legend: {html}");
         assert!(html.contains("class=\"strip\""), "{html}");
         assert!(
-            html.contains("×3 careers"),
+            html.contains("<summary>3 careers, ticket by ticket</summary>"),
             "repeat careers collapse: {html}"
         );
         assert!(
@@ -3164,7 +3164,8 @@ mod tests {
             "the duplicate career folds under its model row: {html}"
         );
         assert!(
-            html.contains("class=\"hero\">8.0 / 36") && html.contains("8 – 12 · 3 careers"),
+            html.contains("class=\"hero\">8.0 / 36")
+                && html.contains("8 to 12 points in 3 careers"),
             "the model row is the worse middle career with its range: {html}"
         );
         assert!(
