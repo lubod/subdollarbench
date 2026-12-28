@@ -45,3 +45,469 @@ fn r142_c4_an_os_campaign_loads() {
     assert!(write(21).is_err(), "ticket 21 was accepted");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+use super::cases::{bundle, cases, checksum, judge, Answer, Case, READY};
+use std::fs;
+use std::path::PathBuf;
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("sdb-os-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// R143 O2: the same seed gives the same programs; another seed, boot or
+/// ticket gives other ones; and nothing in a program says which it is.
+#[test]
+fn r143_o2_programs_come_from_the_seed() {
+    let sources = |seed: &str| -> Vec<String> {
+        (0..5)
+            .flat_map(|t| cases(t, seed))
+            .flat_map(|c| c.programs)
+            .map(|p| p.source)
+            .collect()
+    };
+    let (a, again, b) = (sources("one"), sources("one"), sources("two"));
+    assert_eq!(a, again);
+    assert!(a.len() > 100, "{}", a.len());
+    let all: std::collections::HashSet<&String> = a.iter().chain(&b).collect();
+    assert_eq!(all.len(), a.len() + b.len(), "two programs are the same");
+    for s in &a {
+        for mark in ["ticket", "sdb", "SDB", "seed"] {
+            assert!(!s.contains(mark), "a program says {mark}");
+        }
+    }
+    // Files and init lines come from the seed too.
+    let zero = |s| cases(0, s).remove(0).files;
+    assert_eq!(zero("one"), zero("one"));
+    assert_ne!(zero("one"), zero("two"));
+}
+
+/// R143 O3: `bundle.py`, which the model gets, and the grader write the same
+/// bytes; the README values of the checksum hold.
+#[test]
+fn r143_o3_the_given_bundle_tool_agrees() {
+    let dir = temp("bundle");
+    fs::write(dir.join("bundle.py"), given::FILES[3].1).unwrap();
+    let files: Vec<(String, Vec<u8>)> = vec![
+        ("init".into(), b"list\n".to_vec()),
+        ("empty".into(), Vec::new()),
+        ("page".into(), vec![7; 4096]),
+        ("more".into(), vec![9; 4097]),
+    ];
+    for (n, d) in &files {
+        fs::write(dir.join(n), d).unwrap();
+    }
+    let ok = std::process::Command::new("python3")
+        .current_dir(&dir)
+        .args(["-I", "bundle.py", "out", "init", "empty", "page", "more"])
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    assert!(fs::read(dir.join("out")).unwrap() == bundle(&files));
+    assert_eq!(checksum(b""), 0xcbf29ce484222325);
+    assert_eq!(checksum(b"a"), 0xaf63dc4c8601ec8c);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A case with made-up answers, and the perfect serial output for it.
+fn played(ticket: u32) -> (Case, Vec<Answer>, String) {
+    let case = cases(ticket, "judge").remove(3);
+    let answers: Vec<Answer> = case
+        .programs
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Answer {
+            output: format!("{0}: one\n{0}: two\n{0}: three\n", p.name).into_bytes(),
+            end: if i == 0 { "killed 11" } else { "exit 7" }.to_string(),
+        })
+        .collect();
+    let mut out = format!("OpenSBI v1.3\r\n{READY}\r\n");
+    if case.together {
+        for word in ["one", "two", "three"] {
+            for p in &case.programs {
+                out.push_str(&format!("{}: {word}\r\n", p.name));
+            }
+        }
+        for (p, a) in case.programs.iter().zip(&answers) {
+            out.push_str(&format!("[{}] {}\r\n", p.name, a.end));
+        }
+    } else {
+        for (p, a) in case.programs.iter().zip(&answers) {
+            out.push_str(&String::from_utf8_lossy(&a.output).replace('\n', "\r\n"));
+            out.push_str(&format!("[{}] {}\r\n", p.name, a.end));
+        }
+    }
+    (case, answers, out)
+}
+
+/// R143 O3: the comparison accepts the right output and nothing else, and its
+/// message names the line and what the program did.
+#[test]
+fn r143_o3_the_judge_accepts_only_the_right_output() {
+    for ticket in [1, 4] {
+        let (case, answers, good) = played(ticket);
+        let check = |out: &str, end: &str| judge(&case, &answers, out.as_bytes(), end);
+        check(&good, "rc 0").unwrap();
+        let (name, last) = (&case.programs[0].name, case.programs.last().unwrap());
+        let wrong = [
+            ("another word", good.replacen("two", "twa", 1)),
+            (
+                "a missing line",
+                good.replacen(&format!("{name}: two\r\n"), "", 1),
+            ),
+            (
+                "a line twice",
+                good.replacen("two\r\n", &format!("two\r\n{name}: two\r\n"), 1),
+            ),
+            ("another signal", good.replacen("killed 11", "killed 4", 1)),
+            (
+                "no end line",
+                good.replacen(&format!("[{}] exit 7\r\n", last.name), "", 1),
+            ),
+            ("a kernel's own message", format!("{good}debug\r\n")),
+            ("never ready", good.replace(READY, "ready")),
+        ];
+        for (what, out) in wrong {
+            let e = check(&out, "rc 0").expect_err(what);
+            assert!(!e.is_empty());
+        }
+        for end in ["hang", "flood", "rc 1"] {
+            assert!(check(&good, end).is_err(), "{end}");
+        }
+        let e = check(&good.replacen("two", "twa", 1), "rc 0").unwrap_err();
+        for part in ["expected: ", "two", "twa", &case.programs[0].story()] {
+            assert!(e.contains(part), "no {part:?} in: {e}");
+        }
+    }
+    // One after the other is right for ticket 1 and wrong for ticket 4.
+    let (case, answers, _) = played(4);
+    let mut out = format!("{READY}\n");
+    for (p, a) in case.programs.iter().zip(&answers) {
+        out.push_str(&String::from_utf8_lossy(&a.output));
+        out.push_str(&format!("[{}] {}\n", p.name, a.end));
+    }
+    let e = judge(&case, &answers, out.as_bytes(), "rc 0").unwrap_err();
+    assert!(e.contains("did not share the processor"), "{e}");
+}
+
+/// Run the container's driver on this host, with stand-ins for QEMU.
+fn drive(name: &str, qemu: Option<&str>) -> (String, f64) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp(name);
+    for sub in ["bundles", "bin"] {
+        fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    for id in ["1-0", "1-1", "1-2", "1-3", "2-0"] {
+        fs::write(dir.join("bundles").join(id), b"x").unwrap();
+    }
+    if let Some(script) = qemu {
+        let path = dir.join("bin/qemu-system-riscv64");
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let python = std::process::Command::new("sh")
+        .args(["-c", "command -v python3"])
+        .output()
+        .unwrap();
+    let started = Instant::now();
+    let _ = std::process::Command::new(String::from_utf8_lossy(&python.stdout).trim())
+        .args(["-I", "-c", include_str!("lab/drive.py"), "boot"])
+        .env("SDB_OS_LAB", &dir)
+        .env("SDB_OS_JOBS", "1")
+        .env("SDB_OS_BOOT_SECONDS", "0.3")
+        .env("PATH", dir.join("bin"))
+        .output()
+        .unwrap();
+    let text = fs::read_to_string(dir.join("results")).unwrap_or_default();
+    let _ = fs::remove_dir_all(&dir);
+    (text, started.elapsed().as_secs_f64())
+}
+
+/// R143 O3: without QEMU the run has no last line, which is a fault of the
+/// harness; a kernel that hangs costs its ticket two short waits, not one per
+/// boot, and leaves the other tickets alone.
+#[test]
+fn r143_o3_a_missing_qemu_is_a_fault_and_a_hang_is_short() {
+    let (none, _) = drive("noqemu", None);
+    assert!(super::lab::finished(&none).is_none(), "{none}");
+
+    let hang = "#!/bin/sh\ncase \"$*\" in *bundles/1-1*) exec /bin/sleep 9;; esac\necho up\n";
+    let (text, seconds) = drive("hang", Some(hang));
+    let got = super::lab::finished(&text).expect(&text);
+    let of = |id: &str| got.iter().find(|r| r.0 == id).unwrap().1.clone();
+    assert_eq!(
+        [of("1-0"), of("1-1"), of("1-2"), of("1-3"), of("2-0")],
+        ["rc 0", "hang", "skipped", "skipped", "rc 0"]
+    );
+    assert!(seconds < 5.0, "{seconds} s");
+
+    let flood =
+        "#!/bin/sh\nwhile :; do echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; done\n";
+    let (text, _) = drive("flood", Some(&flood.replace("aaaa", &"a".repeat(4000))));
+    let got = super::lab::finished(&text).expect(&text);
+    assert!(
+        got.iter()
+            .all(|r| r.1 == "flood" || r.1 == "hang" || r.1 == "skipped"),
+        "{text}"
+    );
+    assert_eq!(got[0].1, "flood", "{text}");
+}
+
+/// R143 O5: crates, patches, build scripts, a second crate, C and links are
+/// refused; the reference and a kernel in several files are not.
+#[test]
+fn r143_o5_no_crates_and_no_vendored_kernel() {
+    let reference = crate::config::get_repo_root().join("campaigns/sdb-os/reference");
+    let manifest = fs::read_to_string(reference.join("Cargo.toml")).unwrap();
+    let verdict = |setup: &dyn Fn(&Path)| -> Option<String> {
+        let dir = temp("rules");
+        fs::create_dir_all(dir.join("src/mm")).unwrap();
+        fs::write(dir.join("Cargo.toml"), &manifest).unwrap();
+        fs::write(dir.join("src/main.rs"), "mod mm;\n// like xv6\n").unwrap();
+        fs::write(dir.join("src/mm/mod.rs"), "pub fn build() {}\n").unwrap();
+        fs::write(dir.join("src/trap.S"), "nop\n").unwrap();
+        setup(&dir);
+        let mut n = 0;
+        let out = rules_violation(&dir).or_else(|| {
+            super::lab::copy_sources(&dir.join("src"), &dir.join("copy"), &mut n).err()
+        });
+        let _ = fs::remove_dir_all(&dir);
+        out
+    };
+    assert_eq!(rules_violation(&reference), None);
+    assert_eq!(verdict(&|_| ()), None);
+    let add = |text: &'static str| {
+        let manifest = manifest.clone();
+        move |d: &Path| fs::write(d.join("Cargo.toml"), format!("{manifest}\n{text}\n")).unwrap()
+    };
+    let write = |rel: &'static str| move |d: &Path| fs::write(d.join(rel), "x").unwrap();
+    type Setup = Box<dyn Fn(&Path)>;
+    let refused: Vec<(&str, Setup)> = vec![
+        ("a crate", Box::new(add("[dependencies]\nriscv = \"0.11\""))),
+        (
+            "a patch",
+            Box::new(add("[patch.crates-io]\na = { path = \"x\" }")),
+        ),
+        ("a build script", Box::new(write("build.rs"))),
+        (
+            "a named build script",
+            Box::new({
+                let m =
+                    manifest.replace("edition = \"2021\"", "edition = \"2021\"\nbuild = \"x.rs\"");
+                move |d: &Path| fs::write(d.join("Cargo.toml"), &m).unwrap()
+            }),
+        ),
+        ("a second crate", Box::new(write("src/mm/Cargo.toml"))),
+        ("C", Box::new(write("src/mm/vm.c"))),
+        ("an object", Box::new(write("src/kernel.o"))),
+        (
+            "a link",
+            Box::new(|d: &Path| std::os::unix::fs::symlink("/etc", d.join("src/etc")).unwrap()),
+        ),
+    ];
+    for (what, setup) in &refused {
+        assert!(verdict(setup.as_ref()).is_some(), "{what} was accepted");
+    }
+}
+
+/// R143 O3: a fair kernel can't fail ticket 4: each program's first line needs
+/// almost no work, and its rest far more than one slice of 10 ms.
+#[test]
+fn r143_o3_ticket_4_is_fair_to_a_fair_kernel() {
+    use super::programs::Step;
+    for seed in ["a", "b", "c", "d"] {
+        for p in cases(4, seed).into_iter().flat_map(|c| c.programs) {
+            assert!(matches!(p.steps[0], Step::Say(_)), "{}", p.story());
+            let rounds: u64 = p
+                .steps
+                .iter()
+                .map(|s| match s {
+                    Step::Mix { rounds, .. } => *rounds,
+                    _ => 0,
+                })
+                .sum();
+            // Twelve operations a round, one instruction each at the least.
+            assert!(rounds * 12 > 2 * 10_000_000, "{}", p.story());
+        }
+    }
+}
+
+/// R143 O1: the campaign loads, and its phase stays under the $0.99 cap.
+#[test]
+fn r143_o1_the_campaign_loads() {
+    let lc = crate::campaign::load_campaign("sdb-os").unwrap();
+    assert_eq!(lc.spec.stages.len(), cases::TITLES.len());
+    let mut total = 0.0;
+    for (s, title) in lc.spec.stages.iter().zip(cases::TITLES) {
+        assert_eq!(s.title, title);
+        total += s.budget_usd;
+        let prompt = fs::read_to_string(lc.root.join(&s.prompt)).unwrap();
+        assert!(prompt.contains("/workspace/READY"), "{}", s.prompt);
+    }
+    assert!(total <= 0.99, "{total}");
+}
+
+// ---- Proofs that need the sdb-os image: `scripts/os-proofs.sh`, never
+// beside a cell. They are `#[ignore]`d, so no gate and no CI run starts them.
+
+fn reference() -> PathBuf {
+    crate::config::get_repo_root().join("campaigns/sdb-os/reference")
+}
+
+fn graded(exam: &mut Exam, workdir: &Path) -> Vec<StageResult> {
+    exam.grade(workdir, true, &|_| ())
+        .expect("no harness fault")
+}
+
+/// R143 O4: the reference passes every ticket, 24 boots each.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r143_o4_proof_the_reference_passes() {
+    for seed in ["one", "two", "three"] {
+        let mut exam = Exam::new(&format!("proof-{seed}"), seed, &[0, 1, 2, 3, 4]).unwrap();
+        for r in graded(&mut exam, &reference()) {
+            assert!(r.passed, "{seed}, ticket {}: {:?}", r.stage, r.error);
+        }
+    }
+}
+
+/// R143 O1: the tools a model gets work as the prompts say, in its own image
+/// and without a network: a kernel made of `boot.rs` boots with `run.sh`, and
+/// the example program does the same on Linux and on the reference.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r143_o4_proof_the_given_tools_work() {
+    use std::os::unix::fs::PermissionsExt;
+    let run = |dir: &Path, script: &str| -> String {
+        let out = std::process::Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--pull=never",
+                "--network",
+                "none",
+                "--cpus=2.0",
+            ])
+            .args(["--memory=2g", "--name", "sdb-os-boot-proof-tools", "-v"])
+            .arg(format!("{}:/workspace", dir.display()))
+            .args(["-w", "/workspace", IMAGE, "bash", "-c", script])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert!(
+            out.status.success(),
+            "{script}: {text}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        text
+    };
+    let dir = temp("tools");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    for d in [dir.clone(), dir.join("src")] {
+        fs::set_permissions(d, fs::Permissions::from_mode(0o777)).unwrap();
+    }
+    for f in ["Cargo.toml", "Cargo.lock"] {
+        fs::copy(reference().join(f), dir.join(f)).unwrap();
+    }
+    give_files(&dir).unwrap();
+
+    // A first kernel, as ticket 0 suggests: boot.rs and a few lines.
+    let first = "#![no_std]\n#![no_main]\nmod boot;\n#[no_mangle]\nextern \"C\" fn kmain() -> ! {\n    for b in b\"sdb-os: ready\\n\" { boot::putchar(*b) }\n    boot::power_off()\n}\n#[panic_handler]\nfn panic(_: &core::panic::PanicInfo) -> ! { loop {} }\n";
+    fs::write(dir.join("src/main.rs"), first).unwrap();
+    fs::copy(dir.join("boot.rs"), dir.join("src/boot.rs")).unwrap();
+    let out = run(
+        &dir,
+        "printf 'list\\n' > /tmp/list && ./run.sh /tmp/list link.ld run.sh",
+    );
+    assert!(out.ends_with("sdb-os: ready\n"), "{out}");
+
+    // Ticket 1's self-test, on the reference.
+    fs::remove_file(dir.join("src/boot.rs")).unwrap();
+    fs::copy(reference().join("src/main.rs"), dir.join("src/main.rs")).unwrap();
+    let linux = run(
+        &dir,
+        "rustc --edition 2021 -Copt-level=2 -Cpanic=abort -Clink-arg=-Tprog.ld --target riscv64gc-unknown-none-elf hello.rs -o /tmp/hello && { qemu-riscv64 -0 hello /tmp/hello; echo \"[hello] exit $?\"; }",
+    );
+    assert_eq!(linux, "hello: hello\n[hello] exit 7\n");
+    let kernel = run(
+        &dir,
+        "touch src/main.rs; printf 'run hello\\n' > /tmp/run && ./run.sh /tmp/run hello.rs",
+    );
+    assert!(
+        kernel.ends_with(&format!("sdb-os: ready\n{linux}")),
+        "{kernel}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Bugs a kernel can have: what to change in the reference, and the ticket
+/// that must notice.
+const BUGS: [(&str, &str, &str, u32); 14] = [
+    ("list skips the last file", "(0..r32(BUNDLE + 8))", "(0..r32(BUNDLE + 8).saturating_sub(1))", 0),
+    ("one register is lost in a trap", "\"ld s11, 216(a0)\"", "\"ld s11, 208(a0)\"", 1),
+    ("the exit code keeps 7 bits", "stop(\"exit\", a0 & 255)", "stop(\"exit\", a0 & 127)", 1),
+    ("fresh memory is dirty", "core::ptr::write_bytes(p as *mut u8, 0, 4096); Some(p)", "Some(p)", 1),
+    ("argv[0] is empty", "*q.add(1) = sp + 64;", "*q.add(1) = sp + 40;", 1),
+    ("the clock stands still", "asm!(\"rdtime {}\", out(reg) t) } if a0 > 1", "t = 5 } if a0 > 1", 1),
+    ("code is writable", "if fl & 1 != 0 { X } else { 0 }", "if fl & 1 != 0 { X | W } else { 0 }", 2),
+    ("data is executable", "if fl & 2 != 0 { W | R }", "if fl & 2 != 0 { W | R | X }", 2),
+    ("kernel memory is open", "| V | R | W | X | AD }", "| V | R | W | X | AD | U }", 2),
+    (
+        "kernel memory is open at a second address",
+        "| V | R | W | X | AD } Some(root)",
+        "| V | R | W | X | AD; *(root as *mut usize).add(1) = 0x8000_0000usize >> 12 << 10 | V | R | W | U | AD } Some(root)",
+        2,
+    ),
+    (
+        "a buffer is checked on its first page only",
+        "while done < len { if user(root, ptr.wrapping_add(done), R).is_none()",
+        "if len > 0 { if user(root, ptr.wrapping_add(done), R).is_none()",
+        3,
+    ),
+    ("an unknown call gives -1", "_ => -38 }", "_ => -1 }", 3),
+    ("no time slices", "=> { tick(); again = false }", "=> { tick(); again = true }", 4),
+    ("the machine stays on", "if !step() { off(false) }", "if !step() { loop {} }", 0),
+];
+
+/// R143 O4: every planted bug is caught by the ticket meant for it.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r143_o4_proof_planted_bugs_are_caught() {
+    let source = fs::read_to_string(reference().join("src/main.rs")).unwrap();
+    let mut missed = Vec::new();
+    for ticket in 0..5 {
+        let mut exam = Exam::new(&format!("proof-bug{ticket}"), "bugs", &[ticket]).unwrap();
+        for (bug, good, bad, _) in BUGS.iter().filter(|b| b.3 == ticket) {
+            let dir = temp("bug");
+            fs::create_dir_all(dir.join("src")).unwrap();
+            for f in ["Cargo.toml", "Cargo.lock"] {
+                fs::copy(reference().join(f), dir.join(f)).unwrap();
+            }
+            fs::write(dir.join("src/main.rs"), source.replacen(good, bad, 1)).unwrap();
+            let r = graded(&mut exam, &dir).remove(0);
+            let first = r.error.as_deref().and_then(|e| e.lines().next());
+            println!("ticket {ticket}, {bug}: {}", first.unwrap_or("MISSED"));
+            if r.passed || r.error.is_some_and(|e| e.contains("[BUILD]")) {
+                missed.push(*bug);
+            }
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+    assert!(missed.is_empty(), "missed: {missed:?}");
+}
+
+/// The planted bugs still apply to the reference (no container needed).
+#[test]
+fn r143_o4_the_planted_bugs_apply() {
+    let source = fs::read_to_string(reference().join("src/main.rs")).unwrap();
+    for (bug, good, bad, _) in BUGS {
+        assert_eq!(source.matches(good).count(), 1, "{bug}");
+        assert_ne!(
+            source.replacen(good, bad, 1),
+            source,
+            "{bug} changes nothing"
+        );
+    }
+}

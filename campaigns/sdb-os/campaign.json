@@ -1,0 +1,110 @@
+{
+  "name": "sdb-os",
+  "version": 1,
+  "task": "os",
+  "title": "sdb-os: a microkernel, checked against Linux",
+  "description": "Tickets on one living workspace: a microkernel in Rust, without the standard library or crates, for a 64-bit RISC-V machine in QEMU. Fresh test programs run on Linux and on the kernel, and both must print the same and end the same. This definition holds the first phase, tickets 0-4.",
+  "ladder": "continue",
+  "stages": [
+    {
+      "id": 0,
+      "type": "genesis",
+      "title": "Boot and list the bundle",
+      "prompt": "stages/0_boot/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0
+        ]
+      },
+      "budget_usd": 0.2,
+      "max_turns": 200
+    },
+    {
+      "id": 1,
+      "type": "feature",
+      "title": "Run programs one after the other",
+      "prompt": "stages/1_programs/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1
+        ]
+      },
+      "budget_usd": 0.25,
+      "max_turns": 200,
+      "needs": [
+        0
+      ]
+    },
+    {
+      "id": 2,
+      "type": "feature",
+      "title": "A wrong access stops only its program",
+      "prompt": "stages/2_isolation/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2
+        ]
+      },
+      "budget_usd": 0.15,
+      "max_turns": 200,
+      "needs": [
+        1
+      ]
+    },
+    {
+      "id": 3,
+      "type": "feature",
+      "title": "Bad calls and bad pointers get an error",
+      "prompt": "stages/3_calls/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3
+        ]
+      },
+      "budget_usd": 0.12,
+      "max_turns": 200,
+      "needs": [
+        1
+      ]
+    },
+    {
+      "id": 4,
+      "type": "feature",
+      "title": "Several programs share the processor",
+      "prompt": "stages/4_sharing/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "budget_usd": 0.15,
+      "max_turns": 200,
+      "needs": [
+        1
+      ]
+    }
+  ],
+  "phases": [
+    {
+      "id": 1,
+      "title": "Core",
+      "stages": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ]
+    }
+  ]
+}

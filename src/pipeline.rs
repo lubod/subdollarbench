@@ -2343,8 +2343,6 @@ impl BenchmarkPipeline {
                     run_id: &sandbox.instance_id,
                     seed: verifier_seed,
                     accepted,
-                    target,
-                    agent_failed,
                     checked: lang_check,
                     logger,
                 })
@@ -4310,6 +4308,9 @@ impl BenchmarkPipeline {
             .and_then(|c| c.spec_md.as_deref())
         {
             crate::workspace::write_owned(&config.workdir, "SPEC.md", md, None)?;
+        }
+        if matches!(config.task, TaskType::Os) {
+            crate::os::give_files(&config.workdir)?;
         }
 
         let sandbox = SandboxManager::with_id(&run_id);
