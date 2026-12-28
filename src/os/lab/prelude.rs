@@ -254,10 +254,12 @@ pub fn sieve(o: &mut Line, max: usize) {
     shut(6); let (_, e) = wait(p, 0); o.s(b", "); ended(o, e);
 }
 /// The child reads at 0 and prints at 1, and both are pipes.
+/// R153 F1: it sums what it read. The rest of the buffer is what an earlier
+/// `stream` left, and that depends on how the bytes came.
 pub fn redirect(o: &mut Line, me: &[u8], len: usize, v: usize) {
     pipe(6); pipe(8); let p = fork();
     if p == 0 { shut(7); shut(8); let old = [fd(6), fd(9)]; let a = dup(6, 6, 0); let b = dup(9, 9, 1); sys(57, old[0], 0, 0); sys(57, old[1], 0, 0);
-        let r = read_all(6, big(0), 70_000); let mut l = Line { b: [0; 256], n: 0 }; l.start(me); l.s(b"at 0: ").d(a).s(b" ").d(b).s(b" ").d(r).s(b" bytes ").d((sum(big(0), 70_000) % 100_000) as isize).end(); sys(93, 6, 0, 0); }
+        let r = read_all(6, big(0), 70_000); let mut l = Line { b: [0; 256], n: 0 }; l.start(me); l.s(b"at 0: ").d(a).s(b" ").d(b).s(b" ").d(r).s(b" bytes ").d((sum(big(0), r.max(0) as usize) % 100_000) as isize).end(); sys(93, 6, 0, 0); }
     shut(6); shut(9); fill(big(0), len, v); let ok = write_all(7, big(0), len); shut(7);
     let mut b = [0u8; 200]; let r = read_all(8, b.as_mut_ptr() as usize, 200).clamp(0, 200) as usize; shut(8); let b = black_box(b);
     o.s(if ok { b"sent; got [" } else { b"not sent; [" }); for c in &b[..r] { if *c != b'\n' { o.s(&[*c]); } else { o.s(b"|"); } } o.s(b"], "); let (_, e) = wait(p, 0); ended(o, e);
