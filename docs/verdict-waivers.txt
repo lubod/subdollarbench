@@ -423,3 +423,10 @@ campaign_sdb-sql_openrouter_tencent_hy4.1-flash_20261225_233644_w1 16
 campaign_sdb-sql_openrouter_moonshotai_kimi-k3.2-flash_20261226_095129_w1 15
 campaign_sdb-sql_openrouter_deepseek_deepseek-v4.1-flash-1214_20261222_215503_w1 19
 campaign_sdb-sql_openrouter_prime-intellect_intellect-4_20261224_141818_w3 9
+# 2026-12-28, particle-1 at max, phase 4 ticket 16: model. Its ticket-16 code
+# (stage 15's commit plus s16_full/stage.diff) was built again and tried in a
+# container without a network: an UPDATE of a table of 100,000 or 200,000 rows,
+# which it keeps on disk, answers "OK 0" and changes nothing, 4 of 4 times, before
+# any kill. Tables of 20,000 and 50,000 rows are right. So the crash check's "an
+# acked update was lost" is the model's.
+campaign_sdb-sql_openrouter_particle-ai_particle-1_20261228_095709_w1 16

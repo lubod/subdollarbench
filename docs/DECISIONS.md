@@ -1336,6 +1336,16 @@ about money limit".
   it beats its median at high (69).
 - **The money limit:** measured, not decided. See `docs/OPEN-QUESTIONS.md`,
   "What the money limit really limits".
+- **Result, 2026-12-28: 63 of 76** (10, 12, 22 and 19 of 32), $1.42, no harness
+  fault. Below its median at high (69; 64 to 70 in three careers), so it stays at
+  one career and off the public board. It lost two tickets, both its own:
+  - **16, Larger than memory:** once a table no longer fits in memory (100,000 rows
+    in the test), an `UPDATE` answers `OK 0` and changes nothing. Repeated for free
+    on its ticket-16 code, 4 of 4 times, also without a kill.
+  - **20, PostgreSQL wire protocol:** test coverage below the 80% gate on the first
+    try of both versions, then a restart over the 20 s limit. Its server replays its
+    whole log at each start: a restart with its check took 13 s at ticket 17 and
+    24 s at ticket 20.
 
 ## 63. sdb-os retries lost tickets with a phase's leftover money (2026-12-27)
 
