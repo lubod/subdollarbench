@@ -54,3 +54,57 @@ global_asm!(
 extern "C" { fn registers(out: *mut u64, base: u64, rounds: u64); }
 static mut KEPT: [u64; 30] = [0; 30];
 fn kept(base: u64, rounds: u64) -> u64 { unsafe { registers(addr_of_mut!(KEPT) as *mut u64, base, rounds); KEPT.iter().fold(7, |h, v| (h ^ *v).wrapping_mul(0x100000001b3)) } }
+
+// ---- sleeping ----
+fn nap(seconds: isize, nanos: isize) -> isize { let t = [seconds, nanos]; sys6(115, [1, 0, t.as_ptr() as usize, 0, 0, 0]) }
+
+// ---- copies of this program ----
+fn sys6(n: usize, a: [usize; 6]) -> isize { let r; unsafe { asm!("ecall", in("a7") n, inlateout("a0") a[0] => r, in("a1") a[1], in("a2") a[2], in("a3") a[3], in("a4") a[4], in("a5") a[5]) } r }
+fn fork() -> isize { sys6(220, [17, 0, 0, 0, 0, 0]) }
+fn wait(pid: isize, options: usize) -> (isize, usize) { let mut s = [0i32; 2]; let r = sys6(260, [pid as usize, s.as_mut_ptr() as usize, options, 0, 0, 0]); (r, black_box(s)[0] as u32 as usize) }
+fn ended(o: &mut Line, s: usize) { if s & 127 == 0 { o.s(b"exit ").d((s >> 8 & 255) as isize); } else { o.s(b"killed ").d((s & 127) as isize); } }
+/// The parent changes it after every start; a child must keep the value it got.
+static mut MARK: usize = 0;
+fn mark(v: usize) { unsafe { addr_of_mut!(MARK).write_volatile(v) } }
+fn marked() -> usize { unsafe { addr_of_mut!(MARK).read_volatile() } }
+/// Every program starts two more, `depth` levels deep; the codes flow back up.
+fn tree(depth: usize, s: usize) -> usize {
+    if depth == 0 { return s.wrapping_mul(7) & 255 }
+    let mut p = [0isize; 2];
+    for i in 0..2 { p[i] = fork(); if p[i] == 0 { sys(93, tree(depth - 1, s * 2 + i + 1), 0, 0); } }
+    let mut r = s;
+    for i in 0..2 { let (w, e) = wait(p[i], 0); r = r.wrapping_mul(3) + if w == p[i] { e >> 8 & 255 } else { 999 } }
+    r & 255
+}
+
+// ---- memory on request ----
+static mut MAPS: [(usize, usize); 8] = [(0, 0); 8];
+fn map(slot: usize, len: usize, prot: usize) -> isize {
+    let r = sys6(222, [0, len, prot, 0x22, usize::MAX, 0]);
+    if r < 0 && r > -4096 { return r }
+    unsafe { MAPS[slot] = (r as usize, len) } (r & 4095) as isize
+}
+fn at(slot: usize, offset: usize) -> usize { unsafe { black_box(MAPS)[slot].0.wrapping_add(offset) } }
+fn unmap(slot: usize, offset: usize, len: usize) -> isize { sys(215, at(slot, offset), len, 0) }
+fn protect(slot: usize, offset: usize, len: usize, prot: usize) -> isize { sys(226, at(slot, offset), len, prot) }
+fn dirty(a: usize, len: usize) -> usize { let mut n = 0; for i in 0..len { if unsafe { ((a + i) as *const u8).read_volatile() } != 0 { n += 1 } } n }
+fn sum(a: usize, len: usize) -> usize { let mut h = 0xcbf29ce484222325usize; for i in 0..len { h = (h ^ unsafe { ((a + i) as *const u8).read_volatile() } as usize).wrapping_mul(0x100000001b3) } h }
+fn fill(a: usize, len: usize, base: usize) { for i in 0..len { unsafe { ((a + i) as *mut u8).write_volatile((i.wrapping_mul(base) >> 5) as u8) } } }
+/// Map, use every page, give back; returns what went wrong.
+fn churn(len: usize, times: usize) -> usize {
+    let mut bad = 0;
+    for t in 0..times { if map(7, len, 3) != 0 { return 1000 + t }
+        for p in (0..len).step_by(4096) { let q = at(7, p) as *mut usize; unsafe { if q.read_volatile() != 0 { bad += 1 } q.write_volatile(p + t + 1) } }
+        if unmap(7, 0, len) != 0 { return 2000 + t } }
+    bad
+}
+/// A few pages of a large mapping, and one that only a call touches.
+fn sparse(len: usize, touches: usize, base: usize) -> isize {
+    let r = map(6, len, 3); if r != 0 { return r }
+    let gap = len / touches & !4095; let mut bad = 0;
+    for i in 0..touches { let q = at(6, i * gap + base % 500 * 8) as *mut usize; unsafe { if q.read_volatile() != 0 { bad += 1 } q.write_volatile(base ^ i) } }
+    for i in 0..touches { let q = at(6, i * gap + base % 500 * 8) as *mut usize; if unsafe { q.read_volatile() } != base ^ i { bad += 100 } }
+    let t = at(6, gap - 4096); if sys(113, 1, t, 0) != 0 { bad += 10_000 }
+    if unsafe { (t as *const [usize; 2]).read_volatile() } == [0, 0] { bad += 20_000 }
+    if unmap(6, 0, len) != 0 { bad += 40_000 } bad
+}

@@ -46,7 +46,7 @@ fn r142_c4_an_os_campaign_loads() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-use super::cases::{bundle, cases, checksum, judge, Answer, Case, READY};
+use super::cases::{bundle, cases, checksum, judge, Answer, Case, Order, READY};
 use std::fs;
 use std::path::PathBuf;
 
@@ -62,7 +62,7 @@ fn temp(name: &str) -> PathBuf {
 #[test]
 fn r143_o2_programs_come_from_the_seed() {
     let sources = |seed: &str| -> Vec<String> {
-        (0..5)
+        (0..cases::TITLES.len() as u32)
             .flat_map(|t| cases(t, seed))
             .flat_map(|c| c.programs)
             .map(|p| p.source)
@@ -124,7 +124,7 @@ fn played(ticket: u32) -> (Case, Vec<Answer>, String) {
         })
         .collect();
     let mut out = format!("OpenSBI v1.3\r\n{READY}\r\n");
-    if case.together {
+    if case.order != Order::Turn {
         for word in ["one", "two", "three"] {
             for p in &case.programs {
                 out.push_str(&format!("{}: {word}\r\n", p.name));
@@ -339,14 +339,14 @@ fn r143_o3_ticket_4_is_fair_to_a_fair_kernel() {
 fn r143_o1_the_campaign_loads() {
     let lc = crate::campaign::load_campaign("sdb-os").unwrap();
     assert_eq!(lc.spec.stages.len(), cases::TITLES.len());
-    let mut total = 0.0;
+    let mut total = [0.0; 2];
     for (s, title) in lc.spec.stages.iter().zip(cases::TITLES) {
         assert_eq!(s.title, title);
-        total += s.budget_usd;
+        total[usize::from(s.id > 4)] += s.budget_usd;
         let prompt = fs::read_to_string(lc.root.join(&s.prompt)).unwrap();
         assert!(prompt.contains("/workspace/READY"), "{}", s.prompt);
     }
-    assert!(total <= 0.99, "{total}");
+    assert!(total.iter().all(|t| *t <= 0.99), "{total:?}");
 }
 
 // ---- Proofs that need the sdb-os image: `scripts/os-proofs.sh`, never
@@ -444,7 +444,8 @@ fn r143_o4_proof_the_given_tools_work() {
 
 /// Bugs a kernel can have: what to change in the reference, and the ticket
 /// that must notice.
-const BUGS: [(&str, &str, &str, u32); 14] = [
+type Bug = (&'static str, &'static str, &'static str, u32);
+const BUGS: [Bug; 14] = [
     ("list skips the last file", "(0..r32(BUNDLE + 8))", "(0..r32(BUNDLE + 8).saturating_sub(1))", 0),
     ("one register is lost in a trap", "\"ld s11, 216(a0)\"", "\"ld s11, 208(a0)\"", 1),
     ("the exit code keeps 7 bits", "stop(\"exit\", a0 & 255)", "stop(\"exit\", a0 & 127)", 1),
@@ -476,10 +477,16 @@ const BUGS: [(&str, &str, &str, u32); 14] = [
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r143_o4_proof_planted_bugs_are_caught() {
     let source = fs::read_to_string(reference().join("src/main.rs")).unwrap();
+    let missed: Vec<&str> = (0..5).flat_map(|t| missed(t, &BUGS, &source)).collect();
+    assert!(missed.is_empty(), "missed: {missed:?}");
+}
+
+/// The bugs of one ticket that its grader does not notice.
+fn missed(ticket: u32, bugs: &[Bug], source: &str) -> Vec<&'static str> {
     let mut missed = Vec::new();
-    for ticket in 0..5 {
+    {
         let mut exam = Exam::new(&format!("proof-bug{ticket}"), "bugs", &[ticket]).unwrap();
-        for (bug, good, bad, _) in BUGS.iter().filter(|b| b.3 == ticket) {
+        for (bug, good, bad, _) in bugs.iter().filter(|b| b.3 == ticket) {
             let dir = temp("bug");
             fs::create_dir_all(dir.join("src")).unwrap();
             for f in ["Cargo.toml", "Cargo.lock"] {
@@ -489,20 +496,23 @@ fn r143_o4_proof_planted_bugs_are_caught() {
             let r = graded(&mut exam, &dir).remove(0);
             let first = r.error.as_deref().and_then(|e| e.lines().next());
             println!("ticket {ticket}, {bug}: {}", first.unwrap_or("MISSED"));
+            if std::env::var("SDB_OS_SHOW").is_ok_and(|b| b == *bug) {
+                println!("{}", r.error.as_deref().unwrap_or(""));
+            }
             if r.passed || r.error.is_some_and(|e| e.contains("[BUILD]")) {
                 missed.push(*bug);
             }
             let _ = fs::remove_dir_all(&dir);
         }
     }
-    assert!(missed.is_empty(), "missed: {missed:?}");
+    missed
 }
 
 /// The planted bugs still apply to the reference (no container needed).
 #[test]
 fn r143_o4_the_planted_bugs_apply() {
     let source = fs::read_to_string(reference().join("src/main.rs")).unwrap();
-    for (bug, good, bad, _) in BUGS {
+    for (bug, good, bad, _) in BUGS.iter().chain(&LATER).copied() {
         assert_eq!(source.matches(good).count(), 1, "{bug}");
         assert_ne!(
             source.replacen(good, bad, 1),
@@ -510,4 +520,242 @@ fn r143_o4_the_planted_bugs_apply() {
             "{bug} changes nothing"
         );
     }
+}
+
+/// R144 P8: the same for tickets 5-7.
+const LATER: [Bug; 21] = [
+    ("sleeping does nothing", "p.state = State::Sleep(time()", "p.state = State::Sleep(0 & time()", 5),
+    ("a sleeper keeps the processor", "p.state = State::Sleep(time().saturating_add(s.saturating_mul(10_000_000)).saturating_add(n.div_ceil(100) + 1)); return true }", "let t = time() + n.div_ceil(100) + 1; while time() < t {} 0 }", 5),
+    ("the machine stops when all sleep", "if alive { sbi(", "if alive && first == usize::MAX { sbi(", 5),
+    ("a sleeper waits for a quiet moment", "State::Sleep(t) if now < t =>", "State::Sleep(t) if now < t || PROCS.iter().any(|p| p.state == State::Ready) =>", 5),
+    ("a bad time is taken", "(s as isize) < 0 || n >= 1_000_000_000", "false", 5),
+    ("a sleeper wakes a little early", "n.div_ceil(100) + 1", "n / 101", 5),
+    ("the child works in the parent's memory", "else { core::ptr::copy_nonoverlapping((e >> 10 << 12) as *const u8, p as *mut u8, 4096) }", "else { free(p); *new = e }", 6),
+    ("the child gets the program as it was loaded", "let Some(p) = page() else { return false };", "let Some(p) = page() else { return false }; if level == 0 && e & W != 0 { *new = p >> 12 << 10 | e & 0x3ff; continue }", 6),
+    ("wait takes any child", "|| pid != -1 && pid != p.pid as isize", "", 6),
+    ("a killed child looks like one that ended", "let status = if why == \"exit\" { n << 8 } else { n };", "let status = n << 8;", 6),
+    ("a child's memory is never given back", "drop_space(me.root, 2);\n    for p", "if me.parent == INIT { drop_space(me.root, 2) }\n    for p", 6),
+    ("asking without waiting waits", "None if a2 & 1 != 0 => 0,", "", 6),
+    ("a program without children waits for ever", "if any { None } else { Some(-10) }", "None", 6),
+    ("munmap only says so", "if *s & (V | HELD) != 0 { free(*s >> 10 << 12) } *s = 0", "let _ = s;", 7),
+    ("munmap keeps the memory", "if *s & (V | HELD) != 0 { free(*s >> 10 << 12) } *s = 0", "*s = 0", 7),
+    ("mprotect only says so", "226 => mprotect(p, a0, a1, a2),", "226 => { let _ = mprotect; 0 }", 7),
+    ("a closed page forgets its contents", "if to == 0 { HELD } else", "if to == 0 { 0 } else", 7),
+    ("a call can't use an untouched page", "fn to_user(root: usize, va: usize, from: &[u8]) -> bool {", "fn to_user(root: usize, va: usize, from: &[u8]) -> bool { if slot(root, va, false).is_some_and(|s| unsafe { *s } & V == 0) { return false }", 7),
+    ("every page is paid for at once", "Some(s) => unsafe { *s = ASKED | perms(prot) }", "Some(s) => unsafe { *s = ASKED | perms(prot); if user(p.root, at + (i << 12), R).is_none() { return -12 } }", 7),
+    ("a length of 0 is fine", "if n == 0 { return -22 }", "", 7),
+    ("a read-only area can be written", "prot << 1 & (R | W | X) |", "prot << 1 & (R | W | X) | W |", 7),
+];
+
+/// R144 P8: the reference passes tickets 5-7, 24 boots each.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r144_p8_proof_the_reference_passes() {
+    for seed in ["one", "two", "three"] {
+        let mut exam = Exam::new(&format!("proof-{seed}"), seed, &[5, 6, 7]).unwrap();
+        for r in graded(&mut exam, &reference()) {
+            assert!(r.passed, "{seed}, ticket {}: {:?}", r.stage, r.error);
+        }
+    }
+}
+
+fn none_missed(ticket: u32) {
+    let source = fs::read_to_string(reference().join("src/main.rs")).unwrap();
+    let missed = missed(ticket, &LATER, &source);
+    assert!(missed.is_empty(), "missed: {missed:?}");
+}
+
+/// R144 P8: the planted bugs of each ticket are caught by it.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r144_p8_proof_bugs_of_ticket_5() {
+    none_missed(5);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r144_p8_proof_bugs_of_ticket_6() {
+    none_missed(6);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r144_p8_proof_bugs_of_ticket_7() {
+    none_missed(7);
+}
+
+/// A `together` case played by a fair kernel: every line at the time `when`
+/// gives for it, a number between 0 (the earliest) and 1 (the latest).
+fn played_in_time(case: &Case, mut when: impl FnMut(usize, usize) -> f64) -> (Vec<Answer>, String) {
+    let mut lines: Vec<(f64, String)> = Vec::new();
+    let mut answers = Vec::new();
+    for (p, (program, due)) in case.programs.iter().zip(cases::due(case)).enumerate() {
+        let mut output = String::new();
+        let mut last = 0.0;
+        for (i, (from, to)) in due.iter().enumerate() {
+            // A program that computes has no latest time: say three times.
+            let to = to.unwrap_or(from * 3.0 + 25.0);
+            last = f64::max(last, from + (to - from) * when(p, i));
+            let line = if i + 1 < due.len() {
+                format!("{}: {i}", program.name)
+            } else {
+                format!("[{}] exit 0", program.name)
+            };
+            lines.push((last, line.clone()));
+            if i + 1 < due.len() {
+                output.push_str(&format!("{line}\n"));
+            }
+        }
+        answers.push(Answer {
+            output: output.into_bytes(),
+            end: "exit 0".into(),
+        });
+    }
+    lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let text: String = lines.iter().map(|l| format!("{}\n", l.1)).collect();
+    (answers, format!("{READY}\n{text}"))
+}
+
+/// R144 P5: the order of wake-ups is compared only where it is certain. A
+/// kernel anywhere inside the promise passes; one that wakes a sleeper after
+/// everybody else does not.
+#[test]
+fn r144_p5_a_sleeper_may_be_late_within_the_promise() {
+    let (mut certain, mut boots) = (0, 0);
+    for seed in 0..40 {
+        for case in cases(5, &format!("wake{seed}")) {
+            if case.order == Order::Turn {
+                continue;
+            }
+            boots += 1;
+            let mut rng = programs::Rng::new("late", 5, seed);
+            for extreme in [true, false] {
+                let (answers, text) = played_in_time(&case, |_, _| {
+                    let x = rng.range(0, 1000) as f64 / 1000.0;
+                    if extreme {
+                        x.round()
+                    } else {
+                        x
+                    }
+                });
+                judge(&case, &answers, text.as_bytes(), "rc 0").unwrap();
+            }
+            // One sleeper wakes long after everybody else. In a boot whose
+            // sleeps all end close together no order is certain.
+            certain += usize::from((0..case.programs.len()).any(|late| {
+                let (answers, text) =
+                    played_in_time(&case, |p, i| if p == late && i > 0 { 50.0 } else { 0.0 });
+                judge(&case, &answers, text.as_bytes(), "rc 0")
+                    .is_err_and(|e| e.contains("woke too late"))
+            }));
+        }
+    }
+    assert!(certain * 10 >= boots * 8, "{certain} of {boots}");
+}
+
+/// R144 P6, P7: what Linux leaves open is never looked at. No new area is asked
+/// for after a hole was made, only readable pages are read, only a page that
+/// must not be touched ends a program, and every step kind comes up.
+#[test]
+fn r144_p7_no_program_looks_at_a_place_linux_leaves_open() {
+    use programs::Step;
+    let (mut reaches, mut large) = (0, 0);
+    for seed in 0..60 {
+        for p in cases(7, &format!("open{seed}"))
+            .into_iter()
+            .flat_map(|c| c.programs)
+        {
+            let mut areas: Vec<Vec<Option<u64>>> = Vec::new();
+            let mut holes = false;
+            let pages =
+                |at: u64, len: u64| (at / 4096) as usize..(at + len).div_ceil(4096) as usize;
+            for (i, s) in p.steps.iter().enumerate() {
+                match s {
+                    Step::Map { slot, len, prot } => {
+                        assert!(!holes && *slot == areas.len() as u64, "{}", p.story());
+                        areas.push(vec![Some(*prot); len.div_ceil(4096) as usize]);
+                    }
+                    Step::Churn { .. } | Step::Sparse { .. } => {
+                        assert!(!holes);
+                        large += 1;
+                    }
+                    Step::Fill { slot, at, len, .. } => {
+                        let of = &areas[*slot as usize][pages(*at, *len)];
+                        assert!(of.iter().all(|x| *x == Some(3)), "{}", p.story());
+                    }
+                    Step::Sum { slot, at, len } => {
+                        let of = &areas[*slot as usize][pages(*at, *len)];
+                        assert!(
+                            of.iter().all(|x| x.is_some_and(|x| x & 1 == 1)),
+                            "{}",
+                            p.story()
+                        );
+                    }
+                    Step::Unmap { slot, at, len } => {
+                        holes = true;
+                        areas[*slot as usize][pages(*at, *len)].fill(None);
+                    }
+                    Step::Protect {
+                        slot,
+                        at,
+                        len,
+                        prot,
+                    } => {
+                        let of = &mut areas[*slot as usize][pages(*at, *len)];
+                        assert!(of.iter().all(Option::is_some), "{}", p.story());
+                        of.fill(Some(*prot));
+                    }
+                    Step::Reach { slot, at, write } => {
+                        assert_eq!(i + 1, p.steps.len());
+                        let of = areas[*slot as usize][(at / 4096) as usize];
+                        let allowed =
+                            of.is_some_and(|x| if *write { x & 2 != 0 } else { x & 1 != 0 });
+                        assert!(!allowed, "{}", p.story());
+                        reaches += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(reaches > 100 && large > 100, "{reaches} {large}");
+}
+
+/// R144 P6, P7: Linux gives the same lines for the same programs twice.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r144_p6_proof_linux_agrees_with_itself() {
+    let mut said = Vec::new();
+    for run in 0..2 {
+        let exam = Exam::new(&format!("proof-again{run}"), "again", &[5, 6, 7]).unwrap();
+        said.push(exam.lab.linux(&exam.work).unwrap());
+    }
+    assert!(said[0] == said[1], "Linux gave two different answers");
+}
+
+/// R144 P6: a boot of ticket 6 keeps the promise of its prompt: at most 30
+/// programs at the same time.
+#[test]
+fn r144_p6_a_boot_never_has_too_many_programs() {
+    use programs::Step;
+    fn most(steps: &[Step]) -> u64 {
+        let children = steps.iter().map(|s| match s {
+            Step::Child(inner) => most(inner),
+            Step::Family { jobs, .. } => jobs.len() as u64,
+            Step::Tree { depth, .. } => (2 << depth) - 2,
+            Step::Many(_) | Step::Poll { .. } | Step::Ids => 1,
+            _ => 0,
+        });
+        1 + children.max().unwrap_or(0)
+    }
+    let mut largest = 0;
+    for seed in 0..300 {
+        for case in cases(6, &format!("many{seed}")) {
+            let each = case.programs.iter().map(|p| most(&p.steps));
+            largest = largest.max(if case.order == Order::Turn {
+                each.max().unwrap()
+            } else {
+                each.sum()
+            });
+        }
+    }
+    assert!((20..=30).contains(&largest), "{largest}");
 }

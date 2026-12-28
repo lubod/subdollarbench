@@ -20,6 +20,6 @@ for f in "$@"; do
 done
 python3 bundle.py "$out/bundle" "$init" "${files[@]}"
 timeout "${SECONDS_MAX:-10}" qemu-system-riscv64 -machine virt -m 128M -smp 1 \
-    -display none -serial stdio -monitor none -bios default -icount shift=0 \
+    -display none -serial stdio -monitor none -bios default -icount shift=0,sleep=off \
     -kernel "target/$T/release/kernel" \
     -device "loader,file=$out/bundle,addr=0x84000000,force-raw=on" </dev/null

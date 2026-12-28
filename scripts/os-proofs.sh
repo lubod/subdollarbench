@@ -6,7 +6,7 @@
 # cores, a few minutes at a time, and the grading lock of every running cell
 # held while the containers run. The build comes first, without the lock.
 #
-# Usage: scripts/os-proofs.sh [test name part]
+# Usage: scripts/os-proofs.sh [part of the proofs' names]
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 docker image inspect subdollar-sandbox-os >/dev/null 2>&1 || {
@@ -24,14 +24,6 @@ while read -r pid; do
     dir="$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | sed -n 's/^SDB_RUNS_DIR=//p')"
     [[ -n "$dir" ]] && locks+=("$dir/.grading.lock")
 done < <(pgrep -f 'subdollarbench campaign run' || true)
-# A cell holds one lock at a time, so taking them in order cannot deadlock.
-held=0
-while read -r lock; do
-    [[ -d "$(dirname "$lock")" ]] || continue
-    exec {fd}>>"$lock"
-    flock "$fd"
-    held=$((held + 1))
-done < <(printf '%s\n' "${locks[@]}" | sort -u)
 # The time limit stops cargo, not Docker: remove what the proofs left, by the
 # names only they use.
 runs="$(mktemp -d)"
@@ -40,10 +32,28 @@ cleanup() {
     rm -rf "$runs"
 }
 trap cleanup EXIT
-started=$SECONDS
-echo "[os-proofs] holding $held grading lock(s)"
-rc=0
-SDB_RUNS_DIR="$runs" timeout 300 nice -n 19 cargo test --lib \
-    "os::tests::${1:-r143_o4_proof}" -- --ignored --test-threads 1 --nocapture || rc=$?
-echo "[os-proofs] held the lock for $((SECONDS - started)) s; rc $rc"
-exit "$rc"
+mapfile -t proofs < <(cargo test --lib os::tests::r1 -- --ignored --list 2>/dev/null \
+    | sed -n 's/: test$//p' | grep -F -- "${1:-_proof_}")
+[[ ${#proofs[@]} -gt 0 ]] || { echo "[os-proofs] FATAL: no proof matches ${1:-_proof_}" >&2; exit 1; }
+bad=0
+for proof in "${proofs[@]}"; do
+    # Each proof takes the locks anew, so a cell waits for one at most. A cell
+    # holds one lock at a time, so taking them in order cannot deadlock.
+    rc=0
+    (
+        while read -r lock; do
+            [[ -d "$(dirname "$lock")" ]] || continue
+            exec {fd}>>"$lock"
+            flock "$fd"
+        done < <(printf '%s\n' "${locks[@]}" | sort -u)
+        started=$SECONDS
+        rc=0
+        SDB_RUNS_DIR="$runs" timeout 300 nice -n 19 cargo test --lib "$proof" -- \
+            --exact --ignored --nocapture || rc=$?
+        echo "[os-proofs] $proof: rc $rc, held the lock for $((SECONDS - started)) s"
+        exit "$rc"
+    ) || rc=$?
+    [[ $rc -eq 0 ]] || bad=1
+done
+echo "[os-proofs] RESULT: $([[ $bad -eq 0 ]] && echo PASS || echo FAIL)"
+exit "$bad"

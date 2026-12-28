@@ -1,5 +1,6 @@
-//! Reference microkernel, tickets 0-4: the bundle, programs in user mode, page
-//! tables, checked calls, and a timer that shares the processor.
+//! Reference microkernel, tickets 0-7: the bundle, programs in user mode, page
+//! tables, checked calls, a timer that shares the processor, sleeping, copies
+//! of a program, and memory on request.
 #![no_std]
 #![no_main]
 use core::arch::{asm, global_asm};
@@ -54,6 +55,9 @@ fn page() -> Option<usize> { unsafe {
     core::ptr::write_bytes(p as *mut u8, 0, 4096); Some(p) } }
 fn free(p: usize) { unsafe { *(p as *mut usize) = FREE; FREE = p } }
 const V: usize = 1; const R: usize = 2; const W: usize = 4; const X: usize = 8; const U: usize = 16; const AD: usize = 0xc0;
+// Two bits the hardware ignores: a page the program asked for (it gets memory
+// when it is first touched), and one that holds memory but allows nothing.
+const ASKED: usize = 0x100; const HELD: usize = 0x200;
 fn slot(root: usize, va: usize, make: bool) -> Option<*mut usize> { unsafe {
     let mut t = root;
     for l in [2usize, 1] { let e = (t as *mut usize).add(va >> (12 + 9 * l) & 511);
@@ -62,16 +66,51 @@ fn slot(root: usize, va: usize, make: bool) -> Option<*mut usize> { unsafe {
     Some((t as *mut usize).add(va >> 12 & 511)) } }
 /// The physical address of a user byte the program itself may read or write.
 fn user(root: usize, va: usize, need: usize) -> Option<usize> {
-    if va >= 1 << 38 { return None } let e = unsafe { *slot(root, va, false)? };
+    if va >= 1 << 38 { return None } let s = slot(root, va, false)?;
+    unsafe { if *s & (V | HELD | ASKED) == ASKED && *s & need == need { *s = page()? >> 12 << 10 | *s | V | U | AD } } let e = unsafe { *s };
     if e & (V | U | need) == V | U | need { Some((e >> 10 << 12) + (va & 4095)) } else { None } }
 fn space() -> Option<usize> { let root = page()?; unsafe { *(root as *mut usize).add(2) = 0x8000_0000usize >> 12 << 10 | V | R | W | X | AD } Some(root) }
 fn drop_space(t: usize, level: usize) { for i in 0..512 { let e = unsafe { *(t as *const usize).add(i) };
-    if e & V != 0 && !(level == 2 && e & R != 0) { let p = e >> 10 << 12; if level > 0 { drop_space(p, level - 1) } else { free(p) } } } free(t) }
+    if e & (V | HELD) != 0 && !(level == 2 && e & R != 0) { let p = e >> 10 << 12; if level > 0 { drop_space(p, level - 1) } else { free(p) } } } free(t) }
+
+/// Copy the tables and the program's pages; `false` when memory ran out.
+fn copy_space(from: usize, to: usize, level: usize) -> bool { for i in 0..512 { unsafe {
+    let e = *(from as *const usize).add(i); let new = (to as *mut usize).add(i);
+    if level == 2 && e & R != 0 || e & (V | HELD) == 0 { *new = e; continue }
+    let Some(p) = page() else { return false }; *new = p >> 12 << 10 | e & 0x3ff;
+    if level > 0 { if !copy_space(e >> 10 << 12, p, level - 1) { return false } }
+    else { core::ptr::copy_nonoverlapping((e >> 10 << 12) as *const u8, p as *mut u8, 4096) } } } true }
+/// Copy to or from the program, if every byte is its own.
+fn to_user(root: usize, va: usize, from: &[u8]) -> bool {
+    if (0..from.len()).any(|i| user(root, va.wrapping_add(i), W).is_none()) { return false }
+    for (i, b) in from.iter().enumerate() { unsafe { *(user(root, va + i, W).unwrap() as *mut u8) = *b } } true }
+fn from_user(root: usize, va: usize) -> Option<usize> { let mut v = [0u8; 8];
+    for (i, b) in v.iter_mut().enumerate() { *b = unsafe { *(user(root, va.wrapping_add(i), R)? as *const u8) } } Some(usize::from_le_bytes(v)) }
+/// Linux's protection bits (1 read, 2 write, 4 run) as page bits.
+fn perms(prot: usize) -> usize { prot << 1 & (R | W | X) | if prot & 2 != 0 { R } else { 0 } }
+const LARGEST: usize = 4 << 30;
+fn mmap(p: &mut Proc, len: usize, prot: usize, flags: usize) -> isize {
+    if len == 0 || flags != 0x22 { return -22 } if len > LARGEST { return -12 }
+    let (at, n) = (p.free_at, (len + 4095) >> 12); p.free_at += (n + 1) << 12;
+    for i in 0..n { match slot(p.root, at + (i << 12), true) { Some(s) => unsafe { *s = ASKED | perms(prot) }, None => { munmap(p, at, len); return -12 } } } at as isize }
+fn pages(at: usize, len: usize) -> Option<usize> { if at & 4095 != 0 || len >= 1 << 38 || at >= 1 << 38 { None } else { Some((len + 4095) >> 12) } }
+fn munmap(p: &mut Proc, at: usize, len: usize) -> isize {
+    let Some(n) = pages(at, len) else { return -22 }; if n == 0 { return -22 }
+    for i in 0..n { if let Some(s) = slot(p.root, at + (i << 12), false) { unsafe { if *s & (V | HELD) != 0 { free(*s >> 10 << 12) } *s = 0 } } } 0 }
+fn mprotect(p: &mut Proc, at: usize, len: usize, prot: usize) -> isize {
+    let Some(n) = pages(at, len) else { return -22 };
+    for i in 0..n { match slot(p.root, at + (i << 12), false) { Some(s) if unsafe { *s } != 0 => unsafe {
+        let held = *s & (V | HELD) != 0; let to = perms(prot);
+        *s = *s >> 10 << 10 | ASKED | to | if !held { 0 } else if to == 0 { HELD } else { V | U | AD } }, _ => return -12 } } 0 }
 
 // ---- programs ----
-#[repr(C)] #[derive(Clone, Copy)] struct Proc { f: [usize; 32], root: usize, live: bool, name: &'static str }
-const MAX: usize = 16;
-static mut PROCS: [Proc; MAX] = [Proc { f: [0; 32], root: 0, live: false, name: "" }; MAX];
+#[repr(C)] #[derive(Clone, Copy)] struct Proc { f: [usize; 32], root: usize, state: State, pid: usize, parent: usize, free_at: usize, name: &'static str }
+#[derive(Clone, Copy, PartialEq)] enum State { Free, Ready, Sleep(usize), Wait(isize, usize), Dead(usize) }
+/// The parent of a program that `init` started, and of one whose parent is gone.
+const INIT: usize = 0; const NOBODY: usize = usize::MAX;
+const MAX: usize = 64; static mut PIDS: usize = 0;
+fn new_pid() -> usize { unsafe { PIDS += 1; PIDS } }
+static mut PROCS: [Proc; MAX] = [Proc { f: [0; 32], root: 0, state: State::Free, pid: 0, parent: 0, free_at: 0, name: "" }; MAX];
 static mut CUR: usize = 0;
 const TOP: usize = 0x3f_ffff_f000; const STACK: usize = 1 << 20;
 fn load(name: &'static str) -> Result<Proc, &'static str> {
@@ -91,15 +130,34 @@ fn load(name: &'static str) -> Result<Proc, &'static str> {
     // argc = 1, argv[0] = the name, no environment, an empty aux vector.
     let sp = TOP - 128; let k = user(root, sp, W).unwrap(); unsafe { let q = k as *mut usize; *q = 1; *q.add(1) = sp + 64; core::ptr::copy_nonoverlapping(name.as_ptr(), (k + 64) as *mut u8, name.len()) }
     let mut f = [0; 32]; f[0] = r64(a + 24); f[2] = sp; unsafe { asm!("fence.i") }
-    Ok(Proc { f, root, live: true, name })
+    Ok(Proc { f, root, state: State::Ready, pid: new_pid(), parent: INIT, free_at: 0x20_0000_0000, name })
 }
 fn start(name: &'static str) { match load(name) { Err(e) => { say!("[{}] {}", name, e); }
-    Ok(p) => unsafe { for i in 0..MAX { if !PROCS[i].live { PROCS[i] = p; return } } say!("[{}] too many programs", name); } } }
-fn stop(why: &str, n: usize) { unsafe { let p = &mut PROCS[CUR]; p.live = false; say!("[{}] {} {}", p.name, why, n);
-    asm!("csrw satp, zero", "sfence.vma"); drop_space(p.root, 2) } }
+    Ok(p) => unsafe { for i in 0..MAX { if PROCS[i].state == State::Free { PROCS[i] = p; return } } say!("[{}] too many programs", name); } } }
+fn stop(why: &str, n: usize) { unsafe { let me = PROCS[CUR]; if me.parent == INIT { say!("[{}] {} {}", me.name, why, n); }
+    asm!("csrw satp, zero", "sfence.vma"); drop_space(me.root, 2);
+    for p in PROCS.iter_mut() { if p.state != State::Free && p.parent == me.pid { p.parent = NOBODY; if let State::Dead(_) = p.state { p.state = State::Free } } }
+    let status = if why == "exit" { n << 8 } else { n };
+    PROCS[CUR].state = if me.parent == INIT || me.parent == NOBODY { State::Free } else { State::Dead(status) } } }
+/// `wait4` for program `w`: `None` while a child it asks for still runs.
+fn reap(w: usize, pid: isize, status: usize) -> Option<isize> { unsafe { let me = PROCS[w]; let mut any = false;
+    for p in PROCS.iter_mut() { if p.state == State::Free || p.parent != me.pid || pid != -1 && pid != p.pid as isize { continue } any = true;
+        if let State::Dead(s) = p.state { if status != 0 && !to_user(me.root, status, &(s as u32).to_le_bytes()) { return Some(-14) } p.state = State::Free; return Some(p.pid as isize) } }
+    if any { None } else { Some(-10) } } }
+fn fork(p: &Proc) -> isize { unsafe { let Some(i) = (0..MAX).find(|&i| PROCS[i].state == State::Free) else { return -11 };
+    let Some(root) = page() else { return -12 }; if !copy_space(p.root, root, 2) { drop_space(root, 2); return -12 }
+    let mut c = *p; c.root = root; c.f[10] = 0; c.pid = new_pid(); c.parent = p.pid; PROCS[i] = c; c.pid as isize } }
+fn time() -> usize { let t; unsafe { asm!("rdtime {}", out(reg) t) } t }
 fn tick() { let t: usize; unsafe { asm!("rdtime {}", out(reg) t) } sbi(0x54494D45, 0, t + 10_000, 0) }
 fn next() -> ! { unsafe { loop {
-    for k in 1..=MAX { let i = (CUR + k) % MAX; if PROCS[i].live { CUR = i; let p = &PROCS[i]; enter(p.f.as_ptr(), 8 << 60 | p.root >> 12) } }
+    let mut alive = false; let mut first = usize::MAX; let now = time();
+    for k in 1..=MAX { let i = (CUR + k) % MAX;
+        match PROCS[i].state { State::Free | State::Dead(_) => continue, State::Ready => {}
+            State::Sleep(t) if now < t => { alive = true; first = first.min(t); continue } State::Sleep(_) => {}
+            State::Wait(pid, status) => match reap(i, pid, status) { None => { alive = true; continue } Some(r) => PROCS[i].f[10] = r as usize } }
+        PROCS[i].state = State::Ready; CUR = i; let p = &PROCS[i]; enter(p.f.as_ptr(), 8 << 60 | p.root >> 12) }
+    // Everybody sleeps: so does the machine, until the first one is due.
+    if alive { sbi(0x54494D45, 0, first, 0); asm!("wfi"); tick(); continue }
     if !step() { off(false) } } } }
 
 fn write(root: usize, fd: usize, ptr: usize, len: usize) -> isize {
@@ -109,13 +167,21 @@ fn write(root: usize, fd: usize, ptr: usize, len: usize) -> isize {
     done = 0; while done < len { let v = ptr + done; let n = (4096 - (v & 4095)).min(len - done); put(bytes(user(root, v, R).unwrap(), n)); done += n } len as isize }
 fn call(p: &mut Proc) -> bool { let (a0, a1, a2) = (p.f[10], p.f[11], p.f[12]); p.f[0] += 4;
     let r = match p.f[17] { 64 => write(p.root, a0, a1, a2), 93 | 94 => { stop("exit", a0 & 255); return true } 124 => { p.f[10] = 0; return true }
-        113 => { let t: usize; unsafe { asm!("rdtime {}", out(reg) t) } if a0 > 1 { -22 } else { let v = [t / 10_000_000, t % 10_000_000 * 100]; let mut r = 0;
-            if (0..2).any(|i| user(p.root, a1.wrapping_add(i * 8), W).is_none()) { r = -14 } else { for i in 0..2 { unsafe { *(user(p.root, a1 + i * 8, W).unwrap() as *mut usize) = v[i] } } } r } }
+        113 => { let t: usize; unsafe { asm!("rdtime {}", out(reg) t) } if a0 > 1 { -22 } else { let mut v = [0; 16];
+            v[..8].copy_from_slice(&(t / 10_000_000).to_le_bytes()); v[8..].copy_from_slice(&(t % 10_000_000 * 100).to_le_bytes());
+            if to_user(p.root, a1, &v) { 0 } else { -14 } } }
+        115 => if a0 > 1 || a1 != 0 { -22 } else { match (from_user(p.root, a2), from_user(p.root, a2.wrapping_add(8))) { (Some(s), Some(n)) => {
+            if (s as isize) < 0 || n >= 1_000_000_000 { -22 } else { p.f[10] = 0;
+                p.state = State::Sleep(time().saturating_add(s.saturating_mul(10_000_000)).saturating_add(n.div_ceil(100) + 1)); return true } } _ => -14 } },
+        172 => p.pid as isize, 173 => p.parent as isize,
+        220 => if a0 != 17 || a1 != 0 { -22 } else { fork(p) },
+        260 => { match unsafe { reap(CUR, a0 as isize, a1) } { Some(r) => r, None if a2 & 1 != 0 => 0, None => { p.state = State::Wait(a0 as isize, a1); return true } } }
+        222 => mmap(p, a1, a2, p.f[13]), 215 => munmap(p, a0, a1), 226 => mprotect(p, a0, a1, a2),
         _ => -38 }; p.f[10] = r as usize; false }
 #[no_mangle] extern "C" fn on_trap(_f: *mut usize) -> ! { let (cause, status): (usize, usize); unsafe { asm!("csrr {}, scause", "csrr {}, sstatus", out(reg) cause, out(reg) status) }
     if status & 0x100 != 0 { let (e, v): (usize, usize); unsafe { asm!("csrr {}, sepc", "csrr {}, stval", out(reg) e, out(reg) v) } panic!("trap {} at {:x} value {:x}", cause, e, v) }
-    let p = unsafe { &mut *core::ptr::addr_of_mut!(PROCS[CUR]) }; let mut again = true;
-    match cause { 0x8000_0000_0000_0005 => { tick(); again = false } 8 => again = !call(p), 2 => { stop("killed", 4); again = false } 3 => { stop("killed", 5); again = false } _ => { stop("killed", 11); again = false } }
+    let p = unsafe { &mut *core::ptr::addr_of_mut!(PROCS[CUR]) }; let mut again = true; let at: usize; unsafe { asm!("csrr {}, stval", out(reg) at) }
+    match cause { 12 | 13 | 15 if user(p.root, at, match cause { 12 => X, 13 => R, _ => W }).is_some() => {} 0x8000_0000_0000_0005 => { tick(); again = false } 8 => again = !call(p), 2 => { stop("killed", 4); again = false } 3 => { stop("killed", 5); again = false } _ => { stop("killed", 11); again = false } }
     if again { unsafe { enter(p.f.as_ptr(), 8 << 60 | p.root >> 12) } } next() }
 
 // ---- init: `list`, `run a`, `together a b c` ----
