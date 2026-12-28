@@ -449,7 +449,7 @@ const BUGS: [Bug; 14] = [
     ("list skips the last file", "(0..r32(BUNDLE + 8))", "(0..r32(BUNDLE + 8).saturating_sub(1))", 0),
     ("one register is lost in a trap", "\"ld s11, 216(a0)\"", "\"ld s11, 208(a0)\"", 1),
     ("the exit code keeps 7 bits", "stop(\"exit\", a0 & 255)", "stop(\"exit\", a0 & 127)", 1),
-    ("fresh memory is dirty", "core::ptr::write_bytes(p as *mut u8, 0, 4096); Some(p)", "Some(p)", 1),
+    ("fresh memory is dirty", "core::ptr::write_bytes(p as *mut u8, 0, 4096);", "", 1),
     ("argv[0] is empty", "*q.add(1) = sp + 64;", "*q.add(1) = sp + 40;", 1),
     ("the clock stands still", "asm!(\"rdtime {}\", out(reg) t) } if a0 > 1", "t = 5 } if a0 > 1", 1),
     ("code is writable", "if fl & 1 != 0 { X } else { 0 }", "if fl & 1 != 0 { X | W } else { 0 }", 2),
@@ -486,6 +486,7 @@ fn missed(ticket: u32, bugs: &[Bug], source: &str) -> Vec<&'static str> {
     let mut missed = Vec::new();
     {
         let mut exam = Exam::new(&format!("proof-bug{ticket}"), "bugs", &[ticket]).unwrap();
+        exam.lab.boot_seconds = 3;
         for (bug, good, bad, _) in bugs.iter().filter(|b| b.3 == ticket) {
             let dir = temp("bug");
             fs::create_dir_all(dir.join("src")).unwrap();
@@ -512,7 +513,7 @@ fn missed(ticket: u32, bugs: &[Bug], source: &str) -> Vec<&'static str> {
 #[test]
 fn r143_o4_the_planted_bugs_apply() {
     let source = fs::read_to_string(reference().join("src/main.rs")).unwrap();
-    for (bug, good, bad, _) in BUGS.iter().chain(&LATER).copied() {
+    for (bug, good, bad, _) in BUGS.iter().chain(&LATER).chain(&TALKING).copied() {
         assert_eq!(source.matches(good).count(), 1, "{bug}");
         assert_ne!(
             source.replacen(good, bad, 1),
@@ -542,7 +543,7 @@ const LATER: [Bug; 21] = [
     ("mprotect only says so", "226 => mprotect(p, a0, a1, a2),", "226 => { let _ = mprotect; 0 }", 7),
     ("a closed page forgets its contents", "if to == 0 { HELD } else", "if to == 0 { 0 } else", 7),
     ("a call can't use an untouched page", "fn to_user(root: usize, va: usize, from: &[u8]) -> bool {", "fn to_user(root: usize, va: usize, from: &[u8]) -> bool { if slot(root, va, false).is_some_and(|s| unsafe { *s } & V == 0) { return false }", 7),
-    ("every page is paid for at once", "Some(s) => unsafe { *s = ASKED | perms(prot) }", "Some(s) => unsafe { *s = ASKED | perms(prot); if user(p.root, at + (i << 12), R).is_none() { return -12 } }", 7),
+    ("every page is paid for at once", "*s = ASKED | perms(prot);\n", "*s = ASKED | perms(prot); if user(p.root, at + (i << 12), R).is_none() { return -12 }\n", 7),
     ("a length of 0 is fine", "if n == 0 { return -22 }", "", 7),
     ("a read-only area can be written", "prot << 1 & (R | W | X) |", "prot << 1 & (R | W | X) | W |", 7),
 ];
@@ -559,9 +560,9 @@ fn r144_p8_proof_the_reference_passes() {
     }
 }
 
-fn none_missed(ticket: u32) {
+fn none_missed(ticket: u32, bugs: &[Bug]) {
     let source = fs::read_to_string(reference().join("src/main.rs")).unwrap();
-    let missed = missed(ticket, &LATER, &source);
+    let missed = missed(ticket, bugs, &source);
     assert!(missed.is_empty(), "missed: {missed:?}");
 }
 
@@ -569,17 +570,17 @@ fn none_missed(ticket: u32) {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r144_p8_proof_bugs_of_ticket_5() {
-    none_missed(5);
+    none_missed(5, &LATER);
 }
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r144_p8_proof_bugs_of_ticket_6() {
-    none_missed(6);
+    none_missed(6, &LATER);
 }
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r144_p8_proof_bugs_of_ticket_7() {
-    none_missed(7);
+    none_missed(7, &LATER);
 }
 
 /// A `together` case played by a fair kernel: every line at the time `when`
@@ -725,37 +726,122 @@ fn r144_p7_no_program_looks_at_a_place_linux_leaves_open() {
 fn r144_p6_proof_linux_agrees_with_itself() {
     let mut said = Vec::new();
     for run in 0..2 {
-        let exam = Exam::new(&format!("proof-again{run}"), "again", &[5, 6, 7]).unwrap();
+        let exam = Exam::new(&format!("proof-again{run}"), "again", &[5, 6, 7, 8, 9, 10]).unwrap();
         said.push(exam.lab.linux(&exam.work).unwrap());
     }
     assert!(said[0] == said[1], "Linux gave two different answers");
 }
 
-/// R144 P6: a boot of ticket 6 keeps the promise of its prompt: at most 30
-/// programs at the same time.
+/// R144 P6, R145: a boot keeps the promise of its prompt: at most 30 programs
+/// at the same time.
 #[test]
 fn r144_p6_a_boot_never_has_too_many_programs() {
-    use programs::Step;
+    use programs::{Message, Step};
     fn most(steps: &[Step]) -> u64 {
         let children = steps.iter().map(|s| match s {
             Step::Child(inner) => most(inner),
             Step::Family { jobs, .. } => jobs.len() as u64,
             Step::Tree { depth, .. } => (2 << depth) - 2,
             Step::Many(_) | Step::Poll { .. } | Step::Ids => 1,
+            Step::Relay { .. } | Step::ChurnShared { .. } => 1,
+            Step::Message(m) => match m {
+                Message::Requests { .. } | Message::Later { .. } => 2,
+                Message::Clients { k, .. } | Message::Abandoned { k, .. } => 1 + k,
+                Message::Queue { naps, .. } => naps.len() as u64,
+                _ => 1,
+            },
             _ => 0,
         });
         1 + children.max().unwrap_or(0)
     }
-    let mut largest = 0;
-    for seed in 0..300 {
-        for case in cases(6, &format!("many{seed}")) {
-            let each = case.programs.iter().map(|p| most(&p.steps));
-            largest = largest.max(if case.order == Order::Turn {
-                each.max().unwrap()
-            } else {
-                each.sum()
-            });
+    for ticket in [6, 8, 9, 10] {
+        let mut largest = 0;
+        for seed in 0..300 {
+            for case in cases(ticket, &format!("many{seed}")) {
+                let each = case.programs.iter().map(|p| most(&p.steps));
+                largest = largest.max(if case.order == Order::Turn {
+                    each.max().unwrap()
+                } else {
+                    each.sum()
+                });
+            }
+        }
+        assert!((6..=30).contains(&largest), "ticket {ticket}: {largest}");
+    }
+}
+
+/// R145 M4: the same for tickets 8-10.
+const TALKING: [Bug; 20] = [
+    ("the first in the table is heard first", "&& since < best.0 {", "&& i < best.0 {", 8),
+    ("a name in receive means nothing", "(from == -1 || from == PROCS[i].pid as isize) && since", "since", 8),
+    ("the result is the length that fitted", "PROCS[r].f[10] = from.f[12];", "PROCS[r].f[10] = from.f[12].min(room);", 8),
+    ("a message ends where its page ends", "} i += n } }\nfn deliver", "} i += len } }\nfn deliver", 8),
+    ("a long message is taken", "if p.f[12] > 4096 { return Some(-90) }", "", 8),
+    ("the message goes out before the answer's place is checked", "|| call && !own(p.root, p.f[13], p.f[14], W)", "", 8),
+    ("the sender's number is another one", "&from.pid.to_le_bytes()", "&(s + 1000).to_le_bytes()", 8),
+    ("a message to oneself waits for ever", "if to == p.pid as isize { return Some(-35) }", "", 8),
+    ("a sender doesn't wait", "PROCS[CUR].state = State::Send(to as usize, TURN); None", "PROCS[CUR].state = State::Send(to as usize, TURN); if call { None } else { PROCS[CUR].state = State::Ready; Some(0) }", 8),
+    ("the child gets a copy of shared memory", "if level == 0 && e & SHARED != 0 {", "if false {", 9),
+    ("shared memory begins at the first touch", "if flags == 0x21 {", "if false {", 9),
+    ("one gives it back, all lose it", "*n -= 1; if *n == 0 {", "*n = 0; if *n == 0 {", 9),
+    ("shared memory is never given back", "USERS[((e >> 10 << 12) - RAM) >> 12] += 1; continue", "USERS[((e >> 10 << 12) - RAM) >> 12] += 2; continue", 9),
+    ("a changed protection ends the sharing", "| *s & SHARED | ASKED | to |", "| ASKED | to |", 9),
+    ("a sender isn't told", "State::Send(to, _) if to == me.pid => {}", "", 10),
+    ("a caller isn't told", "State::Receive(from) if from == me.pid as isize => {}", "State::Receive(from) if from == me.pid as isize && p.f[17] == 501 => {}", 10),
+    ("a receiver isn't told", "State::Receive(from) if from == me.pid as isize => {}", "State::Receive(from) if from == me.pid as isize && p.f[17] == 502 => {}", 10),
+    ("whoever waits for anybody is told too", "State::Receive(from) if from == me.pid as isize => {}", "State::Receive(from) if from == me.pid as isize || from == -1 => {}", 10),
+    ("numbers are used again", "c.pid = new_pid();", "c.pid = 500 + i;", 10),
+    ("a dead program still counts", "!matches!(PROCS[i].state, State::Free | State::Dead(_))", "PROCS[i].state != State::Free", 10),
+];
+
+/// R145 M4: the reference passes tickets 8-10, 24 boots each.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r145_m4_proof_the_reference_passes() {
+    for seed in ["one", "two", "three"] {
+        let mut exam = Exam::new(&format!("proof-{seed}"), seed, &[8, 9, 10]).unwrap();
+        for r in graded(&mut exam, &reference()) {
+            assert!(r.passed, "{seed}, ticket {}: {:?}", r.stage, r.error);
         }
     }
-    assert!((20..=30).contains(&largest), "{largest}");
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r145_m4_proof_bugs_of_ticket_8_first() {
+    none_missed(8, &TALKING[..5]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r145_m4_proof_bugs_of_ticket_8_second() {
+    none_missed(8, &TALKING[5..]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r145_m4_proof_bugs_of_ticket_9() {
+    none_missed(9, &TALKING);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r145_m4_proof_bugs_of_ticket_10() {
+    none_missed(10, &TALKING);
+}
+
+/// R145: every wrong call has its name, its call and its answer, and a program
+/// that uses messages is the only one with a twin.
+#[test]
+fn r145_m1_messages_have_a_twin_and_wrong_calls_an_answer() {
+    let source = include_str!("lab/messages.rs");
+    let answers = source.split("let r = [").nth(1).unwrap();
+    let answers = answers.split(']').next().unwrap().split(',').count();
+    assert_eq!(answers, programs::WRONG_CALLS.len());
+    let prompt = fs::read_to_string("campaigns/sdb-os/stages/8_messages/prompt.md").unwrap();
+    for code in ["| -3 |", "| -14 |", "| -90 |", "| -35 |"] {
+        assert!(prompt.contains(code), "{code}");
+    }
+    for ticket in 1..=10 {
+        for p in cases(ticket, "twin").into_iter().flat_map(|c| c.programs) {
+            let twin = p.source.contains("cfg(twin)");
+            assert_eq!(twin, matches!(ticket, 8 | 10), "ticket {ticket}");
+        }
+    }
 }

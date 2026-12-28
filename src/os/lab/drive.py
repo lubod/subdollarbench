@@ -51,14 +51,17 @@ def limited(cmd, seconds):
 
 def linux(name):
     base = f"{LAB}/programs/{name}"
-    r = subprocess.run(
-        ["rustc", "--crate-name", "program", "--edition", "2021", "-Copt-level=2", "-Cpanic=abort", "-Clink-arg=-s",
-         f"-Clink-arg=-T{LAB}/prog.ld", "--target", TARGET, base + ".rs", "-o", base + ".elf"],
-        capture_output=True, text=True)
-    if r.returncode:
-        return f"{name} compile {r.stderr[:300]!r}"
+    # A program that uses messages has a twin for Linux, which has no such calls.
+    twin = "cfg(twin)" in open(base + ".rs").read()
+    for elf, flags in [(base + ".elf", [])] + ([(base + ".twin", ["--cfg", "twin"])] if twin else []):
+        r = subprocess.run(
+            ["rustc", "--crate-name", "program", "--edition", "2021", "-Copt-level=2", "-Cpanic=abort", "-Clink-arg=-s",
+             f"-Clink-arg=-T{LAB}/prog.ld", "--target", TARGET, *flags, base + ".rs", "-o", elf],
+            capture_output=True, text=True)
+        if r.returncode:
+            return f"{name} compile {r.stderr[:300]!r}"
     # argv[0] is the name before the first dot; the rest numbers the case.
-    out, how = limited(["qemu-riscv64", "-0", name.split(".")[0], base + ".elf"], 30)
+    out, how = limited(["qemu-riscv64", "-0", name.split(".")[0], elf], 30)
     open(base + ".out", "wb").write(out)
     return f"{name} {how}"
 

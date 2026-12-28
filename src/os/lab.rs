@@ -27,6 +27,9 @@ pub struct Lab {
     dir: PathBuf,
     run_id: String,
     cpuset: Vec<String>,
+    /// How long one boot may take, in seconds. Only the proofs with planted
+    /// bugs shorten it: many of those kernels hang.
+    pub(super) boot_seconds: u32,
 }
 
 pub enum Built {
@@ -52,6 +55,7 @@ impl Lab {
             dir,
             run_id: run_id.to_string(),
             cpuset: crate::grading::cpuset_args(&crate::grading::fast_cpuset()),
+            boot_seconds: 10,
         };
         lab.put("drive.py", include_str!("lab/drive.py").as_bytes())?;
         lab.put("prog.ld", super::given::PROG_LD.as_bytes())?;
@@ -238,7 +242,7 @@ impl Lab {
             mode,
             (&self.dir, "/lab"),
             seconds,
-            &[],
+            &[("SDB_OS_BOOT_SECONDS", &self.boot_seconds.to_string())],
             &["python3", "-I", "/lab/drive.py", mode],
         )?;
         let text = fs::read_to_string(self.dir.join("results")).unwrap_or_default();

@@ -79,8 +79,9 @@ fn tree(depth: usize, s: usize) -> usize {
 
 // ---- memory on request ----
 static mut MAPS: [(usize, usize); 8] = [(0, 0); 8];
-fn map(slot: usize, len: usize, prot: usize) -> isize {
-    let r = sys6(222, [0, len, prot, 0x22, usize::MAX, 0]);
+fn map(slot: usize, len: usize, prot: usize) -> isize { map_as(slot, len, prot, 0x22) }
+fn map_as(slot: usize, len: usize, prot: usize, flags: usize) -> isize {
+    let r = sys6(222, [0, len, prot, flags, usize::MAX, 0]);
     if r < 0 && r > -4096 { return r }
     unsafe { MAPS[slot] = (r as usize, len) } (r & 4095) as isize
 }
@@ -107,4 +108,29 @@ fn sparse(len: usize, touches: usize, base: usize) -> isize {
     let t = at(6, gap - 4096); if sys(113, 1, t, 0) != 0 { bad += 10_000 }
     if unsafe { (t as *const [usize; 2]).read_volatile() } == [0, 0] { bad += 20_000 }
     if unmap(6, 0, len) != 0 { bad += 40_000 } bad
+}
+
+// ---- shared memory ----
+/// Two programs count in turn through one shared page; nobody waits in the kernel.
+fn relay(rounds: usize, base: usize) -> usize {
+    use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    if map_as(5, 4096, 3, 0x21) != 0 { return 1 }
+    let page = unsafe { &*(at(5, 0) as *const [AtomicUsize; 2]) };
+    let p = fork(); let me = (p == 0) as usize;
+    for i in 0..rounds {
+        if i % 2 != me { continue }
+        while page[0].load(SeqCst) != i { sys(124, 0, 0, 0); }
+        page[1].store(page[1].load(SeqCst).wrapping_mul(31) ^ base ^ i, SeqCst); page[0].store(i + 1, SeqCst);
+    }
+    if p == 0 { sys(93, 0, 0, 0); }
+    let (w, _) = wait(p, 0); let h = page[1].load(SeqCst); if w != p || unmap(5, 0, 4096) != 0 { 2 } else { h }
+}
+/// Share, let a child write every page, look, give back.
+fn churn_shared(len: usize, times: usize) -> usize {
+    let mut bad = 0;
+    for t in 0..times { if map_as(4, len, 3, 0x21) != 0 { return 1000 + t }
+        let p = fork(); if p == 0 { for q in (0..len).step_by(4096) { unsafe { (at(4, q) as *mut usize).write_volatile(q + t + 1) } } sys(93, 0, 0, 0); }
+        wait(p, 0); for q in (0..len).step_by(4096) { if unsafe { (at(4, q) as *const usize).read_volatile() } != q + t + 1 { bad += 1 } }
+        if unmap(4, 0, len) != 0 { return 2000 + t } }
+    bad
 }

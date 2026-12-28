@@ -1,6 +1,6 @@
-//! Reference microkernel, tickets 0-7: the bundle, programs in user mode, page
+//! Reference microkernel, tickets 0-10: the bundle, programs in user mode, page
 //! tables, checked calls, a timer that shares the processor, sleeping, copies
-//! of a program, and memory on request.
+//! of a program, memory on request, messages, shared memory.
 #![no_std]
 #![no_main]
 use core::arch::{asm, global_asm};
@@ -52,12 +52,17 @@ fn page() -> Option<usize> { unsafe {
     let p = if FREE != 0 { let p = FREE; FREE = *(p as *const usize); p } else {
         if NEXT == 0 { NEXT = (&_end as *const u8 as usize + 4095) & !4095 }
         if NEXT + 4096 > BUNDLE { return None } NEXT += 4096; NEXT - 4096 };
-    core::ptr::write_bytes(p as *mut u8, 0, 4096); Some(p) } }
-fn free(p: usize) { unsafe { *(p as *mut usize) = FREE; FREE = p } }
+    core::ptr::write_bytes(p as *mut u8, 0, 4096); USERS[(p - RAM) >> 12] = 1; Some(p) } }
+/// How many page tables name each page: more than one for shared memory.
+const RAM: usize = 0x8000_0000; static mut USERS: [u16; (RAM_END - RAM) >> 12] = [0; (RAM_END - RAM) >> 12];
+fn free(p: usize) { unsafe { let n = &mut USERS[(p - RAM) >> 12]; *n -= 1; if *n == 0 { *(p as *mut usize) = FREE; FREE = p } } }
 const V: usize = 1; const R: usize = 2; const W: usize = 4; const X: usize = 8; const U: usize = 16; const AD: usize = 0xc0;
 // Two bits the hardware ignores: a page the program asked for (it gets memory
 // when it is first touched), and one that holds memory but allows nothing.
 const ASKED: usize = 0x100; const HELD: usize = 0x200;
+// The `global` bit, which changes nothing here (every switch flushes all): a
+// page that the children share instead of copying it.
+const SHARED: usize = 0x20;
 fn slot(root: usize, va: usize, make: bool) -> Option<*mut usize> { unsafe {
     let mut t = root;
     for l in [2usize, 1] { let e = (t as *mut usize).add(va >> (12 + 9 * l) & 511);
@@ -77,6 +82,7 @@ fn drop_space(t: usize, level: usize) { for i in 0..512 { let e = unsafe { *(t a
 fn copy_space(from: usize, to: usize, level: usize) -> bool { for i in 0..512 { unsafe {
     let e = *(from as *const usize).add(i); let new = (to as *mut usize).add(i);
     if level == 2 && e & R != 0 || e & (V | HELD) == 0 { *new = e; continue }
+    if level == 0 && e & SHARED != 0 { *new = e; USERS[((e >> 10 << 12) - RAM) >> 12] += 1; continue }
     let Some(p) = page() else { return false }; *new = p >> 12 << 10 | e & 0x3ff;
     if level > 0 { if !copy_space(e >> 10 << 12, p, level - 1) { return false } }
     else { core::ptr::copy_nonoverlapping((e >> 10 << 12) as *const u8, p as *mut u8, 4096) } } } true }
@@ -90,9 +96,11 @@ fn from_user(root: usize, va: usize) -> Option<usize> { let mut v = [0u8; 8];
 fn perms(prot: usize) -> usize { prot << 1 & (R | W | X) | if prot & 2 != 0 { R } else { 0 } }
 const LARGEST: usize = 4 << 30;
 fn mmap(p: &mut Proc, len: usize, prot: usize, flags: usize) -> isize {
-    if len == 0 || flags != 0x22 { return -22 } if len > LARGEST { return -12 }
+    if len == 0 || flags != 0x22 && flags != 0x21 { return -22 } if len > LARGEST { return -12 }
     let (at, n) = (p.free_at, (len + 4095) >> 12); p.free_at += (n + 1) << 12;
-    for i in 0..n { match slot(p.root, at + (i << 12), true) { Some(s) => unsafe { *s = ASKED | perms(prot) }, None => { munmap(p, at, len); return -12 } } } at as isize }
+    for i in 0..n { match slot(p.root, at + (i << 12), true) { Some(s) => unsafe { *s = ASKED | perms(prot);
+        // Shared memory exists at once: otherwise parent and child could each get a page of their own.
+        if flags == 0x21 { let Some(q) = page() else { munmap(p, at, len); return -12 }; *s = q >> 12 << 10 | ASKED | SHARED | if perms(prot) == 0 { HELD } else { perms(prot) | V | U | AD } } }, None => { munmap(p, at, len); return -12 } } } at as isize }
 fn pages(at: usize, len: usize) -> Option<usize> { if at & 4095 != 0 || len >= 1 << 38 || at >= 1 << 38 { None } else { Some((len + 4095) >> 12) } }
 fn munmap(p: &mut Proc, at: usize, len: usize) -> isize {
     let Some(n) = pages(at, len) else { return -22 }; if n == 0 { return -22 }
@@ -101,11 +109,15 @@ fn mprotect(p: &mut Proc, at: usize, len: usize, prot: usize) -> isize {
     let Some(n) = pages(at, len) else { return -22 };
     for i in 0..n { match slot(p.root, at + (i << 12), false) { Some(s) if unsafe { *s } != 0 => unsafe {
         let held = *s & (V | HELD) != 0; let to = perms(prot);
-        *s = *s >> 10 << 10 | ASKED | to | if !held { 0 } else if to == 0 { HELD } else { V | U | AD } }, _ => return -12 } } 0 }
+        *s = *s >> 10 << 10 | *s & SHARED | ASKED | to | if !held { 0 } else if to == 0 { HELD } else { V | U | AD } }, _ => return -12 } } 0 }
 
 // ---- programs ----
 #[repr(C)] #[derive(Clone, Copy)] struct Proc { f: [usize; 32], root: usize, state: State, pid: usize, parent: usize, free_at: usize, name: &'static str }
-#[derive(Clone, Copy, PartialEq)] enum State { Free, Ready, Sleep(usize), Wait(isize, usize), Dead(usize) }
+#[derive(Clone, Copy, PartialEq)] enum State { Free, Ready, Sleep(usize), Wait(isize, usize), Dead(usize),
+    /// Waits until this program takes its message; the number says since when.
+    Send(usize, usize),
+    /// Waits for a message of this program, or of any (-1).
+    Receive(isize) }
 /// The parent of a program that `init` started, and of one whose parent is gone.
 const INIT: usize = 0; const NOBODY: usize = usize::MAX;
 const MAX: usize = 64; static mut PIDS: usize = 0;
@@ -137,6 +149,9 @@ fn start(name: &'static str) { match load(name) { Err(e) => { say!("[{}] {}", na
 fn stop(why: &str, n: usize) { unsafe { let me = PROCS[CUR]; if me.parent == INIT { say!("[{}] {} {}", me.name, why, n); }
     asm!("csrw satp, zero", "sfence.vma"); drop_space(me.root, 2);
     for p in PROCS.iter_mut() { if p.state != State::Free && p.parent == me.pid { p.parent = NOBODY; if let State::Dead(_) = p.state { p.state = State::Free } } }
+    // Whoever waits for this program will not hear from it.
+    for p in PROCS.iter_mut() { match p.state { State::Send(to, _) if to == me.pid => {} State::Receive(from) if from == me.pid as isize => {} _ => continue }
+        p.f[10] = -3isize as usize; p.state = State::Ready }
     let status = if why == "exit" { n << 8 } else { n };
     PROCS[CUR].state = if me.parent == INIT || me.parent == NOBODY { State::Free } else { State::Dead(status) } } }
 /// `wait4` for program `w`: `None` while a child it asks for still runs.
@@ -147,12 +162,45 @@ fn reap(w: usize, pid: isize, status: usize) -> Option<isize> { unsafe { let me 
 fn fork(p: &Proc) -> isize { unsafe { let Some(i) = (0..MAX).find(|&i| PROCS[i].state == State::Free) else { return -11 };
     let Some(root) = page() else { return -12 }; if !copy_space(p.root, root, 2) { drop_space(root, 2); return -12 }
     let mut c = *p; c.root = root; c.f[10] = 0; c.pid = new_pid(); c.parent = p.pid; PROCS[i] = c; c.pid as isize } }
+// ---- messages ----
+// A message is copied from sender to receiver when both are there. What each of
+// them asked for is still in its registers: send(to, address, length),
+// receive(from, address, room, sender), call(to, address, length, answer, room).
+static mut TURN: usize = 0;
+fn alive(pid: isize) -> Option<usize> { unsafe { (0..MAX).find(|&i| PROCS[i].pid as isize == pid && !matches!(PROCS[i].state, State::Free | State::Dead(_))) } }
+fn own(root: usize, at: usize, len: usize, need: usize) -> bool { let mut i = 0;
+    while i < len { if user(root, at.wrapping_add(i), need).is_none() { return false } i += 4096 - (at.wrapping_add(i) & 4095) } true }
+fn copy(from: usize, a: usize, to: usize, b: usize, len: usize) { let mut i = 0; while i < len {
+    let n = (len - i).min(4096 - (a + i & 4095)).min(4096 - (b + i & 4095));
+    let (Some(s), Some(d)) = (user(from, a + i, R), user(to, b + i, W)) else { return };
+    unsafe { core::ptr::copy(s as *const u8, d as *mut u8, n) } i += n } }
+fn deliver(s: usize, r: usize) { unsafe { let (from, to) = (PROCS[s], PROCS[r]);
+    let (at, room) = if to.f[17] == 502 { (to.f[13], to.f[14]) } else { (to.f[11], to.f[12]) };
+    copy(from.root, from.f[11], to.root, at, from.f[12].min(room));
+    if to.f[17] == 501 && to.f[13] != 0 { to_user(to.root, to.f[13], &from.pid.to_le_bytes()); }
+    PROCS[r].f[10] = from.f[12]; PROCS[r].state = State::Ready;
+    if from.f[17] == 502 { PROCS[s].state = State::Receive(to.pid as isize) } else { PROCS[s].f[10] = 0; PROCS[s].state = State::Ready } } }
+/// `Some(result)`, or `None` when the program has to wait.
+fn send(p: Proc) -> Option<isize> { unsafe { let (to, call) = (p.f[10] as isize, p.f[17] == 502);
+    if p.f[12] > 4096 { return Some(-90) }
+    if !own(p.root, p.f[11], p.f[12], R) || call && !own(p.root, p.f[13], p.f[14], W) { return Some(-14) }
+    if to == p.pid as isize { return Some(-35) } let Some(r) = alive(to) else { return Some(-3) };
+    match PROCS[r].state { State::Receive(from) if from == -1 || from == p.pid as isize => { deliver(CUR, r); if call { None } else { Some(0) } }
+        _ => { TURN += 1; PROCS[CUR].state = State::Send(to as usize, TURN); None } } } }
+fn receive(p: Proc) -> Option<isize> { unsafe { let from = p.f[10] as isize;
+    if !own(p.root, p.f[11], p.f[12], W) || p.f[13] != 0 && !own(p.root, p.f[13], 8, W) { return Some(-14) }
+    if from == p.pid as isize { return Some(-35) } if from != -1 && alive(from).is_none() { return Some(-3) }
+    // Of those who wait to be heard, the one that has waited longest.
+    let mut best = (usize::MAX, 0);
+    for i in 0..MAX { if let State::Send(to, since) = PROCS[i].state { if to == p.pid && (from == -1 || from == PROCS[i].pid as isize) && since < best.0 { best = (since, i) } } }
+    if best.0 == usize::MAX { PROCS[CUR].state = State::Receive(from); return None }
+    deliver(best.1, CUR); Some(PROCS[CUR].f[10] as isize) } }
 fn time() -> usize { let t; unsafe { asm!("rdtime {}", out(reg) t) } t }
 fn tick() { let t: usize; unsafe { asm!("rdtime {}", out(reg) t) } sbi(0x54494D45, 0, t + 10_000, 0) }
 fn next() -> ! { unsafe { loop {
     let mut alive = false; let mut first = usize::MAX; let now = time();
     for k in 1..=MAX { let i = (CUR + k) % MAX;
-        match PROCS[i].state { State::Free | State::Dead(_) => continue, State::Ready => {}
+        match PROCS[i].state { State::Free | State::Dead(_) => continue, State::Send(..) | State::Receive(_) => { alive = true; continue } State::Ready => {}
             State::Sleep(t) if now < t => { alive = true; first = first.min(t); continue } State::Sleep(_) => {}
             State::Wait(pid, status) => match reap(i, pid, status) { None => { alive = true; continue } Some(r) => PROCS[i].f[10] = r as usize } }
         PROCS[i].state = State::Ready; CUR = i; let p = &PROCS[i]; enter(p.f.as_ptr(), 8 << 60 | p.root >> 12) }
@@ -173,6 +221,7 @@ fn call(p: &mut Proc) -> bool { let (a0, a1, a2) = (p.f[10], p.f[11], p.f[12]); 
         115 => if a0 > 1 || a1 != 0 { -22 } else { match (from_user(p.root, a2), from_user(p.root, a2.wrapping_add(8))) { (Some(s), Some(n)) => {
             if (s as isize) < 0 || n >= 1_000_000_000 { -22 } else { p.f[10] = 0;
                 p.state = State::Sleep(time().saturating_add(s.saturating_mul(10_000_000)).saturating_add(n.div_ceil(100) + 1)); return true } } _ => -14 } },
+        500 | 502 => match send(*p) { Some(r) => r, None => return true }, 501 => match receive(*p) { Some(r) => r, None => return true },
         172 => p.pid as isize, 173 => p.parent as isize,
         220 => if a0 != 17 || a1 != 0 { -22 } else { fork(p) },
         260 => { match unsafe { reap(CUR, a0 as isize, a1) } { Some(r) => r, None if a2 & 1 != 0 => 0, None => { p.state = State::Wait(a0 as isize, a1); return true } } }

@@ -3,7 +3,7 @@
   "version": 1,
   "task": "os",
   "title": "sdb-os: a microkernel, checked against Linux",
-  "description": "Tickets on one living workspace: a microkernel in Rust, without the standard library or crates, for a 64-bit RISC-V machine in QEMU. Fresh test programs run on Linux and on the kernel, and both must print the same and end the same. This definition holds tickets 0-7.",
+  "description": "Tickets on one living workspace: a microkernel in Rust, without the standard library or crates, for a 64-bit RISC-V machine in QEMU. Fresh test programs run on Linux and on the kernel, and both must print the same and end the same. This definition holds tickets 0-10.",
   "ladder": "continue",
   "stages": [
     {
@@ -160,6 +160,83 @@
         2,
         3
       ]
+    },
+    {
+      "id": 8,
+      "type": "feature",
+      "title": "Messages",
+      "prompt": "stages/8_messages/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ]
+      },
+      "budget_usd": 0.2,
+      "max_turns": 200,
+      "needs": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": 9,
+      "type": "feature",
+      "title": "Shared memory",
+      "prompt": "stages/9_shared/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ]
+      },
+      "budget_usd": 0.12,
+      "max_turns": 200,
+      "needs": [
+        6,
+        7
+      ]
+    },
+    {
+      "id": 10,
+      "type": "feature",
+      "title": "A partner that dies",
+      "prompt": "stages/10_partner/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ]
+      },
+      "budget_usd": 0.12,
+      "max_turns": 200,
+      "needs": [
+        8
+      ]
     }
   ],
   "phases": [
@@ -180,7 +257,10 @@
       "stages": [
         5,
         6,
-        7
+        7,
+        8,
+        9,
+        10
       ]
     }
   ]

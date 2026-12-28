@@ -69,6 +69,147 @@ pub enum Wrong {
     StackOverflow,
 }
 
+/// One use of messages. `v` is where the contents come from, `how` a failing
+/// partner's end (0 exit, 1 a wrong store, 2 an illegal instruction, 3 ebreak).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Message {
+    Requests {
+        chain: bool,
+        count: u64,
+        v: u64,
+        x: u64,
+        y: u64,
+    },
+    Clients {
+        k: u64,
+        each: u64,
+        v: u64,
+    },
+    /// Children send after these sleeps (ms); `order` empty: take any.
+    Queue {
+        naps: Vec<u64>,
+        late: u64,
+        order: Vec<usize>,
+        v: u64,
+    },
+    Cut {
+        len: u64,
+        room: u64,
+        v: u64,
+    },
+    Wrongs {
+        kinds: Vec<u64>,
+        v: u64,
+    },
+    Crash {
+        count: u64,
+        at: u64,
+        how: u64,
+        v: u64,
+    },
+    Gone {
+        kind: u64,
+        how: u64,
+    },
+    Abandoned {
+        k: u64,
+        take: bool,
+        how: u64,
+    },
+    Later {
+        v: u64,
+        how: u64,
+    },
+}
+
+impl Message {
+    fn story(&self) -> String {
+        let how = |h: &u64| {
+            [
+                "exit(3)",
+                "a store to address 8",
+                "an illegal instruction",
+                "ebreak",
+            ][*h as usize]
+        };
+        match self {
+            Message::Requests { chain, count, .. } => format!(
+                "starts a server{} and calls it {count} times (1 to 4096 bytes), then sends it an empty message, which ends it",
+                if *chain { " that asks a second server" } else { "" }
+            ),
+            Message::Clients { k, each, .. } => format!("starts a server and {k} children that each call it {each} times"),
+            Message::Queue { naps, late, order, .. } => format!(
+                "starts {} children that sleep {naps:?} ms and send one message each; after {late} ms it receives {}",
+                naps.len(),
+                if order.is_empty() { "from -1".to_string() } else { format!("by number, in the order {order:?}") }
+            ),
+            Message::Cut { len, room, .. } => format!("receives a message of {len} bytes into a buffer of {room}"),
+            Message::Wrongs { kinds, .. } => {
+                let what: Vec<&str> = kinds.iter().map(|k| WRONG_CALLS[*k as usize]).collect();
+                format!("starts a server p, tries {}, then calls p once properly", what.join(", "))
+            }
+            Message::Crash { count, at, how: h, .. } => format!("calls a server {count} times; before call {at} the server ends by {} instead of answering, and a new one is started", how(h)),
+            Message::Gone { kind, how: h } => format!(
+                "{} a child that {} by {}",
+                ["sends to", "calls", "receives from", "sends to", "sends to", "receives from"][*kind as usize],
+                ["ends meanwhile", "ends meanwhile", "ends meanwhile", "has ended", "has ended and was waited for, while another child runs,", "has ended"][*kind as usize],
+                how(h)
+            ),
+            Message::Abandoned { k, take, how: h } => format!(
+                "starts a server that {}sleeps and ends by {}, and {k} children that call it or send to it",
+                if *take { "receives one message, " } else { "" },
+                how(h)
+            ),
+            Message::Later { how: h, .. } => format!("receives from -1 while one child ends by {} and another sends later", how(h)),
+        }
+    }
+
+    fn code(&self) -> String {
+        let act = match self {
+            Message::Requests {
+                chain,
+                count,
+                v,
+                x,
+                y,
+            } => format!("requests(&mut o, {chain}, {count}, {v}, {x}, {y})"),
+            Message::Clients { k, each, v } => format!("clients(&mut o, {k}, {each}, {v})"),
+            Message::Queue {
+                naps,
+                late,
+                order,
+                v,
+            } => format!("queue(&mut o, &{naps:?}, {late}, &{order:?}, {v})"),
+            Message::Cut { len, room, v } => format!("cut(&mut o, {len}, {room}, {v})"),
+            Message::Wrongs { kinds, v } => format!("wrongs(&mut o, &{kinds:?}, {v})"),
+            Message::Crash { count, at, how, v } => {
+                format!("crash(&mut o, {count}, {at}, {how}, {v})")
+            }
+            Message::Gone { kind, how } => format!("gone(&mut o, {kind}, {how})"),
+            Message::Abandoned { k, take, how } => format!("abandoned(&mut o, {k}, {take}, {how})"),
+            Message::Later { v, how } => format!("later(&mut o, {v}, {how})"),
+        };
+        format!("{act};")
+    }
+}
+
+/// The calls of ticket 8 that must give an error, as `wrongs` numbers them.
+pub const WRONG_CALLS: [&str; 13] = [
+    "send(999999, ...)",
+    "call(999999, ...)",
+    "receive(999999, ...)",
+    "send to itself",
+    "call to itself",
+    "receive from itself",
+    "send(p) of 4097 bytes",
+    "call(p) of 5000 bytes",
+    "send(p) of 2^40 bytes",
+    "send(p) from address 0x40000000",
+    "call(p) from address 0x80200000",
+    "call(p) with its answer to 0x40000000",
+    "receive(-1) into address 8",
+];
+
 /// One thing a program does; each prints one line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
@@ -177,6 +318,21 @@ pub enum Step {
         touches: u64,
         seed: u64,
     },
+    /// Ticket 9: an area that this program's children share.
+    Share {
+        slot: u64,
+        len: u64,
+    },
+    Relay {
+        rounds: u64,
+        seed: u64,
+    },
+    ChurnShared {
+        len: u64,
+        times: u64,
+    },
+    /// Tickets 8 and 10 (`lab/messages.rs`).
+    Message(Message),
     /// `exit` or `exit_group` with the whole argument.
     Exit {
         group: bool,
@@ -326,6 +482,10 @@ impl Step {
             Step::Reach { slot, at, write } => format!("{} offset {at} of area {slot}, which it must not", if *write { "stores to" } else { "loads from" }),
             Step::MapBad(n) => BAD_MAPS[*n as usize].0.into(),
             Step::Churn { len, times } => format!("{times} times: maps {len} bytes, uses every page, gives them back"),
+            Step::Share { slot, len } => format!("maps {len} bytes as shared area {slot}, and counts the bytes that are not zero"),
+            Step::Relay { rounds, .. } => format!("counts to {rounds} in turn with a child through a shared page"),
+            Step::ChurnShared { len, times } => format!("{times} times: shares {len} bytes with a child that writes every page, reads them, gives them back"),
+            Step::Message(m) => m.story(),
             Step::Sparse { len, touches, .. } => format!("maps {len} bytes, uses {touches} pages of them and one more through clock_gettime, and gives them back"),
             Step::Exit { group, code } => format!(
                 "calls {}({code})",
@@ -434,6 +594,10 @@ impl Step {
             Step::MapBad(n) => result(BAD_MAPS[*n as usize].1.into()),
             Step::Churn { len, times } => format!("o.s(b\"churn \").d(churn({len}, {times}) as isize).end();"),
             Step::Sparse { len, touches, seed } => format!("o.s(b\"sparse \").d(sparse({len}, {touches}, {seed})).end();"),
+            Step::Share { slot, len } => format!("let r = map_as({slot}, {len}, 3, 0x21); o.s(b\"share \").d(r); let n = if r == 0 {{ dirty(at({slot}, 0), {len}) }} else {{ 0 }}; o.s(b\" not zero \").d(n as isize).end();"),
+            Step::Relay { rounds, seed } => format!("o.s(b\"relay \").d(relay({rounds}, {seed}) as isize).end();"),
+            Step::ChurnShared { len, times } => format!("o.s(b\"shared churn \").d(churn_shared({len}, {times}) as isize).end();"),
+            Step::Message(m) => m.code(),
             Step::Exit { group, code } => {
                 return format!("    sys({}, {code}, 0, 0);\n", if *group { 94 } else { 93 })
             }
@@ -489,9 +653,27 @@ fn source(steps: &[Step], rng: &mut Rng) -> String {
     ];
     rng.shuffle(&mut parts);
     let main: String = steps.iter().map(Step::code).collect();
+    let messages = if steps.iter().any(|s| matches!(s, Step::Message(_))) {
+        format!("{}{}", include_str!("lab/messages.rs"), serve(rng))
+    } else {
+        String::new()
+    };
     format!(
-        "{}{}#[no_mangle]\nextern \"C\" fn umain(sp: *const usize) -> ! {{\n    let mut o = Line {{ b: [0; 256], n: 0 }};\n    let me = name(sp);\n{main}    loop {{}}\n}}\n",
+        "{}{}{messages}#[no_mangle]\nextern \"C\" fn umain(sp: *const usize) -> ! {{\n    let mut o = Line {{ b: [0; 256], n: 0 }};\n    let me = name(sp);\n{main}    loop {{}}\n}}\n",
         include_str!("lab/prelude.rs"),
         parts.join("")
+    )
+}
+
+/// What this program's servers do with a request: from the seed, with a state
+/// for each of eight clients.
+fn serve(rng: &mut Rng) -> String {
+    format!(
+        "#[inline(never)]\nfn serve(st: &mut [usize; 8], b: &mut [u8], n: usize) -> usize {{\n    let c = b[0] as usize & 7; let mut h = st[c] ^ {};\n    for i in 1..n {{ h = (h ^ b[i] as usize).wrapping_mul({}); b[i] = (h >> {}) as u8; }}\n    st[c] = h.rotate_left({}); let m = 1 + (h >> {}) % 4096;\n    for i in n..m {{ b[i] = (h >> (i & 7) * 8) as u8 ^ i as u8; }}\n    b[0] = (h >> 3) as u8; m\n}}\n",
+        rng.draw(),
+        rng.draw() | 1,
+        rng.range(8, 50),
+        rng.range(3, 60),
+        rng.range(5, 40)
     )
 }
