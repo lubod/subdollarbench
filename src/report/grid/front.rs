@@ -364,8 +364,8 @@ pub(super) fn tickets_html(cells: &[CareerCell], groups: &[&ModelGroup]) -> Stri
 }
 
 /// The tickets a model never passed and those it failed in some careers, by
-/// name: two of each, then a count.
-pub(super) fn misses_text(passed: &[usize; 21], n: usize) -> String {
+/// name: two of each, then a count. `n` careers scored; `zero` got 0 points.
+pub(super) fn misses_text(passed: &[usize; 21], n: usize, zero: usize) -> String {
     let pick = |f: &dyn Fn(usize) -> bool| -> Vec<u32> {
         (0..=20u32).filter(|id| f(passed[*id as usize])).collect()
     };
@@ -396,10 +396,36 @@ pub(super) fn misses_text(passed: &[usize; 21], n: usize) -> String {
             names(&sometimes)
         ));
     }
+    if zero > 0 {
+        parts.push(format!(
+            "<span class=\"miss\"><span class=\"never\">{zero} career{} scored 0</span></span>",
+            if zero == 1 { "" } else { "s" }
+        ));
+    }
     if parts.is_empty() {
         "<span class=\"every\">Passed every ticket</span>".to_string()
     } else {
         parts.join(" ")
+    }
+}
+
+/// R151 F4: why a speed test failed, in a reader's words. The recorded note
+/// speaks of "the candidate" and can quote a statement.
+pub(super) fn speed_note(note: &str) -> &str {
+    if note.contains("too slow") {
+        "too slow to finish"
+    } else if note.contains("no answer within") {
+        "no answer in 30 s"
+    } else if note.contains("did not start") {
+        "the test did not start"
+    } else if note.contains("non-OK") || note.contains("check failed") {
+        "the server answered with an error"
+    } else if note.contains("answered wrong") {
+        "a wrong answer"
+    } else if note.contains("candidate") || note.contains('/') {
+        "the test failed"
+    } else {
+        note
     }
 }
 
@@ -475,7 +501,7 @@ pub(super) fn speed_html(perf: Option<&PerfScore>) -> String {
                     WRONG_FLOOR,
                     format!(
                         "<div class=\"mut\">counts as {WRONG_FLOOR}×: {}</div>",
-                        esc(w.note.as_deref().unwrap_or("a wrong answer"))
+                        esc(speed_note(w.note.as_deref().unwrap_or("a wrong answer")))
                     ),
                 )
             };

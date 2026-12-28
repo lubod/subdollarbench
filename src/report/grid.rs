@@ -1728,13 +1728,13 @@ fn perf_tooltip(perf: &crate::verifier::sql::perfscore::PerfScore) -> String {
             if !w.correct {
                 line.push_str(" · floored");
                 if let Some(note) = &w.note {
-                    line.push_str(&format!(" · {note}"));
+                    line.push_str(&format!(" · {}", front::speed_note(note)));
                 }
                 if let Some(raw) = w.numbers.get("raw_ratio") {
                     line.push_str(&format!(" · measured {raw:.2}×"));
                 }
             } else if let Some(note) = &w.note {
-                line.push_str(&format!(" · {note}"));
+                line.push_str(&format!(" · {}", front::speed_note(note)));
             }
             if w.id == "W4" {
                 line.push_str(" · the ratio is a mean over 1 and 8 clients");
@@ -1742,8 +1742,9 @@ fn perf_tooltip(perf: &crate::verifier::sql::perfscore::PerfScore) -> String {
             line
         })
         .collect();
-    if let Some(err) = &perf.error {
-        parts.push(format!("harness: {err}"));
+    // R151 F4: the recorded error can hold a path of this server.
+    if perf.error.is_some() {
+        parts.push("the speed test could not run".to_string());
     }
     if parts.is_empty() {
         "no perf workloads recorded".to_string()
@@ -2624,7 +2625,7 @@ fn model_row(
     let likely = stability
         .map(|s| {
             format!(
-                "<div class=\"mut\">Rank over all combinations of careers: {}</div>",
+                "<div class=\"mut\">If one career per model counted, picked at random, its rank would be: {}</div>",
                 esc(&rank_distribution(s))
             )
         })
@@ -3142,11 +3143,23 @@ fn ticket_agreement(cells: &[CareerCell], g: &ModelGroup) -> String {
 /// R71 F1 / R150 F3: the row says which tickets the model misses, by name,
 /// and links to the one strip.
 fn agreement_link(cells: &[CareerCell], g: &ModelGroup) -> String {
-    let passed = agreement_passed(cells, g);
+    // R151 F4: a career of 0 points failed all 21 tickets; it is said apart,
+    // so that it doesn't hide what the other careers miss.
+    let scored: Vec<&CareerCell> = g
+        .careers
+        .iter()
+        .map(|i| &cells[*i])
+        .filter(|c| c.points > 0.0)
+        .collect();
+    let zero = g.careers.len() - scored.len();
+    let misses = if scored.is_empty() {
+        front::misses_text(&agreement_passed(cells, g), g.careers.len(), 0)
+    } else {
+        front::misses_text(&front::passed_by(&scored), scored.len(), zero)
+    };
     format!(
-        "<a class=\"agree-link\" href=\"#agree-{}\">{}</a>",
-        g.median,
-        front::misses_text(&passed, g.careers.len())
+        "<a class=\"agree-link\" href=\"#agree-{}\">{misses}</a>",
+        g.median
     )
 }
 

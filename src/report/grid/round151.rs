@@ -92,3 +92,48 @@ fn r151_f3_late_pass() {
     );
     let _ = fs::remove_dir_all(&base);
 }
+
+/// R151 F4: no path of our server, no career of 0 points hiding what the
+/// others miss, and no "candidate" or "combinations" in a reader's text.
+#[test]
+fn r151_f4_texts() {
+    for (note, says) in [
+        ("the candidate answered wrong (query 0)", "a wrong answer"),
+        (
+            "too slow: the workload deadline passed after 12 queries",
+            "too slow to finish",
+        ),
+        (
+            "candidate: no answer within 30s to statement \"SELECT 1\"",
+            "no answer in 30 s",
+        ),
+        (
+            "the candidate insert check failed: insert client saw a non-OK answer",
+            "the server answered with an error",
+        ),
+        ("perf run did not start", "the test did not start"),
+        ("lost /srv/x", "the test failed"),
+        ("not durable: 3 flushes", "not durable: 3 flushes"),
+    ] {
+        assert_eq!(front::speed_note(note), says, "{note}");
+    }
+
+    let mut passed = [2usize; 21];
+    passed[16] = 0;
+    let text = visible_text(&front::misses_text(&passed, 2, 1));
+    assert!(text.contains("1 career scored 0"), "{text}");
+    assert!(!text.contains("(0)"), "ticket 0 isn't a miss: {text}");
+
+    let perf = serde_json::from_value(serde_json::json!({
+        "workloads": [], "score": null, "error": "workspace /home/someone/runs/x is gone"
+    }))
+    .unwrap();
+    assert_eq!(perf_tooltip(&perf), "the speed test could not run");
+
+    let (base, runs, out) = fixture("r151f4");
+    three(&runs, "openrouter/x/one", [40.0, 44.0, 48.0]);
+    export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+    let html = read(&out.join("index.html"));
+    assert!(!html.contains("combinations of careers"), "{html}");
+    let _ = fs::remove_dir_all(&base);
+}
