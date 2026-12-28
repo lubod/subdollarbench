@@ -15,6 +15,19 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use tokio::sync::broadcast;
+/// Server-to-server trust: browser sessions live in the GUI process memory
+/// only, so a forwarded cookie would never validate on the engine. The proxy
+/// authenticates with the shared SDB_UI_TOKEN both processes read from the
+/// same .env; the engine's bearer gate accepts it. The GUI's own gate has
+/// already checked the browser. Without a token the call goes out bare.
+pub(crate) fn engine_auth(rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    match std::env::var("SDB_UI_TOKEN") {
+        Ok(tok) if !tok.trim().is_empty() => {
+            rb.header("Authorization", format!("Bearer {}", tok.trim()))
+        }
+        _ => rb,
+    }
+}
 /// Read-through from the engine in GUI-proxy mode.
 /// Returns Some(response) when proxied; None in single-process mode.
 pub async fn proxy_read(state: &AppState, path: &str, query: &str) -> Option<Response> {
@@ -28,7 +41,7 @@ pub async fn proxy_read(state: &AppState, path: &str, query: &str) -> Option<Res
         query
     );
     // R109 W3: the state's one client; no per-poll pool.
-    match state.http.get(&url).send().await {
+    match engine_auth(state.http.get(&url)).send().await {
         Ok(resp) => {
             let status = resp.status();
             let headers = resp.headers().clone();
@@ -641,21 +654,10 @@ pub async fn proxy_mutation(
     }
     let url = format!("{}{}", state.engine_url.trim_end_matches('/'), path);
     let client = &state.http;
-    let mut rb = match method {
+    let mut rb = engine_auth(match method {
         "DELETE" => client.delete(&url),
         _ => client.post(&url),
-    };
-    // Server-to-server trust: browser sessions live in the GUI process
-    // memory only, so a forwarded cookie would never validate on the
-    // engine. The proxy authenticates with the shared SDB_UI_TOKEN both
-    // processes read from the same .env; the engine's bearer gate accepts
-    // it. Token-unset setups pass the engine gate anyway (CSRF-only).
-    if let Ok(tok) = std::env::var("SDB_UI_TOKEN") {
-        let tok = tok.trim().to_string();
-        if !tok.is_empty() {
-            rb = rb.header("Authorization", format!("Bearer {tok}"));
-        }
-    }
+    });
     if let Some(b) = body {
         rb = rb.json(&b);
     }
@@ -3175,5 +3177,10 @@ mod tests {
         assert_eq!(captured.len(), 2);
         assert_eq!(captured[0], "DELETE|Bearer sdb-test-ui-token|");
         assert_eq!(captured[1], "POST|Bearer sdb-test-ui-token|{\"a\":1}");
+
+        // Reads need the engine's login too (since R109 W1).
+        let get = proxy_read(&state, "/cap", "").await.unwrap();
+        assert_eq!(get.status(), 200);
+        assert_eq!(seen.lock().unwrap()[2], "GET|Bearer sdb-test-ui-token|");
     }
 }

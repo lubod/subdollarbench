@@ -3214,9 +3214,7 @@ pub(crate) async fn stream_logs(
             "{}/api/console?tail=200",
             state.engine_url.trim_end_matches('/')
         );
-        let text = match state
-            .http
-            .get(&url)
+        let text = match crate::web::queue::engine_auth(state.http.get(&url))
             .timeout(Duration::from_secs(15))
             .send()
             .await

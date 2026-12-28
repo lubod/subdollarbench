@@ -1284,6 +1284,20 @@
   <!--__SHARED_JS__-->
   <!--__RULES__-->
   <script>
+    // A restart of the server ends every login. The page then shows the login
+    // form instead of sending calls that can only fail, until someone logs in.
+    const pageFetch = window.fetch.bind(window);
+    let signedOut = false, firstCheckDone;
+    const firstCheck = new Promise(done => { firstCheckDone = done; });
+    window.fetch = async (url, init) => {
+      const path = String((url && url.url) || url);
+      if (!path.startsWith('/api/') || /^\/api\/(login|logout|me)\b/.test(path)) return pageFetch(url, init);
+      await firstCheck;
+      if (signedOut) return new Response('', { status: 401 });
+      const res = await pageFetch(url, init);
+      if (res.status === 401 && !signedOut) { signedOut = true; checkAuth(); }
+      return res;
+    };
     let allModels = [];
     let activeFamily = 'all';
     let currentInspectRun = null;
@@ -4459,12 +4473,13 @@ function copyRunId() {
           if (!me.login_required) { authed = true; showApp(); return true; } // login disabled: open app
         }
       } catch (e) { /* offline: show gate, app reveals on retry */ }
-      authed = false;
+      authed = false; signedOut = true; firstCheckDone();
       document.getElementById('loginGate').style.display = 'block';
       document.getElementById('appMain').style.display = 'none';
       return false;
     }
     function showApp() {
+      signedOut = false; firstCheckDone();
       document.getElementById('loginGate').style.display = 'none';
       document.getElementById('appMain').style.display = '';
     }
@@ -4480,6 +4495,7 @@ function copyRunId() {
         if (!res.ok) { err.textContent = 'Bad credentials (' + res.status + ')'; err.style.display = 'block'; return; }
         document.getElementById('loginPass').value = '';
         authed = true; showApp();
+        fetchModels(); refreshBoard(); checkActiveRun();
       } catch (e) { err.textContent = 'Login failed: ' + e.message; err.style.display = 'block'; }
     }
     async function doLogout() {
