@@ -841,10 +841,7 @@ pub(crate) async fn serve_index() -> Html<String> {
     Html(page.clone())
 }
 
-pub(crate) async fn get_models(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Json<Vec<SubDollarModel>> {
+pub(crate) async fn get_models(State(state): State<AppState>, headers: HeaderMap) -> Response {
     // API key precedence: Authorization/x-api-key header, else server env.
     // Query-param `?key=` is deliberately unsupported: URLs land in
     // access logs, history, and CDN caches.
@@ -868,30 +865,44 @@ pub(crate) async fn get_models(
                 .map(|s| s.trim().to_string())
         });
 
-    let api_key = header_key.filter(|k| !k.is_empty()).or_else(|| {
-        std::env::var("OPENROUTER_API_KEY")
-            .ok()
-            .filter(|k| !k.trim().is_empty())
-    });
+    // The UI token is this server's own login, never a key for OpenRouter.
+    let api_key = header_key
+        .filter(|k| !k.is_empty() && ui_token().is_none_or(|t| t.trim() != k))
+        .or_else(|| {
+            std::env::var("OPENROUTER_API_KEY")
+                .ok()
+                .filter(|k| !k.trim().is_empty())
+        });
 
     let mut req = state
         .http
-        .get("https://openrouter.ai/api/v1/models")
-        .timeout(Duration::from_secs(5));
+        .get(format!("{}/api/v1/models", openrouter_base()))
+        // 1 MB; on a slow line 5 s was not enough and the list came back empty.
+        .timeout(Duration::from_secs(45));
     if let Some(ref key) = api_key {
         if !key.trim().is_empty() {
             req = req.header("Authorization", format!("Bearer {}", key.trim()));
         }
     }
 
-    let mut models = Vec::new();
-    if let Ok(resp) = req.send().await {
-        if let Ok(data) = resp.json::<OpenRouterResponse>().await {
-            models = parse_openrouter_models(data);
-        }
+    let data = match req.send().await.and_then(|r| r.error_for_status()) {
+        Ok(resp) => resp.json::<OpenRouterResponse>().await,
+        Err(e) => Err(e),
+    };
+    match data {
+        Ok(data) => Json(parse_openrouter_models(data)).into_response(),
+        // An empty list would read as "no model costs under $1".
+        Err(e) => (
+            axum::http::StatusCode::BAD_GATEWAY,
+            format!("OpenRouter's model list did not load: {}", e.without_url()),
+        )
+            .into_response(),
     }
+}
 
-    Json(models)
+/// OpenRouter's address; a test points it at its own server.
+fn openrouter_base() -> String {
+    std::env::var("SDB_OPENROUTER_BASE").unwrap_or_else(|_| "https://openrouter.ai".to_string())
 }
 
 /// Pure OpenRouter payload -> under-$1 listing mapping (pricing filter,
@@ -5546,6 +5557,9 @@ global.fetch = async (url) => {
   return { ok: true, status: 200, headers: { get: () => null }, json: async () => body, text: async () => '' };
 };
 (async () => {
+  // The page's own start-up requests wait for its login check; let them land
+  // first, or their empty answers overwrite the fixture.
+  await new Promise(r => setTimeout(r, 50));
   delete window.__SDB_RULES__;
   await loadRulesVersion();
   const rulesFallback = window.__SDB_RULES__;
@@ -7570,6 +7584,47 @@ global.fetch = async (url) => {
             "lagging stream must emit the catch-up notice; saw: {}",
             String::from_utf8_lossy(&seen_raw)
         );
+    }
+
+    /// The model list: a failed download is an error, not "no models", and
+    /// the server's own login never goes to OpenRouter.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // a test-only serialization guard
+    async fn model_list_reports_a_failure_and_keeps_the_ui_token() {
+        let _env = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let list = move |headers: HeaderMap| async move {
+            let mut seen = log.lock().unwrap();
+            let auth = headers.get(header::AUTHORIZATION);
+            seen.push(auth.map(|v| v.to_str().unwrap().to_string()));
+            if seen.len() > 1 {
+                return (axum::http::StatusCode::BAD_GATEWAY, String::new());
+            }
+            let body = r#"{"data":[{"id":"x/y","name":"Y","pricing":{"prompt":"0.0000001","completion":"0.0000002"}}]}"#;
+            (axum::http::StatusCode::OK, body.to_string())
+        };
+        let app = axum::Router::new().route("/api/v1/models", axum::routing::get(list));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        std::env::set_var("SDB_UI_TOKEN", TEST_UI_TOKEN);
+        std::env::set_var("SDB_OPENROUTER_BASE", format!("http://127.0.0.1:{port}"));
+        let base = serve_test_app(create_test_state()).await;
+        let get = || authed_client().get(format!("{base}/api/models")).send();
+        let ok = get().await.unwrap();
+        let (code, body) = (ok.status(), ok.text().await.unwrap());
+        let failed = get().await.unwrap();
+        std::env::remove_var("SDB_OPENROUTER_BASE");
+        assert_eq!(code, 200);
+        assert!(body.contains("x/y"), "{body}");
+        assert_eq!(failed.status(), 502, "a failure is not an empty list");
+        for auth in seen.lock().unwrap().iter().flatten() {
+            assert!(
+                !auth.contains(TEST_UI_TOKEN),
+                "the UI token left the server"
+            );
+        }
     }
 
     #[tokio::test]
