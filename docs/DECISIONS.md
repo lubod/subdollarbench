@@ -1321,6 +1321,10 @@ to the question whether to open round 147 (the fix, then a free regrade of the
   (`docker update --cpuset-cpus 4-11,16-23`; undo with `0-23`) and the login
   session `session-c172.scope` (`systemctl set-property --runtime`, until the
   next reboot; undo with `AllowedCPUs=0-23`) may use cores 4-11 and 16-23 only.
+- **Done 2026-12-28:** phase 4 scored 21.2 of 32 (12.8 before), $0.44 at list price,
+  $0.22 billed. The career is 48.2, or 51.2 with #65's correction of ticket 9. It
+  lost ticket 8 to its own compile error; 16 and 18 need ticket 8. The audit found
+  no harness fault.
 
 ## 62. particle-1 runs one career at max (2026-12-27)
 
