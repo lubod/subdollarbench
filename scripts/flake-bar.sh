@@ -104,7 +104,16 @@ fi
 
 # R61 F7: the list lives in scripts/bar-proofs.sh, shared with the ready
 # gate's proof map so the two cannot drift.
+# R152 B1: sdb-os has its own proofs. scripts/os-proofs.sh runs them, and it
+# takes the cargo-test lock itself: never start this bar under that lock.
+os_bar() { [[ "${SDB_CAMPAIGN:-sdb-sql}" == "sdb-os" ]]; }
+os_proofs() { "$BAR_ROOT/scripts/os-proofs.sh" "$1"; }
 tests_from_source() {
+    if os_bar; then
+        grep -oE '^fn r[0-9]+_[a-z0-9]+_proof_[a-z0-9_]+' \
+            "$(git rev-parse --show-toplevel)/src/os/tests.rs" | sed 's/^fn //'
+        return
+    fi
     bar_proofs "$(git rev-parse --show-toplevel)"
 }
 
@@ -204,6 +213,10 @@ summary() {
 }
 
 run_one() {
+    if os_bar; then
+        os_proofs "$1"
+        return
+    fi
     nice -n 10 cargo test --lib "pipeline::tests::$1" -- --exact --nocapture
 }
 
@@ -361,6 +374,21 @@ if [[ "$self_test" -eq 1 ]]; then
     # adds the four negative proofs and the replay.
     [[ ${#bar_tests[@]} -eq 35 ]] \
         || { echo "[flake] bar list has ${#bar_tests[@]} tests, expected 35"; exit 1; }
+    # R152 B1: sdb-os runs its own proofs, each 20 times, through os-proofs.sh.
+    os_list="$(SDB_CAMPAIGN=sdb-os "$BAR_ROOT/scripts/flake-bar.sh" --list)"
+    os_want="$(grep -c '^#\[ignore = "needs the sdb-os image' "$BAR_ROOT/src/os/tests.rs")"
+    [[ "$os_want" -gt 0 && "$(wc -l <<<"$os_list")" -eq "$os_want" \
+        && "$(grep -cE '^TARGET r[0-9]+_[a-z0-9]+_proof_[a-z0-9_]+ 20 ' <<<"$os_list")" -eq "$os_want" ]] || {
+        echo "[self-test] sdb-os has $os_want proofs, its bar lists: $os_list" >&2; exit 1; }
+    if grep -q '_proof_' < <(printf '%s\n' "${bar_tests[@]}"); then
+        echo "[self-test] the SQL bar lists an sdb-os proof" >&2; exit 1
+    fi
+    os_run="$(os_proofs() { echo "os $1"; }
+        nice() { shift 2; echo "$@"; }
+        SDB_CAMPAIGN=sdb-os run_one a; SDB_CAMPAIGN=sdb-sql run_one b)"
+    [[ "$os_run" == $'os a\ncargo test --lib pipeline::tests::b -- --exact --nocapture' ]] || {
+        echo "[self-test] a proof went to the wrong runner: $os_run" >&2; exit 1; }
+    echo "[self-test] sdb-os's bar runs its own $os_want proofs"
 
     dir="$(mktemp -d)"
     trap 'rm -rf "$dir"' EXIT
@@ -783,7 +811,7 @@ fi
 hold_long_test_lock
 
 mapfile -t all_tests < <(tests_from_source)
-[[ ${#all_tests[@]} -gt 0 ]] || { echo "[flake] no live SQL proofs found" >&2; exit 1; }
+[[ ${#all_tests[@]} -gt 0 ]] || { echo "[flake] no live proofs found" >&2; exit 1; }
 summary_tests=("${all_tests[@]}")
 run_tests=("${all_tests[@]}")
 if [[ -n "$only" ]]; then
@@ -804,6 +832,7 @@ record="$dir/flake-$key$load_suffix.txt"
 if [[ ! -f "$record" ]]; then
     {
         echo "commit:  $(git rev-parse HEAD)"
+        echo "campaign: ${SDB_CAMPAIGN:-sdb-sql}"
         echo "key:     flake-$key$load_suffix"
         echo "full:    flake-$full_key"
         echo "load:    $load"
