@@ -190,6 +190,10 @@ pub struct CampaignSpec {
     /// single-cell campaigns (the archived app suites and pre-P1 specs).
     #[serde(default)]
     pub phases: Vec<PhaseSpec>,
+    /// R148 M1: spend what a phase leaves on its lost tickets. Off when the
+    /// field is missing (sdb-sql, whose rules are frozen).
+    #[serde(default)]
+    pub leftover_retry: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -461,6 +465,61 @@ pub fn attempt_preamble(
     ));
     out.push_str("End of harness note.");
     Some(out)
+}
+
+/// R148 M3: the harness note of an attempt that the phase's leftover money
+/// pays for. Later tickets may have passed by then, so it names the work the
+/// workspace holds and not "the last ticket before this one".
+pub fn leftover_preamble(
+    stage: &StageSpec,
+    leftover: &Leftover,
+    rollback_first: bool,
+    passed: &[u32],
+    accepted: &[u32],
+) -> String {
+    let mut out = String::from("Harness note (added by the benchmark, not the ticket):\n");
+    match leftover {
+        Leftover::SecondTry(line) => {
+            out.push_str(&format!(
+                "This is your second and last try at ticket {} ({}) in this phase, paid with the money the phase had left. The first try failed and its work was rolled back.\n",
+                stage.id, stage.title
+            ));
+            if let Some(line) = line {
+                out.push_str(&format!(
+                    "The first try failed on: {}\n",
+                    truncate_line(line, 400)
+                ));
+            }
+        }
+        Leftover::Unblocked => out.push_str(&format!(
+            "Ticket {} ({}) was skipped earlier because a ticket it needs had failed. That ticket has now passed, so this one runs, paid with the money the phase had left.\n",
+            stage.id, stage.title
+        )),
+    }
+    let mut passed = passed.to_vec();
+    passed.sort_unstable();
+    let holds = match passed.len() {
+        0 => "the starting state (no ticket has passed yet)".to_string(),
+        1 => format!("the work of ticket {}, which passed", passed[0]),
+        _ => format!(
+            "the work of tickets {}, which passed",
+            fmt_stage_ids(&passed)
+        ),
+    };
+    out.push_str(&format!(
+        "The workspace {} {holds}.\n",
+        if rollback_first {
+            "was rolled back and holds"
+        } else {
+            "holds"
+        }
+    ));
+    out.push_str(&format!(
+        "This ticket's acceptance suite is tickets {}.\n",
+        fmt_stage_ids(accepted)
+    ));
+    out.push_str("End of harness note.");
+    out
 }
 
 /// Stage config handed to `BenchmarkPipeline`: prompt override + workspace
@@ -1130,6 +1189,15 @@ pub enum StageVariant {
     Lite,
 }
 
+/// R148 M2: why an attempt is paid with the money the phase had left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Leftover {
+    /// The ticket failed earlier in this phase; its failure line, if known.
+    SecondTry(Option<String>),
+    /// The ticket was skipped, and the lost ticket it needs has now passed.
+    Unblocked,
+}
+
 /// One attempt the orchestrator asks the executor to perform. The executor
 /// owns prompt paths, budgets and the workspace; the orchestrator owns the
 /// ladder decisions (including when a rollback is required first).
@@ -1175,6 +1243,8 @@ pub struct StageAttempt<'a> {
     /// state before this attempt (a predecessor failed; lite attempts after
     /// a failed full always roll back).
     pub rollback_first: bool,
+    /// R148 M2: set when the phase's leftover money pays for this attempt.
+    pub leftover: Option<Leftover>,
 }
 
 /// One stage's raw outcome, mapped from `PipelineOutput` by the executor.
@@ -1262,6 +1332,9 @@ pub struct StageRecord {
     /// ready | crash. None on eval-only/short paths.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<String>,
+    /// R148 M4: the ticket's second try, on the money the phase had left.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry: bool,
     /// full | lite (which variant produced this record).
     #[serde(default)]
     pub variant: String,
@@ -3039,6 +3112,48 @@ fn phase_unrun_weight_sum(
         .sum()
 }
 
+/// R148 M2: the next ticket the phase's leftover money pays for, and the
+/// points it shares that money with. A ticket counts when it failed or was
+/// skipped, has not run on leftover money yet, and each of its needs has
+/// passed or counts itself; the next one is the first in ladder order whose
+/// needs have all passed.
+fn leftover_next<'a>(
+    stage_list: &[&'a StageSpec],
+    outcomes: &HashMap<u32, LadderOutcome>,
+    tried: &HashSet<u32>,
+) -> Option<(&'a StageSpec, f64)> {
+    let passed = |id: &u32| {
+        matches!(
+            outcomes.get(id),
+            Some(LadderOutcome::Full) | Some(LadderOutcome::Lite)
+        )
+    };
+    let mut open: Vec<&StageSpec> = Vec::new();
+    loop {
+        let before = open.len();
+        for s in stage_list {
+            let lost = matches!(
+                outcomes.get(&s.id),
+                Some(LadderOutcome::Failed) | Some(LadderOutcome::Skipped)
+            );
+            let reachable = s
+                .needs
+                .iter()
+                .all(|n| passed(n) || open.iter().any(|o| o.id == *n));
+            if lost && reachable && !tried.contains(&s.id) && !open.iter().any(|o| o.id == s.id) {
+                open.push(s);
+            }
+        }
+        if open.len() == before {
+            break;
+        }
+    }
+    let next = stage_list
+        .iter()
+        .find(|s| open.iter().any(|o| o.id == s.id) && s.needs.iter().all(passed))?;
+    Some((next, open.iter().map(|s| s.tier as f64).sum()))
+}
+
 fn needs_closure_contains(spec: &CampaignSpec, stage: u32, target: u32) -> bool {
     let mut stack = vec![stage];
     let mut seen = HashSet::new();
@@ -3490,6 +3605,7 @@ where
                 hints: chain_hints.clone(),
                 catch_up: true,
                 rollback_first: catch_up_src.map(|s| s.dirty).unwrap_or(dirty),
+                leftover: None,
             };
             // Q9: the shown phase ceiling includes the catch-up's possible
             // 0.4 x tier, so a full phase plus a catch-up cannot read >max.
@@ -3687,6 +3803,7 @@ where
             hints: chain_hints.clone(),
             catch_up: false,
             rollback_first: dirty,
+            leftover: None,
         };
         let out = exec(&attempt_full)
             .await
@@ -3800,6 +3917,7 @@ where
                     hints: chain_hints.clone(),
                     catch_up: false,
                     rollback_first: true,
+                    leftover: None,
                 };
                 let out2 = exec(&attempt_lite)
                     .await
@@ -3896,6 +4014,121 @@ where
         }
     }
 
+    // R148 M2: the phase's tickets are done; what is left of its money goes
+    // to the lost ones, one full try each, in ladder order.
+    let mut tried = HashSet::new();
+    while lc.spec.leftover_retry && !replay_mode && rollup.harness_fault.is_none() {
+        let Some((stage, weight)) = leftover_next(&stage_list, &outcomes, &tried) else {
+            break;
+        };
+        if !cap_allows(opts.budget_usd, total_cost, largest_call_usd)
+            || wall_too_late(wall_start.elapsed(), opts.wall_min, rollup.grading_wait_s)
+        {
+            break;
+        }
+        tried.insert(stage.id);
+        let second = outcomes.get(&stage.id) == Some(&LadderOutcome::Failed);
+        let headroom =
+            cap_headroom(opts.budget_usd, total_cost, largest_call_usd).unwrap_or(f64::INFINITY);
+        let budget = pool_budget(headroom, stage.tier as f64, weight).max(BUDGET_FLOOR_USD);
+        let remaining_wall =
+            remaining_wall_min(wall_start.elapsed(), opts.wall_min, rollup.grading_wait_s);
+        let attempt = StageAttempt {
+            stage,
+            variant: StageVariant::Full,
+            prompt_path: lc.prompt_path(stage),
+            budget_usd: budget,
+            max_turns: crate::scoring::ticket_turns(stage.max_turns, budget),
+            timeout_min: crate::scoring::ticket_timeout_min(timeout_min, budget, remaining_wall),
+            lite_profile: Vec::new(),
+            passed_lite: liters.iter().map(|(k, v)| (*k, v.clone())).collect(),
+            passed: passed_all.iter().copied().collect(),
+            outcomes: outcomes_vec(&outcomes),
+            weight: 1.0,
+            cap_headroom_usd: (opts.budget_usd > 0.0).then_some(headroom),
+            hints: chain_hints.clone(),
+            // Later tickets may have passed: grade and show them all, as a
+            // catch-up does.
+            catch_up: true,
+            rollback_first: dirty,
+            leftover: Some(if second {
+                Leftover::SecondTry(
+                    rollup
+                        .stages
+                        .iter()
+                        .rev()
+                        .find(|r| r.id == stage.id)
+                        .and_then(|r| r.failure.as_ref())
+                        .map(|f| f.line.clone()),
+                )
+            } else {
+                Leftover::Unblocked
+            }),
+        };
+        let out = exec(&attempt)
+            .await
+            .with_context(|| format!("stage {} ({}) on leftover money", stage.id, stage.title))?;
+        rollup.grading_wait_s += out.grading_wait_s;
+        largest_call_usd = largest_call_usd.max(out.max_call_usd);
+        let (regressed, severity) = detect_regressions(&best, &out.stage_results);
+        for r in &out.stage_results {
+            let e = best.entry(r.stage).or_insert(false);
+            *e = *e || r.passed;
+        }
+        total_cost += out.api_cost_usd;
+        let fault = measured_nothing(&out);
+        let status = match (out.passed, fault) {
+            (true, _) => "passed",
+            (false, Some(_)) => "fault",
+            (false, None) => "failed",
+        };
+        push_attempt_record(
+            &mut rollup,
+            stage,
+            StageVariant::Full,
+            &out,
+            regressed,
+            severity,
+            status,
+        );
+        if let Some(r) = rollup.stages.last_mut() {
+            r.retry = second;
+        }
+        if out.passed && fault.is_none() {
+            outcomes.insert(stage.id, LadderOutcome::Full);
+            liters.remove(&stage.id);
+            passed_all.insert(stage.id);
+            reached = Some(reached.map_or(stage.id, |r| r.max(stage.id)));
+            dirty = false;
+        } else {
+            outcomes.insert(stage.id, LadderOutcome::Failed);
+            dirty = true;
+        }
+        rollup.reached = reached;
+        rollup.total_cost_usd = total_cost;
+        rollup.points = rollup.stages.iter().map(|r| r.points).sum();
+        rollup.regression_free_tickets = rollup
+            .stages
+            .iter()
+            .filter(|r| r.passed && r.regressed.is_empty())
+            .count() as u32;
+        if let Some(reason) = fault {
+            stop_on_harness_fault(&mut rollup, stage.id, reason, reached, total_cost);
+        }
+        rollup.ladder_state = Some(snapshot_state(
+            &outcomes,
+            &passed_all,
+            &liters,
+            &best,
+            dirty,
+            chain_last_green.clone(),
+            chain_hints.clone(),
+        ));
+        if let Some(cb) = on_stage {
+            cb(&rollup);
+        }
+    }
+
     rollup.ladder_state = Some(snapshot_state(
         &outcomes,
         &passed_all,
@@ -3966,6 +4199,7 @@ fn skipped_record(stage: &StageSpec) -> StageRecord {
         duration_seconds: None,
         status: "skipped".to_string(),
         stop_reason: None,
+        retry: false,
         variant: match stage.lite {
             Some(_) => "full".to_string(),
             None => "full".to_string(),
@@ -4037,6 +4271,7 @@ fn push_attempt_record(
         turns: out.turns,
         duration_seconds: out.duration_seconds,
         status: status.to_string(),
+        retry: false,
         stop_reason: out.stop_reason.clone(),
         variant: match variant {
             StageVariant::Full => "full".to_string(),

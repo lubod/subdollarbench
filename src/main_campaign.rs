@@ -519,7 +519,9 @@ pub async fn run(
     {
         eprintln!("{note}");
     }
-    let lc = campaign::load_campaign(&name).context("load campaign")?;
+    let mut lc = campaign::load_campaign(&name).context("load campaign")?;
+    // R148 M2: a regrade measures saved work; there is no money to spend.
+    lc.spec.leftover_retry &= !eval_only;
     // R23 D3: dollars are the denominator; a paid launch without a list
     // price has no dollar bound. Eval-only runs do not spend.
     if !rehearsal {
@@ -1066,6 +1068,7 @@ pub async fn run(
                 hints: attempt.hints.clone(),
                 catch_up: attempt.catch_up,
                 rollback_first: attempt.rollback_first,
+                leftover: attempt.leftover.clone(),
                 seed_id: job_seed_id.clone(),
             };
             let stage = job.stage.clone();
@@ -1240,8 +1243,23 @@ struct StageJob {
     hints: Option<String>,
     catch_up: bool,
     rollback_first: bool,
+    /// R148 M2: set when the phase's leftover money pays for this attempt.
+    leftover: Option<campaign::Leftover>,
     /// R104 F4: the recorded campaign id to reuse as the run id base.
     seed_id: Option<String>,
+}
+
+/// The attempt's name in its run id and its folder. R148 M4: a ticket's
+/// second try in one phase has its own, so the first try's stays.
+fn attempt_tag(
+    variant: campaign::StageVariant,
+    leftover: Option<&campaign::Leftover>,
+) -> &'static str {
+    match (variant, leftover) {
+        (_, Some(campaign::Leftover::SecondTry(_))) => "full2",
+        (campaign::StageVariant::Full, _) => "full",
+        (campaign::StageVariant::Lite, _) => "lite",
+    }
 }
 
 /// Copy a candidate-owned store tree: regular files and directories only.
@@ -1321,10 +1339,7 @@ async fn run_one_stage(
     job: &StageJob,
     last_green: &Arc<Mutex<Option<String>>>,
 ) -> Result<StageOutcome> {
-    let variant_tag = match job.variant {
-        campaign::StageVariant::Full => "full",
-        campaign::StageVariant::Lite => "lite",
-    };
+    let variant_tag = attempt_tag(job.variant, job.leftover.as_ref());
     if job.rollback_first {
         let anchor = { last_green.lock().unwrap().clone() };
         if let Some(commit) = anchor {
@@ -1384,7 +1399,15 @@ async fn run_one_stage(
     } else {
         None
     };
-    let preamble = if campaign::Acceptance::living_ladder(&lc.spec.task) {
+    let preamble = if let Some(leftover) = &job.leftover {
+        Some(campaign::leftover_preamble(
+            stage,
+            leftover,
+            job.rollback_first,
+            &job.passed,
+            &effective,
+        ))
+    } else if campaign::Acceptance::living_ladder(&lc.spec.task) {
         campaign::attempt_preamble(
             &lc.spec.stages,
             stage,
@@ -1846,6 +1869,18 @@ mod tests {
         assert!(line.contains("$0.1374 effective"), "{line}");
     }
 
+    /// R148 M4: a second try has its own folder and run id.
+    #[test]
+    fn r148_m4_a_second_try_has_its_own_folder() {
+        use campaign::{Leftover, StageVariant};
+        let second = Leftover::SecondTry(None);
+        assert_eq!(attempt_tag(StageVariant::Full, None), "full");
+        assert_eq!(attempt_tag(StageVariant::Lite, None), "lite");
+        assert_eq!(attempt_tag(StageVariant::Full, Some(&second)), "full2");
+        let first = Leftover::Unblocked;
+        assert_eq!(attempt_tag(StageVariant::Full, Some(&first)), "full");
+    }
+
     fn stage_record(id: u32, passed: bool, status: &str) -> StageRecord {
         StageRecord {
             id,
@@ -1864,6 +1899,7 @@ mod tests {
             duration_seconds: None,
             status: status.to_string(),
             stop_reason: None,
+            retry: false,
             variant: "full".to_string(),
             tier: 1,
             points: if passed { 1.0 } else { 0.0 },
@@ -2150,6 +2186,7 @@ mod tests {
                 description: String::new(),
                 stages: Vec::new(),
                 phases: Vec::new(),
+                leftover_retry: false,
             },
             root: dir.clone(),
         };
@@ -2188,6 +2225,7 @@ mod tests {
             hints: None,
             catch_up: false,
             rollback_first: false,
+            leftover: None,
             seed_id: None,
         };
         let last_green: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));

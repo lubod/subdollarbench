@@ -1475,6 +1475,7 @@ async fn r88_f2_phase_bill_equals_the_proxy_log() {
             title: "phase".to_string(),
             stages: vec![0, 1],
         }],
+        leftover_retry: false,
     };
     std::fs::create_dir_all(base.join("stages")).unwrap();
     for id in 0..2 {
