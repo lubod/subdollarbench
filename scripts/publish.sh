@@ -393,7 +393,10 @@ if [[ "$self_test" -eq 1 ]]; then
     good="$root/good"
     target="$root/target"
     mkdir -p "$good" "$target"
-    printf '<html>board</html>\n' > "$good/index.html"
+    # Three careers, as grid.json below says; the run audit reads them here.
+    printf '<html>board%s</html>\n' \
+        "$(printf '<b title="campaign_fixture_%s">career</b>' one two three)" \
+        > "$good/index.html"
     printf '<html>results</html>\n' > "$good/results.html"
     printf '{"careers":3,"ranked":3,"current_rules":"2026-10-19.42","ranked_rules":["2026-10-19.42"],"ranked_models":["m-one","m-two","m-three"],"fingerprint":"fp-binary","ranked_fingerprints":["fp-one"],"fingerprint_careers":{"fp-one":3},"model_careers":{"m-one":3,"m-two":3,"m-three":3}}\n' > "$good/grid.json"
     bar="$root/flake.txt"
@@ -607,7 +610,8 @@ json.dump({
 PY
     audit_export="$root/audit-export"
     cp -a "$good" "$audit_export"
-    printf '<html><a href="results.html#%s">x</a></html>\n' "$audit_career" \
+    printf '<html><b title="%s">x</b>%s</html>\n' "$audit_career" \
+        "$(printf '<b title="campaign_fixture_%s">career</b>' two three)" \
         > "$audit_export/index.html"
     if ( export SDB_AUDIT_RUNS_DIR="$audit_runs" SDB_AUDIT_WAIVERS="$root/no-waiver"; \
         validate_export "$audit_export" "$bar" >/dev/null 2>&1 ); then

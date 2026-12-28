@@ -83,9 +83,18 @@ def career_ids_from_export(exp):
         return []
     text = open(index, errors="replace").read()
     ids = []
-    for m in re.finditer(r"results\.html#(campaign_[A-Za-z0-9_.-]+)", text):
+    # Round 150: the board names a career in its row's tooltip; before that it
+    # linked to the career's row on the results page.
+    for m in re.finditer(r'(?:results\.html#|title=")(campaign_[A-Za-z0-9_.-]+)', text):
         if m.group(1) not in ids:
             ids.append(m.group(1))
+    # A page whose careers can't be read must not turn into an audit of every
+    # run: the export's own count has to match.
+    want = (load(os.path.join(exp, "grid.json")) or {}).get("careers")
+    if isinstance(want, int) and want != len(ids):
+        print(f"[audit] the export has {want} careers, but {len(ids)} can be read "
+              "from index.html", file=sys.stderr)
+        raise SystemExit(2)
     return ids
 
 def career_cells(cid):
@@ -340,6 +349,23 @@ def run_self_test():
     findings, open_f, waived = audit()
     assert not open_f, f"waivers did not close: {open_f}"
     assert len(waived) >= 2, f"waivers not printed: {waived}"
+    # Round 150: the careers are read from the row tooltips too, and an export
+    # whose careers can't be read is refused.
+    linked = career_ids_from_export(exp)
+    index = os.path.join(exp, "index.html")
+    page = open(index).read()
+    open(index, "w").write("".join(
+        f'<b title="{cid} \u00b7 rules">career</b>' for cid in linked))
+    assert linked and career_ids_from_export(exp) == linked, "tooltips are not read"
+    open(os.path.join(exp, "grid.json"), "w").write(json.dumps({"careers": len(linked)}))
+    assert career_ids_from_export(exp) == linked
+    open(index, "w").write("<html>no careers</html>")
+    try:
+        career_ids_from_export(exp)
+        raise AssertionError("an export without readable careers was accepted")
+    except SystemExit as e:
+        assert e.code == 2, e
+    open(index, "w").write(page)
     # The grid-end mode (no export): the all-hidden model is not audited.
     export = ""
     findings, open_f, _ = audit()
