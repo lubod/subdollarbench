@@ -13,6 +13,55 @@ fn three(runs: &Path, model: &str, points: [f64; 3]) {
     }
 }
 
+/// R151 F1: every ranked row has two or three comments; they show only
+/// beside the careers they were written for, and a stale set is named.
+#[test]
+fn r151_f1_notes() {
+    let mut sets: std::collections::BTreeMap<(&str, &str), Vec<(&str, &str)>> = Default::default();
+    for line in include_str!("../model-notes.tsv").lines() {
+        if line.starts_with('#') || line.is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        assert_eq!(f.len(), 4, "model, effort, points, comment: {line}");
+        sets.entry((f[0], f[1])).or_default().push((f[2], f[3]));
+    }
+    assert_eq!(sets.len(), 18, "a set for each published row");
+    for (row, set) in &sets {
+        assert!((2..=3).contains(&set.len()), "{row:?} has {}", set.len());
+        assert!(set.iter().all(|(p, _)| *p == set[0].0), "{row:?}: one set");
+        for (_, text) in set {
+            assert!(text.len() <= 160 && text.ends_with('.'), "{row:?}: {text}");
+        }
+    }
+
+    // glm-5.3-flash's comments were written for 29.6, 33.4 and 45.2 points.
+    let model = "openrouter/z-ai/glm-5.3-flash";
+    let first = sets[&("z-ai/glm-5.3-flash", "high")][0].1;
+    let (base, runs, out) = fixture("r151f1");
+    three(&runs, model, [45.2, 29.6, 33.4]);
+    export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+    let html = read(&out.join("index.html"));
+    let list = &html[pos(&html, "<ul class=\"notes\">")..];
+    let list = &list[..pos(list, "</ul>")];
+    assert!(list.contains(&esc(first)), "{list}");
+    assert!((2..=3).contains(&list.matches("<li>").count()), "{list}");
+    let _ = fs::remove_dir_all(&base);
+
+    let (base, runs, out) = fixture("r151f1stale");
+    three(&runs, model, [45.2, 29.6, 40.0]);
+    export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+    let html = read(&out.join("index.html"));
+    assert!(!html.contains("<ul class=\"notes\">"), "stale: {html}");
+    let row = |points: &str| vec![(model.to_string(), "high".to_string(), points.to_string())];
+    assert_eq!(
+        front::stale_notes(&row("29.6 40 45.2")),
+        ["z-ai/glm-5.3-flash high (written for 29.6 33.4 45.2, now 29.6 40 45.2)"]
+    );
+    assert!(front::stale_notes(&row("29.6 33.4 45.2")).is_empty());
+    let _ = fs::remove_dir_all(&base);
+}
+
 /// R151 F2: the results page is the chart, the tickets, the bill and the
 /// setup; the tables that repeated the board are gone.
 #[test]

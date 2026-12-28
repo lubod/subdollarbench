@@ -451,6 +451,8 @@ td .key-note { margin-left: 6px; font-size: var(--fs-sm); }
 .b.effort.max { color: var(--pri); border-color: rgba(88,166,255,0.45); background: rgba(88,166,255,0.08); }
 .hero .of { font-size: 0.6em; font-weight: 500; color: var(--mut); }
 .misses { margin-top: 2px; padding-left: 21px; }
+.notes { margin: 0 0 8px; padding: 0 10px 0 145px; font-size: var(--fs-sm); line-height: 1.55; }
+.notes li::marker { color: var(--mut); }
 #cost ul { margin: 6px 0 0; padding-left: 18px; font-size: var(--fs-sm); line-height: 1.6; }
 .misses .miss { display: inline-block; margin-right: 14px; }
 .misses .never { color: #ff8b85; }
@@ -485,6 +487,7 @@ details.fold .wrap { margin-top: var(--sp-2); }
   .ticket-table .tname { white-space: normal; min-width: 130px; }
   .ticket-table th:first-child, .ticket-table .tname { position: sticky; left: 0; z-index: 1; background: var(--card); }
   .ticket-table tbody tr:nth-child(even) > td.tname { background: var(--card-2); }
+  .notes { padding: 0 0 0 18px; }
   .chart .axis { font-size: 20px; }
   .chart .axis-title { font-size: 22px; }
   .chart .career-dot { transform-box: fill-box; transform-origin: center; transform: scale(1.7); }

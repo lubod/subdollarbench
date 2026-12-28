@@ -438,6 +438,71 @@ pub(super) fn is_reduced(ticket: u32, points: f64) -> bool {
         .any(|t| t.id == ticket && (points - 0.4 * t.points).abs() < 0.01)
 }
 
+/// R151 F1: one hand-written comment on a model.
+struct Note {
+    model: &'static str,
+    effort: &'static str,
+    /// The points of the careers it was written for, lowest first.
+    points: &'static str,
+    text: &'static str,
+}
+
+fn notes() -> &'static [Note] {
+    static NOTES: OnceLock<Vec<Note>> = OnceLock::new();
+    NOTES.get_or_init(|| {
+        include_str!("../model-notes.tsv")
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                assert_eq!(f.len(), 4, "model-notes.tsv: {l}");
+                Note {
+                    model: f[0],
+                    effort: f[1],
+                    points: f[2],
+                    text: f[3],
+                }
+            })
+            .collect()
+    })
+}
+
+/// The commented rows of this page whose comments were written for other
+/// careers: `model effort (written for 70 76 76, now 70 73 76)`. The export
+/// names them, so that a changed row isn't left without its comments unseen.
+pub(super) fn stale_notes(rows: &[(String, String, String)]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (model, effort, points) in rows {
+        let written = notes()
+            .iter()
+            .filter(|n| n.model == short_model(model) && n.effort == effort);
+        let points_of: Vec<&str> = written.map(|n| n.points).collect();
+        if let Some(old) = points_of.first() {
+            if !points_of.contains(&points.as_str()) {
+                out.push(format!(
+                    "{} {effort} (written for {old}, now {points})",
+                    short_model(model)
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The comments under a model's row. A set written for other careers is not
+/// shown: its numbers would be wrong.
+pub(super) fn notes_html(model: &str, effort: &str, points: &str) -> String {
+    let items: String = notes()
+        .iter()
+        .filter(|n| n.model == short_model(model) && n.effort == effort && n.points == points)
+        .map(|n| format!("<li>{}</li>", esc(n.text)))
+        .collect();
+    if items.is_empty() {
+        String::new()
+    } else {
+        format!("<ul class=\"notes\">{items}</ul>")
+    }
+}
 
 fn workload_name(id: &str) -> &str {
     match id {

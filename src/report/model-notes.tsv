@@ -1,0 +1,57 @@
+# R151 F1: two or three comments on each model, written by hand from the saved runs.
+# model, effort, the points of its careers (lowest first), comment. A set is shown only
+# while the model has exactly these careers; docs/rounds/151.md says how each was checked.
+meta/muse-ember-1.1	max	70 76 76	Two careers got every point; the third lost only ticket 18, when its own tests failed.
+meta/muse-ember-1.1	max	70 76 76	Full marks for $0.90: no other model got 76 points at effort max for less.
+meta/muse-ember-1.1	max	70 76 76	Writes a lot of code: 14,000 to 21,000 lines of Rust a career, tests included.
+deepseek/deepseek-v4.1-flash-1214	max	76 76 76	The only one with all 76 points in every career.
+deepseek/deepseek-v4.1-flash-1214	max	76 76 76	At effort high it dropped points in two of three careers, so here max pays off, for about 40 cents more.
+deepseek/deepseek-v4.1-flash-1214	max	76 76 76	Its three servers differ a lot in speed: 0.27×, 0.35× and 0.91× of SQLite.
+deepseek/deepseek-v4.1-flash-1214	high	70 73 76	One career got all 76 points, for $1.03.
+deepseek/deepseek-v4.1-flash-1214	high	70 73 76	The other two lost points on their own tests: once in ticket 15, once when ticket 16 broke them.
+deepseek/deepseek-v4.1-flash-1214	high	70 73 76	Passes ticket 18, hostile input, every time; only four rows on this board do.
+meta/muse-ember-1.1	high	64 70 76	The best value here, and the cheapest perfect career of all: 76 points for $0.69.
+meta/muse-ember-1.1	high	64 70 76	Less steady than at effort max: 64, 70 and 76 points.
+meta/muse-ember-1.1	high	64 70 76	Ticket 16 cost it two careers: once the server didn't start with little memory, once its tests covered too little code (64%; 80% is needed).
+meta/muse-ember	high	64 70 70	Passes tickets 0 to 15 in every career, then never ticket 16.
+meta/muse-ember	high	64 70 70	Twice ticket 16 failed on its own tests: they covered about 75% of the code, and 80% is needed.
+meta/muse-ember	high	64 70 70	Its successor, muse-ember-1.1, reaches the same middle score for half the money.
+particle-ai/particle-1	high	64 69 70	Steady: 64, 69 and 70 points for about $1.10 a career.
+particle-ai/particle-1	high	64 69 70	Small servers, 6,700 to 8,200 lines of Rust; the two leaders write 14,000 to 21,000.
+particle-ai/particle-1	high	64 69 70	Perfect up to ticket 15; it loses points only in the last phase, on tickets 16, 18 and 19.
+moonshotai/kimi-k3.2-flash	high	58.8 68.8 70	Passes ticket 18, hostile input, every time; only four rows on this board do.
+moonshotai/kimi-k3.2-flash	high	58.8 68.8 70	Ticket 16 failed in three different ways: out of memory, code that didn't compile, and too few tests.
+moonshotai/kimi-k3.2-flash	high	58.8 68.8 70	The weakest career lost points on tickets 19 and 20 because its own tests failed.
+anthropic/claude-haiku-5.5	high	65.8 65.8 70	The fastest server in the top ten: 0.78× of SQLite in the middle career.
+anthropic/claude-haiku-5.5	high	65.8 65.8 70	Never passes ticket 16: with little memory its server dies or stops answering.
+anthropic/claude-haiku-5.5	high	65.8 65.8 70	Prompts over 100,000 tokens cost five times as much, so a career was billed at $3.58 to $4.72.
+tencent/hy4-flash	high	43.8 64 69	Uneven: 43.8, 64 and 69 points.
+tencent/hy4-flash	high	43.8 64 69	In the weak career tickets 17, 18 and 19 failed the same way: the server didn't come back after a restart.
+tencent/hy4-flash	high	43.8 64 69	Works in many small steps: over 2,000 turns and 7 to 10 hours a career.
+meta/muse-ember	max	64 64 64	Exactly 64 points three times, each time without tickets 16 and 18.
+meta/muse-ember	max	64 64 64	Effort max made it worse: at effort high it scores 70 and costs $1.26 instead of $1.99.
+meta/muse-ember	max	64 64 64	Twice ticket 16 failed because its tests covered 74% and 79% of the code; 80% is needed.
+openai/gpt-6-luna	high	62.8 62.8 64	Writes little code, 4,000 to 4,800 lines, and still passes ticket 16, the hardest one, in two of three careers.
+openai/gpt-6-luna	high	62.8 62.8 64	Never passes ticket 18: its server drops connections or lets a slow query run past its limit.
+openai/gpt-6-luna	high	62.8 62.8 64	Very even: 62.8, 62.8 and 64 points for about $1 a career.
+anthropic/claude-haiku-5.5	max	60 61 73	As fast as SQLite: 0.92× to 1.01× in all three careers.
+anthropic/claude-haiku-5.5	max	60 61 73	Two of three careers scored lower than any at effort high, and cost $2.75 and $2.87 instead of at most $1.80.
+anthropic/claude-haiku-5.5	max	60 61 73	The most expensive to run: billed at $8.64 to $9.73 a career, because long prompts cost five times as much.
+tencent/hy4.1-flash	high	54.6 59.8 64	Its middle score is lower than hy4-flash's: 59.8 against 64.
+tencent/hy4.1-flash	high	54.6 59.8 64	The most steps of all: 2,700 to 3,300 turns and 8 to 10 hours a career.
+tencent/hy4.1-flash	high	54.6 59.8 64	In the weakest career the server replayed its whole log at every start, until it started too late.
+mistralai/mistral-5-flash	high	54 57 59.2	Steady but expensive: 54 to 59 points for about $3 a career at list price.
+mistralai/mistral-5-flash	high	54 57 59.2	Never passes tickets 16 and 18; once each, the new code didn't even compile.
+mistralai/mistral-5-flash	high	54 57 59.2	Lost points on ticket 15, writing tests, in two careers: no test script once, failing tests once.
+qwen/qwen4-35b-a3b	high	0 56 64	One career scored 0: it never handed in a server that compiles.
+qwen/qwen4-35b-a3b	high	0 56 64	The fastest server here, 9.07× SQLite: it builds an index by itself when a query needs one.
+qwen/qwen4-35b-a3b	high	0 56 64	The slowest worker: 12 and 15 hours for its two full careers.
+thinkingmachines/inkling-2-small	high	24 36.2 44.2	Most of its failed tickets are code that doesn't compile.
+thinkingmachines/inkling-2-small	high	24 36.2 44.2	Two careers ran out of money in phase 2.
+thinkingmachines/inkling-2-small	high	24 36.2 44.2	Passes hard ticket 19, replication, in two careers, but ticket 7, sums and counts, in only one.
+baidu/ernie-5.5-flash-preview	high	0 33.8 42.8	One career scored 0: it never passed the first ticket.
+baidu/ernie-5.5-flash-preview	high	0 33.8 42.8	The other two spent nearly the whole $0.99 in six of their eight phases.
+baidu/ernie-5.5-flash-preview	high	0 33.8 42.8	Never passes ticket 10, subqueries, or ticket 11, indexes.
+z-ai/glm-5.3-flash	high	29.6 33.4 45.2	About half of its failed tickets are code that doesn't compile.
+z-ai/glm-5.3-flash	high	29.6 33.4 45.2	Never passes ticket 11, indexes, and ticket 14 needs it.
+z-ai/glm-5.3-flash	high	29.6 33.4 45.2	Its middle career took 8 hours and $3.20 for 33.4 points.

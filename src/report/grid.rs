@@ -2698,7 +2698,8 @@ fn model_row(
     ));
     // R72 F1: the careers span the board's six columns in their own row.
     html.push_str(&format!(
-        "<tr class=\"more-row\"><td colspan=\"7\">{more}</td></tr>"
+        "<tr class=\"more-row\"><td colspan=\"7\">{}{more}</td></tr>",
+        front::notes_html(&g.model, &g.effort, &career_points(cells, g))
     ));
 }
 
@@ -3138,6 +3139,15 @@ fn ticket_agreement(cells: &[CareerCell], g: &ModelGroup) -> String {
         format!(" Different: {}.", differs.join(", "))
     };
     format!("<div class=\"strip\">{squares}</div><div class=\"mut\">Tickets 0 to 20, green when every career passed. Same result in every career: {same} of {} tickets.{diff}</div>", passed.len())
+}
+
+/// R151 F1: the points of a model's careers, lowest first, as the notes file
+/// names them: `70 76 76`.
+fn career_points(cells: &[CareerCell], g: &ModelGroup) -> String {
+    let mut points: Vec<f64> = g.careers.iter().map(|i| cells[*i].points).collect();
+    points.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    let points: Vec<String> = points.into_iter().map(fmt_pts).collect();
+    points.join(" ")
 }
 
 /// R71 F1 / R150 F3: the row says which tickets the model misses, by name,
@@ -4089,6 +4099,15 @@ fn export_with(runs_dir: &str, out: &str, published_only: bool) -> Result<Portal
             out_dir.join("results-45.html"),
             render_results_for(&cells, "2026-10-19.45"),
         )?;
+    }
+    // R151 F1: comments written for other careers are left out of the page.
+    let commented: Vec<(String, String, String)> = model_groups(&cells)
+        .iter()
+        .filter(|g| g.current && g.complete)
+        .map(|g| (g.model.clone(), g.effort.clone(), career_points(&cells, g)))
+        .collect();
+    for stale in front::stale_notes(&commented) {
+        eprintln!("[grid] comments not shown, their careers changed: {stale}");
     }
     let mut ranked_rules: Vec<&str> = ranked.iter().map(|c| c.rules.as_str()).collect();
     ranked_rules.sort();
