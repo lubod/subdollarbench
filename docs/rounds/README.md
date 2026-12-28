@@ -151,4 +151,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [149](149.md) | Six scores corrected, each with a visible note | merged |
 | [150](150.md) | The public pages say what was tested, what was found, and one meaning per number | merged |
 | [151](151.md) | Two or three comments on each model, and a shorter results page | merged |
-| [152](152.md) | The paid launcher can read sdb-os's checks | open |
+| [152](152.md) | The paid launcher can read sdb-os's checks | merged |
