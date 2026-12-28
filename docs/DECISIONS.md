@@ -1392,3 +1392,21 @@ for about $0.10, at most $0.50.
   needs the operator's word, like any paid cell.
 - **Next, already approved:** mistral-5-nano's phase 4 (#61), then particle-1 at
   max (#62).
+
+## 67. The Board's login and model list are fixed between two cells (2026-12-28)
+
+Operator, 2026-12-28: "yes", to merging and pushing both fixes, replacing
+`SDB_UI_TOKEN`, and rebuilding and restarting the engine and the Board right
+after the canary (PASS on `2bf85447b442`, 10 of 10 points, $0.12).
+
+- **Status, queue and console were refused through the Board** since round 109:
+  its proxy sent the engine no login with reads (`src/web/queue.rs`,
+  `engine_auth`). A restart also ended every login while an open page kept
+  polling; the page now shows the login form.
+- **"0 models"** was a download cut off after 5 s on a slow line. The Board waits
+  45 s and reports a failure as one (`get_models`, `src/web/server.rs`).
+- **The token was replaced** because that handler passed any bearer on as an
+  OpenRouter key, and a check by the reviewer sent it there twice. It no longer
+  does.
+- No round: two commits on `board-login`, fast gate PASS on `9669c63eb`, merged as
+  `a658ee3`. Neither graded key moved.
