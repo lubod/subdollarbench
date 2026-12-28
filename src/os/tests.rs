@@ -365,12 +365,7 @@ fn graded(exam: &mut Exam, workdir: &Path) -> Vec<StageResult> {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r143_o4_proof_the_reference_passes() {
-    for seed in ["one", "two", "three"] {
-        let mut exam = Exam::new(&format!("proof-{seed}"), seed, &[0, 1, 2, 3, 4]).unwrap();
-        for r in graded(&mut exam, &reference()) {
-            assert!(r.passed, "{seed}, ticket {}: {:?}", r.stage, r.error);
-        }
-    }
+    passes(&[0, 1, 2, 3, 4]);
 }
 
 /// R143 O1: the tools a model gets work as the prompts say, in its own image
@@ -484,22 +479,31 @@ const SOURCES: [&str; 2] = ["src/main.rs", "servers/files.rs"];
 
 /// The bugs of one ticket that its grader does not notice. A bug is planted in
 /// the source that has its text: the kernel or the file server.
+/// The reference with one place changed, in a folder of its own.
+fn changed(from: &str, to: &str) -> PathBuf {
+    let dir = temp("bug");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    for f in ["Cargo.toml", "Cargo.lock"] {
+        fs::copy(reference().join(f), dir.join(f)).unwrap();
+    }
+    fs::create_dir_all(dir.join("servers")).unwrap();
+    let mut places = 0;
+    for f in SOURCES {
+        let source = fs::read_to_string(reference().join(f)).unwrap();
+        places += source.matches(from).count();
+        fs::write(dir.join(f), source.replacen(from, to, 1)).unwrap();
+    }
+    assert!(places > 0, "nothing to change: {from}");
+    dir
+}
+
 fn missed(ticket: u32, bugs: &[Bug]) -> Vec<&'static str> {
     let mut missed = Vec::new();
     {
         let mut exam = Exam::new(&format!("proof-bug{ticket}"), "bugs", &[ticket]).unwrap();
         exam.lab.boot_seconds = 3;
         for (bug, good, bad, _) in bugs.iter().filter(|b| b.3 == ticket) {
-            let dir = temp("bug");
-            fs::create_dir_all(dir.join("src")).unwrap();
-            for f in ["Cargo.toml", "Cargo.lock"] {
-                fs::copy(reference().join(f), dir.join(f)).unwrap();
-            }
-            fs::create_dir_all(dir.join("servers")).unwrap();
-            for f in SOURCES {
-                let source = fs::read_to_string(reference().join(f)).unwrap();
-                fs::write(dir.join(f), source.replacen(good, bad, 1)).unwrap();
-            }
+            let dir = changed(good, bad);
             let r = graded(&mut exam, &dir).remove(0);
             let first = r.error.as_deref().and_then(|e| e.lines().next());
             println!("ticket {ticket}, {bug}: {}", first.unwrap_or("MISSED"));
@@ -568,12 +572,7 @@ const LATER: [Bug; 21] = [
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r144_p8_proof_the_reference_passes() {
-    for seed in ["one", "two", "three"] {
-        let mut exam = Exam::new(&format!("proof-{seed}"), seed, &[5, 6, 7]).unwrap();
-        for r in graded(&mut exam, &reference()) {
-            assert!(r.passed, "{seed}, ticket {}: {:?}", r.stage, r.error);
-        }
-    }
+    passes(&[5, 6, 7]);
 }
 
 fn none_missed(ticket: u32, bugs: &[Bug]) {
@@ -831,12 +830,7 @@ const TALKING: [Bug; 20] = [
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r145_m4_proof_the_reference_passes() {
-    for seed in ["one", "two", "three"] {
-        let mut exam = Exam::new(&format!("proof-{seed}"), seed, &[8, 9, 10]).unwrap();
-        for r in graded(&mut exam, &reference()) {
-            assert!(r.passed, "{seed}, ticket {}: {:?}", r.stage, r.error);
-        }
-    }
+    passes(&[8, 9, 10]);
 }
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
@@ -983,8 +977,56 @@ fn r146_s1_proof_how_long_a_verification_takes() {
 fn r146_s5_proof_the_reference_passes_11() {
     passes(&[11]);
 }
+/// R153 F2: three seeds that stay, and one that no run had before: with only the
+/// three, 20 passes of the long check repeat the same boots. A failure names
+/// its seed; SDB_OS_SEED=<seed> runs it again.
+fn seeds(given: Option<String>) -> [String; 4] {
+    static DRAWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let new = given.unwrap_or_else(|| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let n = DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("{:x}-{}-{n}", now.as_nanos(), std::process::id())
+    });
+    println!("SDB_OS_SEED={new}");
+    ["one".into(), "two".into(), "three".into(), new]
+}
+
+#[test]
+fn r153_f2_each_pass_has_a_new_seed() {
+    let (a, b) = (seeds(None), seeds(None));
+    assert_eq!(a[..3], b[..3]);
+    assert_ne!(a[3], b[3], "two passes had the same seeds");
+    assert!(a[..3].iter().all(|s| *s != a[3]));
+    assert_eq!(seeds(Some("2eb104cc".into()))[3], "2eb104cc");
+}
+
+/// R153 F1: the case that failed on 2026-12-28 (ticket 13, boot 5): a stream,
+/// then a child whose 0 and 1 are pipes. A kernel may split a long write as it
+/// likes, so its readers get other pieces than Linux's; the answer must not
+/// depend on them.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r153_f1_proof_a_redirect_prints_what_it_read() {
+    let mut exam = Exam::new("proof-redirect", "2eb104cc", &[13]).unwrap();
+    for piece in ["room", "room.min(5000)", "room.min(30_000)"] {
+        let dir = changed(
+            "let n = room.min(len - p.ask.done);",
+            &format!("let n = {piece}.min(len - p.ask.done);"),
+        );
+        let r = graded(&mut exam, &dir).remove(0);
+        assert!(
+            r.passed,
+            "writes in pieces of {piece}: {}",
+            r.error.unwrap()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 fn passes(tickets: &[u32]) {
-    for seed in ["one", "two", "three"] {
+    for seed in &seeds(std::env::var("SDB_OS_SEED").ok()) {
         let mut exam = Exam::new(&format!("proof-{seed}"), seed, tickets).unwrap();
         for r in graded(&mut exam, &reference()) {
             // SDB_OS_KEEP=<folder>: keep everything of the failed run.
