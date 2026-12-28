@@ -56,3 +56,39 @@ fn r151_f2_results_sections() {
     );
     let _ = fs::remove_dir_all(&base);
 }
+
+/// R151 F3: a ticket passed in a later phase earns 40%, so its square has
+/// the smaller version's colour, and the legend says both.
+#[test]
+fn r151_f3_late_pass() {
+    let entry = |id: u32, status: &str, points: f64| LadderEntry {
+        id,
+        title: String::new(),
+        status: status.to_string(),
+        variant: "full".to_string(),
+        points,
+        stop_reason: None,
+        cause: None,
+    };
+    let strip = strip_html(&[
+        entry(15, "pass", 5.0),
+        entry(16, "pass", 2.4),
+        entry(17, "pass", 6.0),
+        entry(18, "lite", 2.4),
+        entry(19, "fail", 0.0),
+    ]);
+    assert_eq!(
+        strip,
+        "<div class=\"strip\"><span class=\"sq p\">15</span><span class=\"sq l\">16</span><span class=\"sq p\">17</span><span class=\"sq l\">18</span><span class=\"sq f\">19</span></div>"
+    );
+    let (base, runs, _out) = fixture("r151f3");
+    career(&runs, "a", "m", [10.0; 4], [0.05; 4]);
+    let mut cell = careers(runs.to_str().unwrap()).remove(0);
+    cell.ladder = vec![entry(16, "pass", 2.4)];
+    let legend = visible_text(&legend_html(&[&cell]));
+    assert!(
+        legend.contains("passed late or in its smaller version: 40% of the points"),
+        "{legend}"
+    );
+    let _ = fs::remove_dir_all(&base);
+}

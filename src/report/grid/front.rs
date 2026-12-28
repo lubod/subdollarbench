@@ -14,6 +14,8 @@ pub(super) struct Ticket {
     pub id: u32,
     pub title: String,
     pub phase: u32,
+    /// The points of a full pass in the ticket's own phase.
+    points: f64,
 }
 
 pub(super) struct Phase {
@@ -52,6 +54,7 @@ pub(super) fn ladder() -> &'static Ladder {
                     id: s.id,
                     title: s.title.clone(),
                     phase: campaign::phase_of(&spec, s.id).map_or(0, |p| p.id),
+                    points: f64::from(s.tier),
                 })
                 .collect(),
         }
@@ -399,6 +402,16 @@ pub(super) fn misses_text(passed: &[usize; 21], n: usize) -> String {
         parts.join(" ")
     }
 }
+
+/// R151 F3: true when a pass earned less than its ticket's points: the
+/// smaller version, or a pass in a later phase. Both earn 40%.
+pub(super) fn is_reduced(ticket: u32, points: f64) -> bool {
+    ladder()
+        .tickets
+        .iter()
+        .any(|t| t.id == ticket && (points - 0.4 * t.points).abs() < 0.01)
+}
+
 
 fn workload_name(id: &str) -> &str {
     match id {

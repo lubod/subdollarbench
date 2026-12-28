@@ -1383,8 +1383,7 @@ fn strip_html(ladder: &[LadderEntry]) -> String {
         .map(|e| {
             // R71 F1 (R70-2): one-letter status classes and a terse title;
             // the legend explains the letters, the square keeps its number.
-            let cls = square_state(&e.status);
-            format!("<span class=\"sq {cls}\">{}</span>", e.id)
+            format!("<span class=\"sq {}\">{}</span>", square_of(e), e.id)
         })
         .collect();
     format!("<div class=\"strip\">{squares}</div>")
@@ -1395,11 +1394,14 @@ fn legend_html(cells: &[&CareerCell]) -> String {
     let states: HashSet<&str> = cells
         .iter()
         .flat_map(|c| c.ladder.iter())
-        .map(|e| square_state(&e.status))
+        .map(square_of)
         .collect();
     let keys: String = [
         ("p", "passed"),
-        ("l", "passed the smaller version"),
+        (
+            "l",
+            "passed late or in its smaller version: 40% of the points",
+        ),
         ("f", "failed"),
         ("x", "our fault, not counted"),
         ("s", "skipped: needs a failed ticket"),
@@ -1416,6 +1418,15 @@ fn legend_html(cells: &[&CareerCell]) -> String {
     format!(
         "<div class=\"legend\"><span class=\"mut\">Squares are tickets 0 to 20:</span>{keys}</div>"
     )
+}
+
+/// R151 F3: a ticket's square. A pass that earned the 40% of a late or a
+/// smaller one never looks like a full pass.
+fn square_of(e: &LadderEntry) -> &'static str {
+    match square_state(&e.status) {
+        "p" if front::is_reduced(e.id, e.points) => "l",
+        state => state,
+    }
 }
 
 /// A ladder status as its one-letter class.
