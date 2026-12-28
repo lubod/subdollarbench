@@ -49,6 +49,8 @@ rehearse() { # <runs dir> <gates dir>
 for p in json.load(open(sys.argv[1]))["phases"]: print(p["id"])' "$SPEC")
     full="$("$ROOT/scripts/flake-bar.sh" --key)"
     record="$gates/rehearsal-$full.txt"
+    # R152-3: an earlier pass of this key holds only until the next rehearsal.
+    [[ ! -e "$record" ]] || mv -f "$record" "$record.withdrawn"
     for p in "${phases[@]}"; do
         run_cell "$p" "$chain" > "$runs/phase-$p.log" 2>&1 || {
             echo "[os-rehearsal] FAIL: phase $p ended with an error ($runs/phase-$p.log)" >&2; return 1; }
@@ -112,6 +114,12 @@ PY
             echo "[self-test] $case: a record, or no reason: $out"; bad=1
         fi
     done
+    # A pass, then a failure of the same key: no record is left.
+    case=failed
+    out="$(runs="$dir/failed"; rehearse "$dir/failed" "$dir/ok/gates" 2>&1)" || true
+    if compgen -G "$dir/ok/gates/*.txt" >/dev/null; then
+        echo "[self-test] a failed rehearsal left the earlier record: $out"; bad=1
+    fi
     [[ "$bad" -eq 0 ]] || return 1
     echo "RESULT: PASS (os-rehearsal self-test)"
 }
