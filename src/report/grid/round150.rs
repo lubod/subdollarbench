@@ -36,7 +36,7 @@ fn r150_f1_cost_is_one_career() {
     export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
     let html = read(&out.join("index.html"));
     let row = row(&html, "A");
-    let cell = &row[pos(row, "<td class=\"num col-spend\">")..];
+    let cell = &row[pos(row, "<td class=\"num col-spend\"")..];
     let cell = &cell[..pos(cell, "</td>")];
     assert!(cell.contains(">$0.25</span>"), "one career: {cell}");
     assert!(
@@ -44,8 +44,11 @@ fn r150_f1_cost_is_one_career() {
         "the bill is a note: {cell}"
     );
     // 60 points for $0.25.
-    assert!(row.contains("class=\"hero\">60.0 / 76"), "{row}");
-    assert!(row.contains(">240.0 pts/$<"), "points by that cost: {row}");
+    assert!(row.contains("class=\"hero\">60.0<"), "{row}");
+    assert!(
+        row.contains("data-label=\"points per $\">240.0<"),
+        "points by that cost: {row}"
+    );
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -266,5 +269,87 @@ fn r150_f5_method_link() {
     }
     let method = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/METHOD.md");
     assert!(method.is_file(), "docs/METHOD.md is missing");
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// R150 F6: a model's name stands alone, its maker beside it as it writes
+/// itself; the full id stays in the title.
+#[test]
+fn r150_f6_name_and_maker() {
+    let (base, runs, out) = fixture("r150f6");
+    for (prefix, model) in [
+        ("a", "openrouter/meta/muse-ember-1.1"),
+        ("b", "openrouter/z-ai/glm-5.3-flash"),
+        ("c", "openrouter/new-lab/first-model"),
+    ] {
+        for k in 0..3 {
+            career(&runs, &format!("{prefix}{k}"), model, [15.0; 4], [0.05; 4]);
+        }
+    }
+    export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+    for page in ["index.html", "results.html"] {
+        let html = read(&out.join(page)).replace("<wbr>", "");
+        for (id, name, maker) in [
+            ("openrouter/meta/muse-ember-1.1", "muse-ember-1.1", "Meta"),
+            ("openrouter/z-ai/glm-5.3-flash", "glm-5.3-flash", "Z.ai"),
+            // An unknown maker is shown as its id has it.
+            ("openrouter/new-lab/first-model", "first-model", "new-lab"),
+        ] {
+            assert!(html.contains(&format!("title=\"{id}\"")), "{page}: {id}");
+            assert!(
+                html.contains(&format!(">{name}</")),
+                "{page}: {name} stands alone"
+            );
+            assert!(
+                html.contains(&format!("<span class=\"maker\">{maker}</span>")),
+                "{page}: {maker}"
+            );
+        }
+        let text = visible_text(&html);
+        assert!(!text.contains("meta/muse"), "{page} joins the two: {text}");
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// R150 F7: what a reader compares across models has a column of its own,
+/// in the header's order, and names itself on a phone, which has no header.
+#[test]
+fn r150_f7_columns() {
+    let (base, runs, out) = fixture("r150f7");
+    for k in 0..3 {
+        career(&runs, &format!("a{k}"), "A", [15.0; 4], [0.05; 4]);
+    }
+    export(runs.to_str().unwrap(), out.to_str().unwrap()).unwrap();
+    let html = read(&out.join("index.html"));
+    let columns = |part: &str, tag: &str| -> Vec<String> {
+        part.split(tag)
+            .skip(1)
+            .map(|c| {
+                let class = c.split('"').next().unwrap();
+                class.trim_start_matches("num ").to_string()
+            })
+            .collect()
+    };
+    let head = &html[pos(&html, "<thead>")..pos(&html, "</thead>")];
+    let head = columns(head, "<th class=\"");
+    let row = row(&html, "A");
+    let row = &row[..pos(row, "</tr>")];
+    assert_eq!(head, columns(row, "<td class=\""), "a cell per heading");
+    assert_eq!(
+        head[2..],
+        [
+            "col-points",
+            "col-ppd",
+            "col-spend",
+            "col-perf",
+            "col-duration"
+        ]
+    );
+    for label in ["points per $", "cost", "speed", "time"] {
+        assert!(
+            row.contains(&format!("data-label=\"{label}\"")),
+            "a phone names {label}: {row}"
+        );
+    }
     let _ = fs::remove_dir_all(&base);
 }

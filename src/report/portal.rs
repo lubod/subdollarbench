@@ -3164,8 +3164,8 @@ mod tests {
             "the duplicate career folds under its model row: {html}"
         );
         assert!(
-            html.contains("class=\"hero\">8.0 / 36")
-                && html.contains("8 to 12 points in 3 careers"),
+            html.contains("class=\"hero\">8.0<span class=\"of\"> / 36</span>")
+                && html.contains("8 to 12 in 3 careers"),
             "the model row is the worse middle career with its range: {html}"
         );
         assert!(

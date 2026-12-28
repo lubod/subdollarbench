@@ -142,7 +142,7 @@ pub(super) fn findings_html(cells: &[CareerCell], groups: &[&ModelGroup]) -> Str
                 names.push(&g.model);
             }
         }
-        let names: Vec<String> = names.iter().map(|m| bare_name(m)).collect();
+        let names: Vec<String> = names.iter().map(|m| model_name_html(m)).collect();
         items.push(format!(
             "<b>{} of {n} careers got all {} points</b>, from {}.",
             perfect.len(),
@@ -193,34 +193,107 @@ pub(super) fn findings_html(cells: &[CareerCell], groups: &[&ModelGroup]) -> Str
         ));
     }
 
-    let pairs: Vec<String> = groups
-        .iter()
-        .filter(|g| g.effort == "max")
-        .filter_map(|g| {
-            let h = groups
-                .iter()
-                .find(|h| h.effort == "high" && h.model == g.model && h.harness == g.harness)?;
-            Some(format!(
-                "{} {} against {}",
-                bare_name(&g.model),
-                fmt_pts(cells[g.median].points),
-                fmt_pts(cells[h.median].points)
-            ))
-        })
-        .collect();
-    if !pairs.is_empty() {
+    // Max against high, for the models with both: who gained and who lost.
+    let (mut gained, mut lost): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    for g in groups.iter().filter(|g| g.effort == "max") {
+        let Some(h) = groups
+            .iter()
+            .find(|h| h.effort == "high" && h.model == g.model && h.harness == g.harness)
+        else {
+            continue;
+        };
+        let (max, high) = (cells[g.median].points, cells[h.median].points);
+        let line = format!(
+            "{} ({} to {})",
+            model_name_html(&g.model),
+            fmt_pts(high),
+            fmt_pts(max)
+        );
+        if max > high {
+            gained.push(line);
+        } else if max < high {
+            lost.push(line);
+        }
+    }
+    let mut effort: Vec<String> = Vec::new();
+    if !gained.is_empty() {
+        effort.push(format!("scored higher for {}", join_and(&gained)));
+    }
+    if !lost.is_empty() {
+        effort.push(format!(
+            "{}lower for {}",
+            if gained.is_empty() { "scored " } else { "" },
+            join_and(&lost)
+        ));
+    }
+    if !effort.is_empty() {
         items.push(format!(
-            "<b>Reasoning effort max against high</b>, middle career: {}.",
-            pairs.join("; ")
+            "{}Compared with effort high, effort max {}.",
+            if lost.is_empty() {
+                ""
+            } else {
+                "<b>More thinking doesn't always help.</b> "
+            },
+            effort.join(", and ")
         ));
     }
     let items: String = items.iter().map(|i| format!("<li>{i}</li>")).collect();
     format!("<section id=\"findings\" class=\"methodology\"><h2>What we found</h2><ul>{items}</ul></section>")
 }
 
-/// A model's name in a sentence: without its vendor.
-fn bare_name(model: &str) -> String {
-    break_name_html(short_model(model).rsplit('/').next().unwrap_or(model))
+/// The style sheet as the pages carry it: without its comments and indents,
+/// which are for whoever edits the file.
+pub(super) fn page_css() -> &'static str {
+    static CSS: OnceLock<String> = OnceLock::new();
+    CSS.get_or_init(|| {
+        let mut rest = include_str!("../portal_board.css");
+        let mut out = String::with_capacity(rest.len());
+        while let Some(start) = rest.find("/*") {
+            out.push_str(&rest[..start]);
+            rest = rest[start..]
+                .find("*/")
+                .map(|end| &rest[start + end + 2..])
+                .unwrap_or("");
+        }
+        out.push_str(rest);
+        out.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+/// R150 F6: the model's own name, without the provider and its maker.
+pub(super) fn own_name(model: &str) -> &str {
+    let short = short_model(model);
+    short.split_once('/').map(|(_, name)| name).unwrap_or(short)
+}
+
+/// R150 F6: the maker as it writes its name; an unknown one as in the id,
+/// and nothing for an id without a maker.
+pub(super) fn maker(model: &str) -> &str {
+    let Some((maker, _)) = short_model(model).split_once('/') else {
+        return "";
+    };
+    match maker {
+        "anthropic" => "Anthropic",
+        "baidu" => "Baidu",
+        "deepseek" => "DeepSeek",
+        "google" => "Google",
+        "meta" => "Meta",
+        "mistralai" => "Mistral AI",
+        "moonshotai" => "Moonshot AI",
+        "nvidia" => "NVIDIA",
+        "openai" => "OpenAI",
+        "particle-ai" => "Particle AI",
+        "qwen" => "Qwen",
+        "tencent" => "Tencent",
+        "thinkingmachines" => "Thinking Machines",
+        "xiaomi" => "Xiaomi",
+        "z-ai" => "Z.ai",
+        other => other,
+    }
 }
 
 fn join_and(parts: &[String]) -> String {
@@ -309,18 +382,21 @@ pub(super) fn misses_text(passed: &[usize; 21], n: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
     if !never.is_empty() {
         parts.push(format!(
-            "{}: {}",
-            if n == 1 { "failed" } else { "never passed" },
+            "<span class=\"miss\"><span class=\"never\">{}:</span> {}</span>",
+            if n == 1 { "Failed" } else { "Never passed" },
             names(&never)
         ));
     }
     if !sometimes.is_empty() {
-        parts.push(format!("failed in some: {}", names(&sometimes)));
+        parts.push(format!(
+            "<span class=\"miss\"><span class=\"some\">Failed in some:</span> {}</span>",
+            names(&sometimes)
+        ));
     }
     if parts.is_empty() {
-        "passed every ticket".to_string()
+        "<span class=\"every\">Passed every ticket</span>".to_string()
     } else {
-        parts.join(" · ")
+        parts.join(" ")
     }
 }
 
