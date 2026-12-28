@@ -353,6 +353,10 @@ It writes `<git-common-dir>/sdb-gates/<commit>.txt` (full),
   `grid.sh` and `publish.sh` refuse an official cell without both
   records (`SDB_CELL_SMOKE=1` runs a sub-$0.99 smoke cell without
   them).
+- **sdb-os** (round 152): `SDB_CAMPAIGN=sdb-os scripts/flake-bar.sh --passes 20`
+  runs its own proofs through `scripts/os-proofs.sh`, 20 times each (about
+  6 h). Never start it under the `cargo-test.lock`: `os-proofs.sh` takes that
+  lock itself. Its $0 rehearsal is `scripts/os-rehearsal.sh` (2-3 min).
 - **Before a model's first grid** (round 68 F3, DECISIONS #28, #29):
   `scripts/model-check.sh <model>` must PASS within 7 days on the current
   sandbox image: one call through the sandbox's opencode (the graded
