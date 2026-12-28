@@ -1,10 +1,10 @@
+use crate::sandbox::opencode::OPENCODE_VERSION;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::LazyLock;
-use std::time::Duration;
 use tokio::sync::RwLock;
 
 /// Cached `(status, when it was cached)` for the installed-vs-latest check.
@@ -15,6 +15,9 @@ static IS_UPDATING: AtomicBool = AtomicBool::new(false);
 
 const CACHE_TTL_SECS: u64 = 600; // 10 minutes
 
+/// R141 M5: the sandbox image against opencode's pin. The names are omp's, which
+/// the API and the stored rows still use; `latest_version` is the pin
+/// (`OPENCODE_VERSION`), because the image follows the repo, not npm.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OmpVersionStatus {
     pub installed_version: Option<String>,
@@ -25,41 +28,11 @@ pub struct OmpVersionStatus {
     pub last_error: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct NpmLatestResponse {
-    version: String,
-}
-
-pub fn parse_omp_version(raw: &str) -> String {
+/// The version in `opencode --version`'s line ("opencode v2.0.24").
+pub fn parse_opencode_version(raw: &str) -> String {
     let s = raw.trim();
-    let s = s.strip_prefix("omp/").unwrap_or(s);
-    let s = s.strip_prefix('v').unwrap_or(s);
-    s.trim().to_string()
-}
-
-pub async fn fetch_latest_npm_version() -> Result<String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .user_agent("subdollarbench-updater/0.2.0")
-        .build()
-        .context("Failed to create HTTP client")?;
-
-    let resp = client
-        .get("https://registry.npmjs.org/@oh-my-pi/pi-coding-agent/latest")
-        .send()
-        .await
-        .context("Failed to query npm registry for @oh-my-pi/pi-coding-agent")?;
-
-    if !resp.status().is_success() {
-        return Err(anyhow!("npm registry returned HTTP {}", resp.status()));
-    }
-
-    let parsed: NpmLatestResponse = resp
-        .json()
-        .await
-        .context("Failed to parse npm registry response JSON")?;
-
-    Ok(parsed.version.trim().to_string())
+    let s = s.strip_prefix("opencode").unwrap_or(s).trim_start();
+    s.strip_prefix('v').unwrap_or(s).trim().to_string()
 }
 
 pub fn check_image_exists() -> bool {
@@ -92,7 +65,15 @@ pub fn sandbox_image_id() -> Option<String> {
 
 pub fn get_installed_sandbox_version() -> Option<String> {
     let output = Command::new("docker")
-        .args(["run", "--rm", "subdollar-sandbox", "omp", "--version"])
+        .args([
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "subdollar-sandbox",
+            "opencode",
+            "--version",
+        ])
         .output()
         .ok()?;
 
@@ -101,7 +82,7 @@ pub fn get_installed_sandbox_version() -> Option<String> {
     }
 
     let raw = String::from_utf8_lossy(&output.stdout);
-    let parsed = parse_omp_version(&raw);
+    let parsed = parse_opencode_version(&raw);
     if parsed.is_empty() {
         None
     } else {
@@ -128,19 +109,10 @@ pub async fn check_status(force_refresh: bool) -> OmpVersionStatus {
         None
     };
 
-    let mut last_error = None;
-    let latest = match fetch_latest_npm_version().await {
-        Ok(v) => Some(v),
-        Err(e) => {
-            last_error = Some(e.to_string());
-            None
-        }
-    };
-
-    let up_to_date = match (&installed, &latest) {
-        (Some(inst), Some(lat)) => inst == lat,
-        _ => false,
-    };
+    let latest = Some(OPENCODE_VERSION.to_string());
+    let last_error = (image_exists && installed.is_none())
+        .then(|| "the image does not answer `opencode --version`".to_string());
+    let up_to_date = installed == latest;
 
     let status = OmpVersionStatus {
         installed_version: installed,
@@ -170,13 +142,15 @@ pub async fn update_sandbox_image(target_version: Option<&str>) -> Result<OmpVer
     }
     let _guard = ResetOnDrop;
 
-    let target_ver = match target_version {
-        Some(v) => v.to_string(),
-        None => match fetch_latest_npm_version().await {
-            Ok(v) => v,
-            Err(_) => "latest".to_string(),
-        },
-    };
+    // R141 M5: the version is the Dockerfile's pin. Another one would build an
+    // image the harness does not expect, under the same name.
+    if let Some(v) = target_version {
+        if v != OPENCODE_VERSION {
+            return Err(anyhow!(
+                "the sandbox runs opencode {OPENCODE_VERSION}, pinned in Dockerfile.sandbox; {v} needs a change of the pin"
+            ));
+        }
+    }
 
     let root = crate::config::get_repo_root();
     let dockerfile = root.join("Dockerfile.sandbox");
@@ -193,8 +167,6 @@ pub async fn update_sandbox_image(target_version: Option<&str>) -> Result<OmpVer
         .arg("subdollar-sandbox")
         .arg("-f")
         .arg(&dockerfile)
-        .arg("--build-arg")
-        .arg(format!("OMP_VERSION={}", target_ver))
         .arg("--build-arg")
         .arg(format!("SANDBOX_UID={}", unsafe { libc::getuid() }))
         .arg("--build-arg")
@@ -254,13 +226,13 @@ pub async fn auto_update_if_needed() -> Result<()> {
     if let (Some(installed), Some(latest)) = (&status.installed_version, &status.latest_version) {
         if installed != latest {
             println!(
-                "[OMP Automation] Installed OMP (v{}) is behind latest (v{}). Updating subdollar-sandbox...",
+                "[OMP Automation] The image has opencode {}, the pin is {}. Building subdollar-sandbox...",
                 installed, latest
             );
             match update_sandbox_image(Some(latest)).await {
                 Ok(new_status) => {
                     println!(
-                        "[OMP Automation] Successfully updated subdollar-sandbox to OMP v{}.",
+                        "[OMP Automation] subdollar-sandbox now has opencode {}.",
                         new_status
                             .installed_version
                             .unwrap_or_else(|| latest.clone())
@@ -268,7 +240,7 @@ pub async fn auto_update_if_needed() -> Result<()> {
                 }
                 Err(e) => {
                     eprintln!(
-                        "[OMP Automation Warning] Failed to update OMP sandbox: {}. Continuing with existing v{}.",
+                        "[OMP Automation Warning] The sandbox build failed: {}. Continuing with opencode {}.",
                         e, installed
                     );
                 }

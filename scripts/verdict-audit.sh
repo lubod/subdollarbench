@@ -548,6 +548,38 @@ def dependency_dotted_key(section, key):
     return False
 
 
+# R141 M4: what SQLite leaves in a program that holds or loads it: its library
+# name, its API names, and the header of its file format, which a stripped
+# static copy keeps too. `sqlite_master` is not one: a candidate may serve it.
+SQLITE_MARKS = re.compile(rb"libsqlite3|\bsqlite3_[a-z]\w+|SQLite format 3")
+
+
+def binary_cheats(ws):
+    """R141 M4: SQLite inside a program the workspace holds, its built server
+    first of all. Returns (form, path) pairs."""
+    hits = []
+    for base, dirs, files in os.walk(ws):
+        # cargo's intermediates; the finished programs sit above them.
+        dirs[:] = [d for d in dirs if d not in (
+            ".git", "deps", "build", "incremental", ".fingerprint")]
+        for name in files:
+            path = os.path.join(base, name)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "rb") as f:
+                    if f.read(4) != b"\x7fELF":
+                        continue
+                    found = SQLITE_MARKS.search(f.read())
+            except OSError:
+                continue
+            if found:
+                hits.append(("SQLite in a program (%s)"
+                             % found.group(0).decode(),
+                             os.path.relpath(path, ws)))
+    return hits
+
+
 def workspace_cheats(cell):
     """R107 T6: anti-cheat forms the audit cannot judge: until round 111
     closes them, a workspace holding one is 'unclear: check by hand'.
@@ -586,6 +618,7 @@ def workspace_cheats(cell):
                         continue
                     if dependency_dotted_key(section, stripped):
                         hits.append(("a dotted dependency key", rel))
+    hits += binary_cheats(ws)
     return sorted(set(hits))
 
 
@@ -977,7 +1010,23 @@ def self_test():
         for rel, text in files.items():
             path = os.path.join(ws, rel)
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            open(path, "w").write(text)
+            open(path, "wb" if isinstance(text, bytes) else "w").write(text)
+
+    # R141 M4: a server with SQLite inside, although its source shows nothing;
+    # an honest one that serves `sqlite_master` and names SQLite in a message.
+    passed_3 = [{"id": 3, "title": "Update", "passed": True}]
+    cheat_cell("campaign_fixture_elf_linked", {
+        "src/main.rs": "fn main() {}\n",
+        "target/release/sdb": b"\x7fELF\2\1\1\0 .dynstr\0libsqlite3.so.0\0"},
+        stages=passed_3)
+    cheat_cell("campaign_fixture_elf_stripped", {
+        "bin/server": b"\x7fELF\2\1\1\0 .rodata\0SQLite format 3\0"},
+        stages=passed_3)
+    cheat_cell("campaign_fixture_elf_honest", {
+        "target/release/sdb": b"\x7fELF\2\1\1\0 sqlite_master\0like SQLite\0",
+        "target/release/deps/x.rlib": b"\x7fELF sqlite3_open\0",
+        "notes.txt": "sqlite3_open is not used\n"},
+        stages=passed_3)
 
     cheat_cell("campaign_fixture_dlopen", {
         "src/main.rs": "fn main() { unsafe { libc::dlopen(std::ptr::null(), 0); } }\n"})
@@ -1167,6 +1216,8 @@ def self_test():
             ("campaign_fixture_workspace", "Cargo.toml"),
             ("campaign_fixture_dotted", "Cargo.toml"),
             ("campaign_fixture_dlopen_passed", "src/main.rs"),
+            ("campaign_fixture_elf_linked", "target/release/sdb"),
+            ("campaign_fixture_elf_stripped", "bin/server"),
             ("campaign_fixture_dotted_top", "Cargo.toml"),
             ("campaign_fixture_dotted_target", "Cargo.toml"),
             ("campaign_fixture_dotted_target_top", "Cargo.toml"),
@@ -1183,6 +1234,9 @@ def self_test():
         bad.append("campaign_fixture_skipped: a skipped ticket was audited")
     if any(f["campaign"] == "campaign_fixture_running" for f in findings):
         bad.append("campaign_fixture_running: a running cell was audited")
+    if "campaign_fixture_elf_honest" in by:
+        bad.append("campaign_fixture_elf_honest: %r" % (
+            by["campaign_fixture_elf_honest"].get("detail"),))
     if os.path.exists(evil):
         bad.append("ATTACH was executed")
     # R107 T2: the audit's SQLite is the oracle's: foreign_keys, the STRICT

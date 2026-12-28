@@ -666,10 +666,11 @@ impl SandboxManager {
         }
         let allow = EGRESS_ALLOWLIST.join(",");
         let mut cmd = std::process::Command::new("docker");
+        // R141 M1: no `--rm`. A sidecar that dies stays until the run's
+        // cleanup, so its exit state and last lines can be saved.
         cmd.args([
             "run",
             "-d",
-            "--rm",
             "--label",
             &format!("sdb.run={}", self.instance_id),
             "--label",
@@ -1595,6 +1596,29 @@ impl SandboxManager {
         cmd: &str,
         timeout_secs: u64,
     ) -> Result<(bool, bool, String), InfraError> {
+        self.workspace_command(dir, cmd, timeout_secs, false)
+    }
+
+    /// R141 M5: the same, for a script that holds a secret. The shell reads it
+    /// from its input into memory before it runs a line of it, so it is not in
+    /// `/proc/1/cmdline`, where the candidate's own tests could read it, and
+    /// nothing of it is left in the pipe.
+    pub fn run_workspace_script_capped(
+        &self,
+        dir: &Path,
+        script: &str,
+        timeout_secs: u64,
+    ) -> Result<(bool, bool, String), InfraError> {
+        self.workspace_command(dir, script, timeout_secs, true)
+    }
+
+    fn workspace_command(
+        &self,
+        dir: &Path,
+        cmd: &str,
+        timeout_secs: u64,
+        from_input: bool,
+    ) -> Result<(bool, bool, String), InfraError> {
         let canonical = if dir.is_absolute() {
             dir.to_path_buf()
         } else {
@@ -1613,14 +1637,18 @@ impl SandboxManager {
         let wrapped = format!("echo '{marker}'\n{cmd}");
         let mount = format!("{}:/workspace", canonical.display());
         let cap = (timeout_secs + 10).to_string();
-        let output = Command::new("timeout")
+        let in_shell = if from_input {
+            "IFS= read -r -d '' script; exec < /dev/null; eval \"$script\""
+        } else {
+            wrapped.as_str()
+        };
+        let mut docker = Command::new("timeout");
+        docker.args(["-k", "5", &cap, "docker", "run", "--rm"]);
+        if from_input {
+            docker.arg("-i");
+        }
+        docker
             .args([
-                "-k",
-                "5",
-                &cap,
-                "docker",
-                "run",
-                "--rm",
                 "--name",
                 &name,
                 "--network",
@@ -1639,9 +1667,26 @@ impl SandboxManager {
                 "subdollar-sandbox",
                 "bash",
                 "-c",
-                &wrapped,
+                in_shell,
             ])
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .stdin(if from_input {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            });
+        let output = docker
+            .spawn()
+            .and_then(|mut child| {
+                if let Some(mut input) = child.stdin.take() {
+                    use std::io::Write;
+                    // A container that never starts closes this end; its exit
+                    // status says so below.
+                    let _ = input.write_all(wrapped.as_bytes());
+                }
+                child.wait_with_output()
+            })
             .map_err(|e| InfraError(format!("failed to run workspace command: {e}")))?;
         let _ = Command::new("docker").args(["rm", "-f", &name]).output();
         workspace_command_outcome(

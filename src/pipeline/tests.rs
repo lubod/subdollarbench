@@ -2298,6 +2298,51 @@ fn r106_h5_coverage_marker() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// R141 M5: a test that looks for the run's token in every process's command
+/// line, environment and open files, and prints a reading of its own with it,
+/// does not set the reading.
+#[test]
+fn r141_m5_coverage_token_is_not_readable() {
+    use crate::sandbox::docker::SandboxManager;
+    let dir = std::env::temp_dir().join(format!("r141-m5-token-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"m5cov\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"m5cov\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "pub fn one() -> i32 { 1 }\n").unwrap();
+    std::fs::write(
+        dir.join("tests/spoof.rs"),
+        r##"#[test]
+fn spoof() {
+    let sh = r#"say() { grep -ao 'sdb-cov-[0-9a-f]\{16\}' | sort -u |
+            while read t; do echo "$t coverage: 12.5%"; done; }
+        cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | say
+        timeout 1 cat /proc/1/fd/0 2>/dev/null | say
+        true"#;
+    assert!(std::process::Command::new("bash").args(["-c", sh]).status().unwrap().success());
+    assert_eq!(m5cov::one(), 1);
+}
+"##,
+    )
+    .unwrap();
+    let sm = SandboxManager::with_id(&format!("r141-m5-{}", std::process::id()));
+    let cov = measure_rust_coverage(&sm, &dir).expect("the measurement must run");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        (cov - 100.0).abs() < 0.01,
+        "a test read the token and set the reading: {cov}"
+    );
+}
+
 /// R106 H5: the model's own suite hanging is ticket 15's failure, not a
 /// harness fault that holds the grid.
 #[test]

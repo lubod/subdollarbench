@@ -1197,7 +1197,9 @@ fn measure_rust_coverage_capped(
     // suite's start and end and the reading. A candidate's test cannot
     // print it (it runs in the container, only its own source it authored
     // before the token existed), so neither a `coverage: 99.9%` line nor
-    // a fake `suite-end` can decide the fault or the number.
+    // a fake `suite-end` can decide the fault or the number. R141 M5: nor can
+    // it read the token: the script is not in the shell's command line, and
+    // only the shell itself prints a marked line.
     let token = coverage_token();
     let script = r#"set -e
 export RUSTFLAGS="-C instrument-coverage"
@@ -1219,7 +1221,7 @@ cargo test --release --offline --locked --no-run --message-format=json > /tmp/sd
 cargo build --release --offline --locked --bins --message-format=json > /tmp/sdb-cov-bins2.json
 TOOLS="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin"
 "$TOOLS/llvm-profdata" merge -sparse /tmp/sdb-cov-*.profraw -o /tmp/sdb-cov.profdata
-python3 - "$TOOLS/llvm-cov" <<'PY'
+READING="$(python3 - "$TOOLS/llvm-cov" <<'PY'
 import json, subprocess, sys
 llvm_cov = sys.argv[1]
 bins = []
@@ -1273,8 +1275,10 @@ for d in data['data']:
 if total == 0:
     print('no source lines under src/', file=sys.stderr)
     sys.exit(3)
-print('__SDB_COV_TOKEN__ coverage: %.2f%%' % (100.0 * covered / total))
+print('%.2f%%' % (100.0 * covered / total))
 PY
+)"
+echo "__SDB_COV_TOKEN__ coverage: $READING"
 "#
     .replace("__SDB_COV_TOKEN__", &token);
     // R89 F4: the capped form keeps the timeout separate from a command
@@ -1282,7 +1286,7 @@ PY
     // suite was running; otherwise the measurement could not start or the
     // harness's own steps hung, which is infra.
     let (ok, timed_out, text) = sandbox
-        .run_workspace_command_capped(workdir, &script, timeout_secs)
+        .run_workspace_script_capped(workdir, &script, timeout_secs)
         .map_err(|e| CoverageError::Infra(format!("coverage measurement failed: {e}")))?;
     if timed_out {
         return Err(coverage_timeout_verdict(&token, &text, timeout_secs));
@@ -5318,7 +5322,8 @@ impl BenchmarkPipeline {
                     format!("{:016x}", h.finish())
                 })
             },
-            omp_version: crate::sandbox::omp_updater::get_installed_sandbox_version(),
+            // omp was retired in round 124; `harness_version` has opencode's.
+            omp_version: None,
             harness: Some(config.harness.to_string()),
             harness_version: Some(match config.harness {
                 Harness::Opencode => OPENCODE_VERSION.to_string(),

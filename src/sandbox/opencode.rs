@@ -1070,7 +1070,11 @@ impl BillingProxy {
                 .output();
             match out {
                 Ok(o) if o.status.success() => {
-                    return String::from_utf8_lossy(&o.stdout).trim() == "false";
+                    let dead = String::from_utf8_lossy(&o.stdout).trim() == "false";
+                    if dead {
+                        self.save_exit_log();
+                    }
+                    return dead;
                 }
                 // A removed sidecar is gone; a transient daemon failure is
                 // not. `docker inspect` says "No such object" for the
@@ -1088,6 +1092,43 @@ impl BillingProxy {
         // Unknown, not dead: the missing bill records (named by the
         // caller) are the evidence to act on.
         false
+    }
+
+    /// R141 M1: why the sidecar died, kept in the run folder as
+    /// `billing-proxy-exit.log`: its exit state (a memory kill leaves no
+    /// line of its own) and its last log lines. The proxy never logs a
+    /// header, a body or an exception's text.
+    fn save_exit_log(&self) {
+        use std::io::Write;
+        let run = |args: &[&str]| -> String {
+            Command::new("docker")
+                .args(args)
+                .arg(&self.name)
+                .output()
+                .map(|o| {
+                    format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    )
+                })
+                .unwrap_or_default()
+        };
+        let state = run(&[
+            "inspect",
+            "-f",
+            "exit code {{.State.ExitCode}}, out of memory {{.State.OOMKilled}}, \
+             started {{.State.StartedAt}}, ended {{.State.FinishedAt}}",
+        ]);
+        let tail = run(&["logs", "--tail", "50"]);
+        let path = self.log.with_file_name("billing-proxy-exit.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(f, "{}: {}\n{}", self.name, state.trim(), tail.trim_end());
+        }
     }
 }
 

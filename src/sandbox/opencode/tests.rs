@@ -1627,6 +1627,189 @@ fn r85_f1_proxy_gone_fault() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// R141 M1: an upstream on the bridge. Each call waits 300 ms, then gets a
+/// stream whose last line is its bill, under the id the request named. A
+/// request that says `big` gets 64 MB of stream first.
+fn r141_upstream(bridge: &str) -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind((bridge, 0)).expect("the upstream");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for sock in listener.incoming() {
+            let Ok(mut sock) = sock else { return };
+            std::thread::spawn(move || {
+                let mut text = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !text.ends_with(b"}") {
+                    match sock.read(&mut buf) {
+                        Ok(n) if n > 0 => text.extend_from_slice(&buf[..n]),
+                        _ => return,
+                    }
+                }
+                let text = String::from_utf8_lossy(&text).to_string();
+                let id = text.rsplit("\"call\":\"").next().unwrap_or("");
+                let id = id.split('"').next().unwrap_or("").to_string();
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let _ = sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                      Connection: close\r\n\r\n",
+                );
+                if id == "big" {
+                    let line = format!(
+                        "data: {{\"id\":\"big\",\"model\":\"a/b\",\"choices\":[\"{}\"]}}\n\n",
+                        "w".repeat(200)
+                    );
+                    let block = line.repeat(256 * 1024 / line.len());
+                    for _ in 0..(64 * 1024 * 1024 / block.len() + 1) {
+                        if sock.write_all(block.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                }
+                let _ = sock.write_all(
+                    format!(
+                        "data: {{\"id\":\"{id}\",\"model\":\"a/b\",\"usage\":{{\"cost\":0.001}}}}\n\n"
+                    )
+                    .as_bytes(),
+                );
+            });
+        }
+    });
+    port
+}
+
+/// R141 M1: one call through the sidecar; the bytes its client received.
+fn r141_call(ip: &str, id: &str) -> usize {
+    use std::io::{Read, Write};
+    let Ok(mut c) = std::net::TcpStream::connect((ip, 3128)) else {
+        return 0;
+    };
+    let body = format!("{{\"model\":\"a/b\",\"call\":\"{id}\"}}");
+    let _ = write!(
+        c,
+        "POST /api/v1/chat/completions HTTP/1.1\r\nHost: egress-proxy:3128\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut buf = vec![0u8; 65536];
+    let mut got = 0;
+    while let Ok(n) = c.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        got += n;
+    }
+    got
+}
+
+/// R141 M1: the sidecar as a cell starts it, and its address on the bridge.
+fn r141_sidecar(
+    tag: &str,
+) -> (
+    crate::sandbox::docker::SandboxManager,
+    BillingProxy,
+    PathBuf,
+    String,
+) {
+    let run_dir = r79_temp_dir(tag);
+    let id = run_dir.file_name().unwrap().to_string_lossy().to_string();
+    let mgr = crate::sandbox::docker::SandboxManager::with_id(&id);
+    mgr.ensure_network().expect("the run network");
+    let bridge = r85_bridge_ip();
+    let port = r141_upstream(&bridge);
+    let proxy = BillingProxy::start(
+        Some(&mgr.network_name()),
+        &run_dir,
+        &format!("http://{bridge}:{port}"),
+    )
+    .expect("the billing sidecar");
+    let out = std::process::Command::new("docker")
+        .args([
+            "inspect",
+            "-f",
+            "{{(index .NetworkSettings.Networks \"bridge\").IPAddress}}",
+            &proxy.name,
+        ])
+        .output()
+        .expect("inspect the sidecar");
+    let ip = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (mgr, proxy, run_dir, ip)
+}
+
+/// R141 M1: 200 connections at once and a 64 MB answer, inside the sidecar's
+/// own 64 processes and 128 MB. It stays up and every call is billed once.
+/// Before, a connection past the 64th was dropped, and a large answer was
+/// held whole four times over.
+#[test]
+fn r141_m1_sidecar_survives_load() {
+    let _env = r85_env_lock();
+    let (mgr, proxy, run_dir, ip) = r141_sidecar("r141-m1-load");
+    let started = std::time::Instant::now();
+    std::thread::scope(|s| {
+        for i in 0..200 {
+            let ip = &ip;
+            s.spawn(move || r141_call(ip, &format!("c{i}")));
+        }
+    });
+    let many = started.elapsed();
+    let big = r141_call(&ip, "big");
+    let open = proxy.wait_idle(std::time::Duration::from_secs(30));
+    let bill = proxy.read();
+    let dead = proxy.exited();
+    println!("[r141-m1] 200 calls in {many:?}; then {big} bytes in one answer");
+    let ids: std::collections::BTreeSet<String> =
+        std::fs::read_to_string(run_dir.join("billed.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter_map(|v| v["id"].as_str().map(str::to_string))
+            .collect();
+    let why = std::fs::read_to_string(run_dir.join("billing-proxy-exit.log")).unwrap_or_default();
+    drop(proxy);
+    mgr.cleanup();
+    let _ = std::fs::remove_dir_all(&run_dir);
+    assert!(!dead, "the sidecar died: {why}");
+    assert!(
+        big > 64 * 1024 * 1024,
+        "the big answer was cut: {big} bytes"
+    );
+    assert_eq!(
+        (bill.calls, ids.len(), bill.missing.len(), open.len()),
+        (201, 201, 0, 0),
+        "calls billed, distinct ids, without a cost, left open"
+    );
+    assert!((bill.cost - 0.201).abs() < 1e-9, "{}", bill.cost);
+}
+
+/// R141 M1: a sidecar that dies leaves its exit state and last lines in the
+/// run folder, and its container is still removed with the session.
+#[test]
+fn r141_m1_exit_log_is_kept() {
+    let _env = r85_env_lock();
+    let (mgr, proxy, run_dir, ip) = r141_sidecar("r141-m1-exit");
+    assert!(r141_call(&ip, "one") > 0);
+    assert!(!proxy.exited(), "the sidecar is up");
+    let name = proxy.name.clone();
+    let killed = std::process::Command::new("docker")
+        .args(["kill", &name])
+        .output()
+        .expect("kill the sidecar");
+    assert!(killed.status.success());
+    let dead = proxy.exited();
+    let log = std::fs::read_to_string(run_dir.join("billing-proxy-exit.log")).unwrap_or_default();
+    drop(proxy);
+    let left = std::process::Command::new("docker")
+        .args(["ps", "-aq", "--filter", &format!("name={name}")])
+        .output()
+        .expect("list the sidecar");
+    mgr.cleanup();
+    let _ = std::fs::remove_dir_all(&run_dir);
+    assert!(dead, "a killed sidecar is a dead one");
+    assert!(log.contains("exit code 137"), "{log:?}");
+    assert!(log.contains("listening on 3128"), "{log:?}");
+    assert!(left.stdout.is_empty(), "the dead sidecar was left behind");
+}
+
 /// R85 F1/R85-2: the real cell network is still isolated. The agent
 /// reaches the billing sidecar and OpenRouter through it, and cannot
 /// reach a host port or any other destination.
