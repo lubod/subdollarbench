@@ -458,6 +458,9 @@ details.fold .wrap { margin-top: var(--sp-2); }
   .secondary { display: block; }
   .facts, .speed { margin: 6px; }
   .speed-table { width: 100%; }
+  .board-table .speed-table { display: table; }
+  .board-table .speed-table tbody { display: table-row-group; }
+  .board-table .speed-table th { white-space: normal; }
   .board-table .speed-table thead { display: table-header-group; }
   .board-table .speed-table tr { display: table-row; }
   .board-table .career-table td.col-career { white-space: normal; }
