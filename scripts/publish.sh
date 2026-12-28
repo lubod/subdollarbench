@@ -268,9 +268,8 @@ pages = {
         "url": url + "results.html",
         "title": "SubDollarBench Results & Rankings \u2014 Budget LLM Performance Graded "
                  "Against SQLite",
-        "description": "What the sdb-sql career grid measured: points against dollars, "
-                       "survival by ticket, per-ticket pass share, head-to-head results "
-                       "and rank stability.",
+        "description": "How AI models did at building a SQL database on a budget: points "
+                       "against dollars, every ticket by model, and what it cost.",
         "data": {
             "@context": "https://schema.org",
             "@type": "Dataset",
