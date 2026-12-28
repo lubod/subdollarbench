@@ -2642,6 +2642,14 @@
       renderBoard();
     }
 
+    // R149 C3: the corrected tickets of a cell and its career, with the old score.
+    function correctionNote(corrections, points) {
+      if (!corrections || !corrections.length) return '';
+      const old = corrections.reduce((p, c) => p - (Number(c.corrected) - Number(c.recorded)), Number(points || 0));
+      const ids = corrections.map(c => c.ticket).join(', ');
+      return `<span title="${escapeHtml(corrections.map(c => `ticket ${c.ticket}, ${c.date}: ${c.reason}`).join('; '))}">corrected: ticket ${escapeHtml(ids)} regraded, was ${fmt1(old)} pts</span>`;
+    }
+
     function boardRowHtml(cell, rank, opts) {
       const r = cellRollup(cell);
       const career = opts && opts.careerView && r.career;
@@ -2669,13 +2677,14 @@
       const refork = r.refork
         ? ` <span class="badge" style="border-color:var(--warning);color:var(--warning);font-size:.62rem;" title="fork of ${escapeHtml(r.refork.of || '?')}">refork: ${escapeHtml(r.refork.reason || '')}</span>`
         : '';
+      const corrected = correctionNote(cell.corrections, r.career ? r.career.points : r.points);
       const href = `#run/${encodeURIComponent(cell.id)}`;
       const strip = view ? ladderStrip(view.ladder, cell, view) : ladderStrip(cell.ladder, cell);
       return `<tr style="${indent}" onclick="location.hash='run/${encodeURIComponent(cell.id)}'" onkeydown="if(event.key==='Enter'){location.hash='run/${encodeURIComponent(cell.id)}';}" tabindex="0" title="${escapeHtml(cell.id)}">
         <td style="text-align:center;color:var(--text-muted);width:34px;">${rank}</td>
         <td><a href="${href}" style="color:inherit;text-decoration:none;font-weight:600;" onclick="event.stopPropagation();"><b>${escapeHtml(shortModel(r.model || cell.id))}</b></a>${extra}
           <div class="hint">${escapeHtml(modelMeta(r.model || '', r.harness, r.effort))}</div>
-          <div class="hint" style="${state.cls}">${escapeHtml(state.text)}${stale}${refork}</div></td>
+          <div class="hint" style="${state.cls}">${escapeHtml(state.text)}${stale}${refork}</div>${corrected ? `<div class="hint">${corrected}</div>` : ''}</td>
         <td style="width:100%;">${strip}</td>
         <td class="cardLine" style="text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;">${fmt1(pts)}/${Math.round(maxPts)} pts</td>
         ${perfCell}
@@ -2947,6 +2956,7 @@
             <h2 style="margin:0;font-size:1.05rem;">${escapeHtml(shortModel(r.model || d.id))}</h2>
             <div class="hint">${escapeHtml(modelMeta(r.model || '', r.harness, r.effort))} \u00b7 rules ${escapeHtml(r.rules_version || '\u2014')} \u00b7 SQLite ${escapeHtml(r.sqlite_version || '\u2014')} \u00b7 image ${escapeHtml((r.sandbox_image || '\u2014').slice(0, 19))}${r.cap_price_basis ? ' \u00b7 ' + escapeHtml(r.cap_price_basis) : (rulesAtLeast(r.rules_version, '2026-10-19.39') ? ' \u00b7 cap at list price (model_prices.json)' : '')} \u00b7 ${escapeHtml(runTimes(d, r))} \u00b7 ${escapeHtml(d.state || '')}${r.phase ? ` \u00b7 phase ${r.phase}` : ''}${r.chain_from ? ` \u00b7 <a href="#run/${encodeURIComponent(r.chain_from)}" style="color:var(--primary);">from ${escapeHtml(r.chain_from)}</a>` : ''}${d.state === 'done' && d.stop_reason ? ' \u00b7 ' + escapeHtml(d.stop_reason) : ''}${d.superseded ? ` \u00b7 <span class="badge" style="border-color:var(--warning);color:var(--warning);" title="this branch was superseded; it stays visible for the record">superseded${d.superseded_by ? ' by ' + escapeHtml(d.superseded_by) : ''}</span>` : ''}${r.over_budget ? ` \u00b7 <span style="color:var(--warning);">over budget by $${fmtMoney(total - cap)}</span>` : ''}${r.cap_reached ? ' \u00b7 <span style="color:var(--warning);">budget cap reached</span>' : ''}${r.over_wall ? ' \u00b7 <span style="color:var(--warning);">over wall</span>' : ''}</div>
             ${r.career ? `<div class="hint">career: ${fmt1(r.career.points || 0)} pts \u00b7 $${fmtMoney(r.career.total_cost_usd || 0)} \u00b7 ${(r.career.cells || []).length} phase cell(s)</div>` : ''}
+            ${(d.corrections || []).length ? `<div class="hint">${correctionNote(d.corrections, r.career ? r.career.points : r.points)}</div>` : ''}
             ${perfBlock(r.perf)}
             ${(r.worker != null || r.concurrent_cells != null || r.grading_wait_s != null) ? `<div class="hint">lane ${r.worker ?? '?'} \u00b7 ${r.concurrent_cells ?? 1} cell(s) at once \u00b7 grading wait ${fmtDurSec(r.grading_wait_s || 0)}</div>` : ''}
             ${d.live_run ? `<div class="hint" style="color:var(--primary);">${escapeHtml(liveSummary(false))}</div>` : ''}

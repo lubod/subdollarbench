@@ -1,0 +1,10 @@
+# Scores corrected after a grader fault (round 149, DECISIONS #65). The saved
+# runs keep what was recorded; the pages count these points instead, and show
+# both. Only a ticket regraded on its own commit belongs here.
+# cell	ticket	recorded points	corrected points	date	evidence
+campaign_sdb-sql_openrouter_moonshotai_kimi-k3.2-flash_20261226_095129_w1	15	2	5	2026-12-27	a check of the stored data asked for a calculation that overflows, which the task rules out; graded again on the same code, it passed 3 of 3 tries
+campaign_sdb-sql_openrouter_meta_muse-ember_20261209_071839_w2	15	2	5	2026-12-27	a check of the stored data asked for a calculation that overflows, which the task rules out; graded again on the same code, it passed 3 of 3 tries. An earlier set, 2 of 4, does not count: those gradings shared the processor cores
+campaign_sdb-sql_openrouter_deepseek_deepseek-v4.1-flash-1214_20261222_215503_w1	19	2.8	7	2026-12-27	a check of the stored data asked for a calculation that overflows, which the task rules out; graded again on the same code, it passed 3 of 3 tries
+campaign_sdb-sql_openrouter_qwen_qwen4-35b-a3b_20261211_141114_w2	19	2.8	7	2026-12-27	a check of the stored data asked for a calculation that overflows, which the task rules out; graded again on the same code, it passed 3 of 3 tries. An earlier set, 2 of 3, does not count: those gradings shared the processor cores
+campaign_sdb-sql_openrouter_mistralai_mistral-5-nano_20261222_094147_w2	9	0	3	2026-12-27	a check of the stored data asked for a calculation that overflows, which the task rules out; graded again on the same code, it passed 3 of 3 tries
+campaign_sdb-sql_openrouter_prime-intellect_intellect-4_20261224_141818_w3	9	0	3	2026-12-27	a check of the stored data asked for a calculation that overflows, which the task rules out; graded again on the same code, it passed 3 of 3 tries

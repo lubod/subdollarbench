@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::campaign::{self, BoardSortKey, CampaignRollup, CampaignSpec, LadderEntry, StageRecord};
+use crate::report::corrections::{self, Correction};
 use crate::report::portal::{is_hidden, is_poisoned, publishable, PortalSummary};
 
 /// The published career cap: four phases at $0.99.
@@ -98,11 +99,18 @@ pub struct CareerCell {
     pub unranked_note: Option<String>,
     /// R110 P3: a career whose only phase is a hidden harness fault.
     pub harness_fault_only: bool,
+    /// R149: the corrected tickets of this career, already in its points.
+    pub corrections: Vec<Correction>,
 }
 
 impl CareerCell {
     pub fn points_per_dollar(&self) -> Option<f64> {
         (self.cost > 0.0).then(|| self.points / self.cost)
+    }
+
+    /// R149: the score as it was recorded, before the corrections.
+    pub fn recorded_points(&self) -> f64 {
+        self.points - self.corrections.iter().map(Correction::gain).sum::<f64>()
     }
 
     pub fn reg_free_per_dollar(&self) -> Option<f64> {
@@ -162,6 +170,8 @@ struct RawCell {
     career_cells: Vec<String>,
     /// R47 F4: the successor this cell superseded, when it is a refork.
     refork_of: Option<String>,
+    /// R149: the corrections counted in `parsed`, earlier phases' included.
+    corrections: Vec<Correction>,
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -197,7 +207,7 @@ fn drop_branch(dropped: &mut HashSet<String>, root: &str, by_name: &HashMap<Stri
     }
 }
 
-fn load_raw(runs_dir: &str) -> (Vec<RawCell>, HashSet<String>) {
+fn load_raw(runs_dir: &str, corrected: &[Correction]) -> (Vec<RawCell>, HashSet<String>) {
     let runs = Path::new(runs_dir);
     let mut out = Vec::new();
     let mut dropped = HashSet::new();
@@ -282,6 +292,10 @@ fn load_raw(runs_dir: &str) -> (Vec<RawCell>, HashSet<String>) {
                 continue;
             }
         }
+        let corrections = parsed
+            .as_mut()
+            .map(|r| corrections::apply(r, corrected))
+            .unwrap_or_default();
         let phase = rollup["phase"]
             .as_u64()
             .map(|p| p as u32)
@@ -326,6 +340,7 @@ fn load_raw(runs_dir: &str) -> (Vec<RawCell>, HashSet<String>) {
             chain_from,
             career_cells,
             refork_of,
+            corrections,
         });
     }
     // R47 F4: a refork supersedes the successor it names and that branch's
@@ -671,6 +686,7 @@ fn career_from_leaf(leaf: &RawCell, cells: &[&RawCell]) -> CareerCell {
         ended_after: None,
         unranked_note: None,
         harness_fault_only: false,
+        corrections: leaf.corrections.clone(),
     }
 }
 
@@ -925,12 +941,18 @@ fn hidden_placeholder(h: &HiddenCell) -> CareerCell {
         ended_after: None,
         unranked_note: Some("not scored: harness fault".to_string()),
         harness_fault_only: true,
+        corrections: Vec::new(),
     }
 }
 
 /// Load one row per career (leaf phase cell).
 pub fn careers(runs_dir: &str) -> Vec<CareerCell> {
-    let (raw, dropped) = load_raw(runs_dir);
+    careers_with(runs_dir, corrections::all())
+}
+
+/// `careers` with a given list of corrections (R149; the tests bring theirs).
+fn careers_with(runs_dir: &str, corrected: &[Correction]) -> Vec<CareerCell> {
+    let (raw, dropped) = load_raw(runs_dir, corrected);
     let by_name: HashMap<String, &RawCell> = raw.iter().map(|c| (c.name.clone(), c)).collect();
     let mut referenced = HashSet::new();
     for c in &raw {
@@ -1547,6 +1569,81 @@ fn flags_of(c: &CareerCell) -> String {
     f.join(" ")
 }
 
+/// R149 C3: a corrected career names its tickets and its old score, as text.
+fn correction_note(c: &CareerCell) -> String {
+    if c.corrections.is_empty() {
+        return String::new();
+    }
+    let ids: Vec<String> = c.corrections.iter().map(|x| x.ticket.to_string()).collect();
+    format!(
+        "<span class=\"b\">corrected</span> ticket{} {} regraded, was {} points",
+        if ids.len() == 1 { "" } else { "s" },
+        ids.join(", "),
+        fmt_pts(c.recorded_points())
+    )
+}
+
+/// R149 C3: how many of a model's careers are corrected, for its range line.
+fn corrected_count(cells: &[CareerCell], g: &ModelGroup) -> String {
+    match g
+        .careers
+        .iter()
+        .filter(|i| !cells[**i].corrections.is_empty())
+        .count()
+    {
+        0 => String::new(),
+        n => format!(" · {n} corrected"),
+    }
+}
+
+/// R149 C3: the results page's table of corrected tickets; empty without one.
+fn corrections_section(
+    current: &[&CareerCell],
+    labels: &HashMap<String, String>,
+    colours: &HashMap<String, &'static str>,
+) -> String {
+    let mut rows = String::new();
+    // One reason often covers several tickets: it is said once, with them.
+    let mut why: Vec<(Vec<String>, String)> = Vec::new();
+    for c in current {
+        let name = labels
+            .get(&c.campaign_id)
+            .map(String::as_str)
+            .unwrap_or(&c.campaign_id);
+        for x in &c.corrections {
+            let who = format!("{} ticket {}", esc(short_model(&c.model)), x.ticket);
+            let reason = format!("{}: {}.", esc(&x.date), esc(&x.reason));
+            match why.iter_mut().find(|(_, r)| *r == reason) {
+                Some((whos, _)) => whos.push(who),
+                None => why.push((vec![who], reason)),
+            }
+            rows.push_str(&format!(
+                "<tr>{}<td>{}</td><td class=\"num\">{}</td><td class=\"num\">{} → {}</td><td class=\"num\">{} → {}</td></tr>",
+                model_cell(&c.model, colours),
+                esc(name.split_once(" · ").map(|(_, rest)| rest).unwrap_or(name)),
+                x.ticket,
+                fmt_pts(x.recorded),
+                fmt_pts(x.corrected),
+                fmt_pts(c.recorded_points()),
+                fmt_pts(c.points)
+            ));
+        }
+    }
+    if rows.is_empty() {
+        return rows;
+    }
+    let why: String = why
+        .iter()
+        .map(|(whos, reason)| {
+            format!(
+                "<div class=\"mut\"><b>{}</b>, {reason}</div>",
+                whos.join(", ")
+            )
+        })
+        .collect();
+    format!("<section id=\"corrections\"><h2>Corrected scores</h2><div class=\"mut\">The grader failed these tickets wrongly. Each was graded again on the code the model had written, with new random queries and no new model run. The points on every page are the corrected ones; the saved runs are unchanged.</div>{why}<div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>Career</th><th class=\"num\">Ticket</th><th class=\"num\">Ticket's points</th><th class=\"num\">Career's points</th></tr></thead><tbody>{rows}</tbody></table></div></section>")
+}
+
 /// R70 F1 (R69-2): the $0 rehearsals share one footnote with their count
 /// and score range; a smoke cell keeps its own line.
 fn unranked_note(cells: &[&CareerCell]) -> Option<String> {
@@ -2104,6 +2201,7 @@ fn career_row(
             String::new()
         },
         flags_of(c),
+        correction_note(c),
     ]
     .into_iter()
     .filter(|s| !s.is_empty())
@@ -2508,16 +2606,17 @@ fn model_row(
     } else {
         "base-rate scoring cost / real OpenRouter bill; ratio over billed careers".to_string()
     };
+    let corrected = corrected_count(cells, g);
     let range = if g.complete {
         format!(
-            "{} – {} · {} {word} · {link}",
+            "{} – {} · {} {word}{corrected} · {link}",
             fmt_pts(worst.points),
             fmt_pts(best.points),
             g.careers.len()
         )
     } else {
         format!(
-            "{} of {} careers · {link}",
+            "{} of {} careers{corrected} · {link}",
             g.careers.len(),
             CAREERS_PER_MODEL
         )
@@ -2722,7 +2821,15 @@ fn render_board(cells: &[CareerCell]) -> String {
         }
     }
     let bill_note = bill_explanation(&bill_items, &unbilled_items);
-    h.push_str(&format!("<section class=\"methodology\"><h2>How this board is ranked</h2><ul><li><b>Careers</b>: a career is 4 phases and 21 tickets (0-20); one row per leaf phase cell of a chain. A model's row is its <b>median career</b> by the one shared board order; the best and worst careers are named next to it and the full set sits in <b>×N careers ▸</b>.</li><li><b>Points</b>: difficulty-weighted score. On equal points the <b>Perf</b> score decides (higher first; a career with no score ranks below one with a score), then <b>Pts / $</b> divides by effective spend. The perf contract is ticket 0's <a href=\"https://github.com/lubod/subdollarbench/blob/master/campaigns/sdb-sql/stages/0_genesis/prompt.md\">Performance section</a>; hover a Perf badge for each workload's reference, candidate, ratio and any floor.</li><li><b>Rank</b>: the model's place by its median career; models with the same median points share a rank (<code>#1=</code>). <b>likely #1–#4</b> under it is the range of ranks the model takes in the middle 80% of all combinations of one career per model, ranked by the board order (points, then perf, then points per dollar); hover it for the full distribution.</li><li>Only ranked results are published: a model with at least three finished careers on the current rule set, every failed ticket's verdict settled (the publish check refuses an open one). A $0 rehearsal, a smoke cell, a running, ended or incomplete career and the earlier rule sets never rank and are not shown.</li><li>Hidden, poisoned and harness-fault cells stay out of the points; a career whose only phase is a harness fault is listed as not scored, with no points. The ladder squares merge each phase cell's own tickets; the legend sits under the table.</li><li>{bill_note}</li></ul></section>"));
+    let corrected_note = if groups
+        .iter()
+        .any(|g| g.current && !corrected_count(cells, g).is_empty())
+    {
+        "<li><b>Corrected</b>: the grader had failed a ticket wrongly, so the ticket was graded again on the same code and the career has the points it earned. The old score is on the career's line; the <a href=\"results.html#corrections\">results page</a> says why.</li>"
+    } else {
+        ""
+    };
+    h.push_str(&format!("<section class=\"methodology\"><h2>How this board is ranked</h2><ul><li><b>Careers</b>: a career is 4 phases and 21 tickets (0-20); one row per leaf phase cell of a chain. A model's row is its <b>median career</b> by the one shared board order; the best and worst careers are named next to it and the full set sits in <b>×N careers ▸</b>.</li><li><b>Points</b>: difficulty-weighted score. On equal points the <b>Perf</b> score decides (higher first; a career with no score ranks below one with a score), then <b>Pts / $</b> divides by effective spend. The perf contract is ticket 0's <a href=\"https://github.com/lubod/subdollarbench/blob/master/campaigns/sdb-sql/stages/0_genesis/prompt.md\">Performance section</a>; hover a Perf badge for each workload's reference, candidate, ratio and any floor.</li><li><b>Rank</b>: the model's place by its median career; models with the same median points share a rank (<code>#1=</code>). <b>likely #1–#4</b> under it is the range of ranks the model takes in the middle 80% of all combinations of one career per model, ranked by the board order (points, then perf, then points per dollar); hover it for the full distribution.</li><li>Only ranked results are published: a model with at least three finished careers on the current rule set, every failed ticket's verdict settled (the publish check refuses an open one). A $0 rehearsal, a smoke cell, a running, ended or incomplete career and the earlier rule sets never rank and are not shown.</li><li>Hidden, poisoned and harness-fault cells stay out of the points; a career whose only phase is a harness fault is listed as not scored, with no points. The ladder squares merge each phase cell's own tickets; the legend sits under the table.</li>{corrected_note}<li>{bill_note}</li></ul></section>"));
     h.push_str(&footer_html(&now, crate::report::rules::RULES_VERSION));
     h.push_str("</main></body></html>");
     h
@@ -4004,6 +4111,7 @@ fn render_results_for(cells: &[CareerCell], page_rules: &str) -> String {
     h.push_str(&format!(
         "<section id=\"points\"><h2>Points against dollars</h2><div class=\"mut\">One mark per career: filled for effort high, hollow for max. The line is the non-dominated frontier of the ranked models' careers that scored. Career cap ${CAREER_CAP_USD:.2}.</div>{shape_legend}<div class=\"chart-wrap\">{scatter}</div><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>Effort</th><th>Career</th><th class=\"num\">Points</th><th class=\"num\">Spend</th></tr></thead><tbody>{scatter_rows}</tbody></table></div></section>"
     ));
+    h.push_str(&corrections_section(&scatter_cells, &labels, &colours));
     h.push_str(&format!(
         "<section id=\"survival\"><h2>Survival: P(highest passed ticket ≥ i)</h2><div class=\"mut\">Each line follows the career's highest passed ticket; earlier tickets may have failed. The per-ticket table below shows each one.</div>{dash_legend}<div class=\"chart-wrap\">{survival}</div><div class=\"wrap table-scroll-y\"><table><thead><tr><th>Model</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th><th>12</th><th>13</th><th>14</th><th>15</th><th>16</th><th>17</th><th>18</th><th>19</th><th>20</th></tr></thead><tbody>{survival_rows}</tbody></table></div></section>"
     ));
@@ -6866,6 +6974,68 @@ mod tests {
             );
         }
         assert_eq!(closed, PALETTE_LEN - 2, "every other shape was checked");
+    }
+
+    /// R149 C2 and C3: a corrected career counts the regraded ticket on both
+    /// pages and says so; without a correction the pages say nothing.
+    #[test]
+    fn r149_c3_a_correction_is_visible() {
+        let (base, runs, _) = fixture("r149c3");
+        for k in 0..3 {
+            career(&runs, &format!("a{k}"), "A", [15.0; 4], [0.01; 4]);
+        }
+        let path = runs.join("campaign_a0_p3/campaign.json");
+        let mut v: Value = serde_json::from_str(&read(&path)).unwrap();
+        for r in v["stages"].as_array_mut().unwrap() {
+            if r["id"] == 15 {
+                r["passed"] = serde_json::json!(false);
+                r["status"] = serde_json::json!("failed");
+                r["points"] = serde_json::json!(0.0);
+            }
+        }
+        fs::write(&path, v.to_string()).unwrap();
+        let fix = Correction {
+            cell: "campaign_a0_p3".into(),
+            ticket: 15,
+            recorded: 0.0,
+            corrected: 5.0,
+            date: "2026-12-27".into(),
+            reason: "the grader was <wrong>".into(),
+        };
+        let dir = runs.to_str().unwrap();
+        let before = careers_with(dir, &[]);
+        let after = careers_with(dir, std::slice::from_ref(&fix));
+        let of = |cs: &[CareerCell]| {
+            cs.iter()
+                .find(|c| c.cells.contains(&"campaign_a0_p3".to_string()))
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!((of(&before).points, of(&after).points), (60.0, 65.0));
+        assert_eq!(of(&after).key.points, 65.0, "the rank follows");
+        assert_eq!(of(&after).recorded_points(), 60.0);
+        let square = |c: &CareerCell| c.ladder.iter().find(|e| e.id == 15).unwrap().status.clone();
+        assert_eq!(
+            (square(&of(&before)), square(&of(&after))),
+            ("fail".into(), "pass".into())
+        );
+        let untouched = after.iter().filter(|c| c.points == 60.0).count();
+        assert_eq!(untouched, 2);
+
+        let (board, results) = (render_board(&after), render_results(&after));
+        assert!(board.contains("corrected</span> ticket 15 regraded, was 60 points"));
+        assert!(board.contains("3 careers · 1 corrected ·"));
+        assert!(board.contains("<li><b>Corrected</b>"));
+        assert!(results.contains("<section id=\"corrections\">"));
+        assert!(results.contains("0 → 5"));
+        assert!(results.contains("60 → 65"));
+        assert!(
+            results.contains("<b>A ticket 15</b>, 2026-12-27: the grader was &lt;wrong&gt;.</div>")
+        );
+        for page in [render_board(&before), render_results(&before)] {
+            assert!(!page.to_lowercase().contains("corrected"));
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// R138 P1: the portal shows ranked careers only: a single-career model,
