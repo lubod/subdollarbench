@@ -3,6 +3,7 @@
 #
 # Usage: scripts/regrade.sh <campaign id...> [--runs-dir DIR] [--twice]
 #        [--same-seed] [--worker N] [--bin PATH] [--keep]
+#        scripts/regrade.sh <campaign id> --ticket N [--worker N]
 #        scripts/regrade.sh --self-test
 #
 # Each campaign id names a phase cell of a finished career. The script
@@ -17,11 +18,16 @@
 # pipeline's repair-round seeds (`_repairN`) are not replayed because an
 # eval-only regrade has no agent repair rounds. Every ticket is graded
 # against the saved cell's end-of-phase workspace; only the last ticket was
-# originally graded on the code it ran with. R104-3: a later round will
-# replay each ticket at its commit.
+# originally graded on the code it ran with.
+#
+# --ticket N (R147 Z3, R104-3) grades one ticket on the code its last failed
+# full attempt was graded on (the commit in its record), with the tickets
+# passed before it, on the store the phase started from, with new random
+# statements. It prints `TICKET N pass|fail` and exits 0 or 1.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 exec python3 - "$ROOT" "$@" <<'PY'
+import fcntl
 import json
 import os
 import shutil
@@ -40,6 +46,7 @@ bin_path = os.environ.get("SDB_REGRADE_BIN", os.path.join(ROOT, "target", "relea
 keep = False
 work_dir = os.environ.get("SDB_REGRADE_WORK_DIR", "/var/tmp/sdb-regrade")
 do_self_test = False
+ticket = None
 i = 0
 while i < len(args):
     a = args[i]
@@ -60,6 +67,8 @@ while i < len(args):
         same_seed = True; i += 1
     elif a == "--worker":
         worker = int(value(a)); i += 2
+    elif a == "--ticket":
+        ticket = int(value(a)); i += 2
     elif a == "--bin":
         bin_path = value(a); i += 2
     elif a == "--keep":
@@ -80,6 +89,15 @@ def load(path):
         return json.load(open(path))
     except Exception:
         return None
+
+
+def share_grading_lock(trial_runs):
+    """R147: a trial has its own runs folder, and the grader's lock lives in
+    that folder, so trials graded beside each other (and beside a paid cell)
+    and shared the grading cores. Point the trial at the host's one lock."""
+    os.makedirs(trial_runs, exist_ok=True)
+    os.symlink(os.path.join(os.path.realpath(runs_dir), ".grading.lock"),
+               os.path.join(trial_runs, ".grading.lock"))
 
 
 def state_dir_problem(d):
@@ -208,6 +226,142 @@ def seed_diffs(saved, regraded):
     return out
 
 
+def ticket_record(rollup, sid):
+    """The index of the ticket's last failed attempt at the full version (a
+    catch-up counts), or None."""
+    found = None
+    for n, st in enumerate(rollup.get("stages") or []):
+        if (st.get("id") == sid and not st.get("passed") and st.get("git_commit")
+                and st.get("variant") == "full"):
+            found = n
+    return found
+
+
+def state_before(prior, stages, liters):
+    """The ladder state before `stages[-1] + 1`: the previous phase's state
+    plus the outcome of each attempt recorded since."""
+    prior = prior or {}
+    outcomes = {str(k): v for k, v in (prior.get("outcomes") or {}).items()}
+    lite = {str(k): v for k, v in (prior.get("liters") or {}).items()}
+    for st in stages:
+        sid = str(st.get("id"))
+        status = (st.get("status") or "").lower()
+        if st.get("passed"):
+            short = st.get("variant") == "lite" or status == "catch-up"
+            outcomes[sid] = "lite" if short else "full"
+            if st.get("variant") == "lite" and sid in liters:
+                lite[sid] = liters[sid]
+        elif status == "skipped":
+            outcomes[sid] = "skipped"
+        else:
+            outcomes[sid] = "failed"
+    passed = sorted(int(k) for k, v in outcomes.items() if v in ("full", "lite"))
+    return {"outcomes": outcomes, "passed": passed, "liters": lite,
+            "best": {k: int(k) in passed for k in outcomes},
+            "dirty": False, "last_green": None}
+
+
+def lone_phase(ids, sid):
+    """A partition of the ladder with `sid` alone in one phase, and that
+    phase's id."""
+    parts = [[i for i in ids if i < sid], [sid], [i for i in ids if i > sid]]
+    parts = [p for p in parts if p]
+    return ([{"id": n + 1, "title": f"part {n + 1}", "stages": p}
+             for n, p in enumerate(parts)], parts.index([sid]) + 1)
+
+
+def regrade_ticket(cell_dir, sid):
+    """Grade one ticket on its own commit; returns its new record."""
+    rollup = load(os.path.join(cell_dir, "campaign.json"))
+    if not rollup:
+        raise RuntimeError(f"{cell_dir}: no campaign.json")
+    at = ticket_record(rollup, sid)
+    if at is None:
+        raise RuntimeError(f"{cell_dir}: ticket {sid} has no failed full attempt")
+    rec = rollup["stages"][at]
+    catch_up = (rec.get("status") or "") == "catch-up"
+    cells = career_cells(cell_dir, rollup)
+    here = [os.path.basename(c) for c in cells].index(os.path.basename(cell_dir))
+    before = cells[here - 1] if here > 0 else None
+    prior = load(os.path.join(before, "ladder_state.json")) if before else None
+    own = load(os.path.join(cell_dir, "ladder_state.json")) or {}
+    state = state_before(prior, rollup["stages"][:at],
+                         {str(k): v for k, v in (own.get("liters") or {}).items()})
+    tmp = tempfile.mkdtemp(prefix=f"sdb-regrade-t{sid}-", dir=work_dir)
+    try:
+        # A repository root whose campaign holds this ticket alone in its phase.
+        home = os.path.join(tmp, "home")
+        spec_dir = os.path.join(home, "campaigns", "sdb-sql")
+        os.makedirs(spec_dir)
+        for n in os.listdir(ROOT):
+            if n not in ("campaigns", "runs", ".git"):
+                os.symlink(os.path.join(ROOT, n), os.path.join(home, n))
+        src = os.path.join(ROOT, "campaigns", "sdb-sql")
+        for n in os.listdir(src):
+            if n != "campaign.json":
+                os.symlink(os.path.join(src, n), os.path.join(spec_dir, n))
+        spec = load(os.path.join(src, "campaign.json"))
+        ids = [s["id"] for s in spec["stages"]]
+        # A catch-up is replayed before the phase; the last ticket stands in
+        # for the phase and is skipped or graded after it.
+        spec["phases"], phase = lone_phase(ids, ids[-1] if catch_up else sid)
+        json.dump(spec, open(os.path.join(spec_dir, "campaign.json"), "w"))
+        # The cell as it was when the ticket was graded.
+        cell = os.path.join(tmp, "cell")
+        os.makedirs(cell)
+        ws = os.path.join(cell, "workspace")
+        shutil.copytree(os.path.join(cell_dir, "workspace"), ws, symlinks=True,
+                        ignore=lambda d, names: {"target", "data"} & set(names))
+        subprocess.run(["git", "-C", ws, "checkout", "-q", "-f", "-B", "regrade",
+                        rec["git_commit"]], check=True)
+        # An eval-only run does not compile; do it as the harness does
+        # (`run_workspace_command_capped` and `build_rust_candidate`,
+        # src/sandbox/docker.rs).
+        build = subprocess.run(
+            ["timeout", "-k", "5", "310", "docker", "run", "--rm", "--network", "none",
+             "--memory=2g", "--cpus=2.0", "--pids-limit=256", "--cap-drop", "ALL",
+             "--security-opt", "no-new-privileges", "-v", f"{ws}:/workspace",
+             "-w", "/workspace", "subdollar-sandbox", "bash", "-c",
+             "cargo build --release --offline --locked 2>&1"],
+            capture_output=True, text=True)
+        if build.returncode != 0:
+            raise RuntimeError(f"{cell_dir}: ticket {sid}'s code does not build:\n"
+                               + "\n".join(build.stdout.splitlines()[-8:]))
+        json.dump(state, open(os.path.join(cell, "ladder_state.json"), "w"))
+        json.dump({**rollup, "phase": phase, "stages": rollup["stages"][:at]},
+                  open(os.path.join(cell, "campaign.json"), "w"))
+        runs = os.path.join(tmp, "runs")
+        os.makedirs(runs)
+        share_grading_lock(runs)
+        env = {**os.environ, "SDB_HOME": home, "SDB_RUNS_DIR": runs,
+               "SDB_CAMPAIGN_TEST_WORKER_MAX": "99",
+               "SDB_REGRADE_STATE_DIR": cell,
+               "SDB_REGRADE_STORE_DIR": before or os.path.join(tmp, "no-store"),
+               # An id outside the ladder replays nothing and keeps the
+               # ordinary catch-ups off.
+               "SDB_REGRADE_CATCH_UPS": str(sid if catch_up else 99)}
+        env.pop("SDB_REGRADE_SEED_ID", None)
+        proc = subprocess.run(
+            [bin_path, "campaign", "run", "--name", "sdb-sql", "--model",
+             rollup.get("model") or "regrade", "--eval-only", "--workspace", cell,
+             "--phase", str(phase), "--worker", str(worker), "--smoke",
+             "--wall-min", "0", "--timeout-min", "60", "--budget-usd", "1.0"],
+            env=env, capture_output=True, text=True, cwd=home)
+        out = [load(os.path.join(runs, n, "campaign.json")) for n in os.listdir(runs)]
+        got = [st for r in out if r for st in r.get("stages") or []
+               if st.get("id") == sid and st.get("variant") == "full"]
+        if not got:
+            tail = (proc.stdout + proc.stderr).strip().splitlines()[-8:]
+            raise RuntimeError(f"ticket {sid} was not graded (rc {proc.returncode}):\n"
+                               + "\n".join(tail))
+        return got[0]
+    finally:
+        if keep:
+            print(f"[regrade] kept {tmp}", file=sys.stderr)
+        else:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 def regrade_cell(cell_dir, pass_no, state_dir=None, same_seed=False):
     """Run one saved phase cell through the eval-only pipeline."""
     rollup = load(os.path.join(cell_dir, "campaign.json"))
@@ -219,6 +373,7 @@ def regrade_cell(cell_dir, pass_no, state_dir=None, same_seed=False):
     if not os.path.isdir(ws):
         raise RuntimeError(f"{cell_dir}: no saved workspace")
     tmp = tempfile.mkdtemp(prefix=f"sdb-regrade-p{phase}-{pass_no}-", dir=work_dir)
+    share_grading_lock(tmp)
     env = os.environ.copy()
     env["SDB_RUNS_DIR"] = tmp
     env["SDB_CAMPAIGN_TEST_WORKER_MAX"] = "99"
@@ -466,6 +621,50 @@ def self_test():
     if not seed_diffs(catch_saved["stages"], new_run["stages"]):
         print("[self-test] a changed same-seed run id was not reported", file=sys.stderr)
         return 1
+    # R147 Z3: one ticket on its own commit. The record is the last failed
+    # full attempt, the state is what came before it, the phase is its own.
+    recs = [
+        {"id": 7, "variant": "full", "status": "failed", "git_commit": "a"},
+        {"id": 8, "variant": "full", "status": "failed", "git_commit": "b"},
+        {"id": 8, "variant": "lite", "status": "passed", "passed": True, "git_commit": "c"},
+        {"id": 9, "variant": "full", "status": "failed", "git_commit": "d"},
+        {"id": 9, "variant": "lite", "status": "failed", "git_commit": "e"},
+        {"id": 10, "variant": "full", "status": "skipped"},
+    ]
+    at = [ticket_record({"stages": recs}, t) for t in (8, 9, 10, 11)]
+    if at != [1, 3, None, None]:
+        print(f"[self-test] the ticket's record: {at}", file=sys.stderr)
+        return 1
+    st = state_before({"outcomes": {"5": "lite", "6": "full"}, "liters": {"5": ["x"]}},
+                      recs[:3], {"8": ["join-inner-only"]})
+    if (st["passed"] != [5, 6, 8] or st["outcomes"]["7"] != "failed"
+            or st["outcomes"]["8"] != "lite"
+            or st["liters"] != {"5": ["x"], "8": ["join-inner-only"]}):
+        print(f"[self-test] the state before the ticket: {st}", file=sys.stderr)
+        return 1
+    parts = [lone_phase(list(range(21)), t) for t in (0, 9, 20)]
+    if ([p[1] for p in parts] != [1, 2, 2]
+            or any(sum((x["stages"] for x in p[0]), []) != list(range(21)) for p in parts)):
+        print(f"[self-test] the ticket's own phase: {parts}", file=sys.stderr)
+        return 1
+    # R147: two trials contend for the same lock.
+    global runs_dir
+    real, runs_dir = runs_dir, os.path.join(root, "host-runs")
+    os.makedirs(runs_dir)
+    trials = [os.path.join(root, f"trial-{n}") for n in (1, 2)]
+    for t in trials:
+        share_grading_lock(t)
+    held = open(os.path.join(trials[0], ".grading.lock"), "w")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    with open(os.path.join(trials[1], ".grading.lock"), "w") as other:
+        try:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            print("[self-test] two trials don't share the grading lock", file=sys.stderr)
+            return 1
+        except BlockingIOError:
+            pass
+    held.close()
+    runs_dir = real
     # R107 T3: a trailing flag without a value exits 2; a set state dir
     # without ladder_state.json is an error naming it.
     script = os.path.join(ROOT, "scripts", "regrade.sh")
@@ -544,6 +743,13 @@ try:
                 print(f"[regrade] no unique campaign for {cid}", file=sys.stderr)
                 raise SystemExit(2)
             cell = os.path.join(runs_dir, hits[0])
+        if ticket is not None:
+            got = regrade_ticket(cell, ticket)
+            line = str((got.get("failure") or {}).get("line") or "").replace("\n", " ")
+            print(f"{os.path.basename(cell)} TICKET {ticket} "
+                  f"{'pass' if got.get('passed') else 'fail'} {line[:400]}".rstrip())
+            failed = failed or not got.get("passed")
+            continue
         if regrade_one(cell):
             failed = True
 except RuntimeError as e:
@@ -551,6 +757,7 @@ except RuntimeError as e:
     raise SystemExit(2)
 if failed:
     raise SystemExit(1)
-print("[regrade] no verdict changed")
+if ticket is None:
+    print("[regrade] no verdict changed")
 
 PY

@@ -647,6 +647,30 @@ MODEL_SHAPES = [
 ]
 
 
+# R147 Z3: before round 147 a persistence read could overflow 64 bits, which
+# the task text says never happens. Every such failure recorded on .56 is
+# listed with its dataset's seed (the tables' name prefix); since the fix no
+# dataset asks one.
+READS_FIXTURE = os.path.join(ROOT, "scripts", "fixtures", "persistence-reads.tsv")
+DRIFT_SEED = re.compile(r"drift: read \"[^\n]*?\bs([0-9a-f]{8,16})_")
+
+
+def recorded_reads():
+    """(verdict, cell, seed, read) for every recorded failed read."""
+    out = []
+    try:
+        for line in open(READS_FIXTURE):
+            if not line.startswith("#"):
+                p = line.rstrip("\n").split("\t")
+                out.append((p[0], p[1], p[4], p[6]))
+    except OSError:
+        pass
+    return out
+
+
+UNFAIR_SEEDS = {seed for verdict, _, seed, _ in recorded_reads() if verdict == "grader"}
+
+
 def verdict_for(name, st, passed, finished=True):
     f = st.get("failure") or {}
     if isinstance(f, str):
@@ -655,6 +679,9 @@ def verdict_for(name, st, passed, finished=True):
     detail = f.get("detail") or ""
     if UNDECIDED.search(text):
         return "unclear", "ticket 15 undecided", text
+    m = DRIFT_SEED.search(text)
+    if m and m.group(1) in UNFAIR_SEEDS:
+        return "harness", f"a persistence read the task text rules out (R147): {text[m.start():][:120]}", text
     statements = repro_statements(detail)
     if not statements:
         # R103-10: with no SQL reproduction, only the candidate's own
@@ -1136,6 +1163,11 @@ def self_test():
     cell("campaign_fixture_shape_testmissing", [stage(15, "Shape", "own stage: [tests] ./test.sh is missing at the repo root")])
     cell("campaign_fixture_shape_nocargo", [stage(0, "Shape", "own stage: [LANG] the server is not a Rust program: no Cargo.toml at the workspace root")])
     cell("campaign_fixture_shape_drift", [stage(9, "Shape", "own stage: persistence: writing the dataset: drift: read \"SELECT a FROM t\"")])
+    # R147 Z3: every failed persistence read recorded on .56: the grader's own
+    # are harness, the others stay the model's.
+    reads = recorded_reads()
+    for n, (_, _, _, read) in enumerate(reads):
+        cell(f"campaign_fixture_read_{n}", [stage(9, "Read", "own stage: persistence: writing the dataset: drift: read " + read)])
     cell("campaign_fixture_shape_busy", [stage(16, "Shape", "broke ticket 12: [concurrency] increment 0: still busy after 10 s (64 tries)")])
     cell("campaign_fixture_shape_pg", [stage(20, "Shape", "own stage: [pg] a failed statement outside a transaction left ReadyForQuery != I")])
     cell("campaign_fixture_shape_noanswer", [stage(20, "Shape", "broke ticket 19: [repl] the cumulative differential suite failed: Protocol: no answer within 10s to statement \"ALTER TABLE t ADD c\"")])
@@ -1209,6 +1241,13 @@ def self_test():
         got = by.get(name, {}).get("verdict")
         if got != want:
             bad.append(f"{name}: {got} (want {want})")
+    if len(reads) != 67:
+        bad.append(f"persistence reads: {len(reads)} recorded (want 67)")
+    for n, (verdict, cid, _, _) in enumerate(reads):
+        got = by.get(f"campaign_fixture_read_{n}", {}).get("verdict")
+        want = "harness" if verdict == "grader" else "model"
+        if got != want:
+            bad.append(f"recorded read {n} ({cid}): {got} (want {want})")
     for name, needle in [
             ("campaign_fixture_dlopen", "src/main.rs"),
             ("campaign_fixture_libsqlite", "Cargo.toml"),

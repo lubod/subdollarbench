@@ -1,6 +1,6 @@
-//! Test-only toy engines for the stage 0-3 dialect.
+//! Toy engines for the dialect.
 //!
-//! Two jobs:
+//! Three jobs, the last one outside the tests too:
 //! 1. **Independent reference.** [`Toy`] is a second implementation of the
 //!    dialect written from the spec, not from SQLite. If it agrees with the
 //!    SQLite oracle on every generated script, the spec, the generator and
@@ -8,6 +8,9 @@
 //!    quirk the spec forgot, found before any model is blamed for it.
 //! 2. **Mutants.** [`Fault`] plants one realistic bug at a time in the toy.
 //!    The verifier must catch every one, or the generator has a blind spot.
+//! 3. **Overflow detector** (round 147). Its arithmetic is checked, so an
+//!    integer overflow is an error here, while SQLite hides it in a REAL:
+//!    `sentinel` keeps only the reads both engines answer alike.
 
 use super::oracle::{ErrClass, Value as V};
 use super::run::Candidate;
@@ -16,6 +19,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 /// One planted bug.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Fault {
     /// NULL sorts last ascending (first descending).
@@ -83,6 +87,7 @@ pub enum Fault {
     ConstraintIgnored,
 }
 
+#[cfg(test)]
 impl Fault {
     pub const ALL: [Fault; 31] = [
         Fault::NullsLast,

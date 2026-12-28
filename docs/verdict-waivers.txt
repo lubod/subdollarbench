@@ -415,3 +415,11 @@ campaign_sdb-sql_openrouter_particle-ai_particle-1_20261225_211849_w3 19
 # 0-1 s), and nothing else loaded the grading cores. The operator confirmed the
 # held phase's 13 of 32 points on 2026-12-26: career 3 is 54.6.
 campaign_sdb-sql_openrouter_tencent_hy4.1-flash_20261225_233644_w1 16
+# 2026-12-27, round 147: nine .56 tickets were failed by a persistence read
+# that overflows, which ticket 1's text rules out (DECISIONS #61). Each was
+# regraded for free on its own commit with the fixed grader; the table is in
+# docs/rounds/147.md. Six of them have a line above, where the notes that call
+# the verdict the model's are wrong about that read. The other three:
+campaign_sdb-sql_openrouter_moonshotai_kimi-k3.2-flash_20261226_095129_w1 15
+campaign_sdb-sql_openrouter_deepseek_deepseek-v4.1-flash-1214_20261222_215503_w1 19
+campaign_sdb-sql_openrouter_prime-intellect_intellect-4_20261224_141818_w3 9
