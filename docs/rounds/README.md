@@ -149,3 +149,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [147](147.md) | The persistence reads only ask what the task text promises (a grader fault in 19 of 67 careers) | merged |
 | [148](148.md) | sdb-os spends what a phase leaves on its lost tickets | merged |
 | [149](149.md) | Six scores corrected, each with a visible note | merged |
+| [150](150.md) | The public pages say what was tested, what was found, and one meaning per number | open |
