@@ -230,7 +230,7 @@ fn r150_f4_sections() {
         .skip(1)
         .filter_map(|s| s.split('"').next())
         .collect();
-    assert_eq!(ids, ["points", "tickets", "cost", "measured", "experts"]);
+    assert_eq!(ids, ["points", "tickets", "cost", "measured"]);
     let nav = &html[pos(&html, "<nav class=\"section-nav\"")..];
     let nav = &nav[..pos(nav, "</nav>")];
     let links: Vec<&str> = nav
@@ -239,19 +239,6 @@ fn r150_f4_sections() {
         .filter_map(|s| s.split('"').next())
         .collect();
     assert_eq!(links, ids, "the nav follows the page");
-    let _ = fs::remove_dir_all(&base);
-}
-
-/// R150 F4: tables for experts are folded, and closed.
-#[test]
-fn r150_f4_folded() {
-    let (base, html) = results_page("r150f4folded");
-    for id in ["careers", "head-to-head", "variance"] {
-        let at = pos(&html, &format!("<details class=\"fold\" id=\"{id}\">"));
-        let fold = &html[at..at + pos(&html[at..], "</details>")];
-        assert!(fold.contains("<table>"), "{id} holds its table: {fold}");
-    }
-    assert!(!html.contains(" open>"), "nothing starts open: {html}");
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -300,8 +287,10 @@ fn r150_f6_name_and_maker() {
                 html.contains(&format!(">{name}</")),
                 "{page}: {name} stands alone"
             );
+            // R151 F2: the results page has no table with room for the maker.
             assert!(
-                html.contains(&format!("<span class=\"maker\">{maker}</span>")),
+                page == "results.html"
+                    || html.contains(&format!("<span class=\"maker\">{maker}</span>")),
                 "{page}: {maker}"
             );
         }

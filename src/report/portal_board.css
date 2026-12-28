@@ -451,6 +451,7 @@ td .key-note { margin-left: 6px; font-size: var(--fs-sm); }
 .b.effort.max { color: var(--pri); border-color: rgba(88,166,255,0.45); background: rgba(88,166,255,0.08); }
 .hero .of { font-size: 0.6em; font-weight: 500; color: var(--mut); }
 .misses { margin-top: 2px; padding-left: 21px; }
+#cost ul { margin: 6px 0 0; padding-left: 18px; font-size: var(--fs-sm); line-height: 1.6; }
 .misses .miss { display: inline-block; margin-right: 14px; }
 .misses .never { color: #ff8b85; }
 .misses .some { color: #e3b341; }
