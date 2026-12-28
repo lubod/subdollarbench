@@ -51,7 +51,9 @@ grader src/bench
 grader src/report/rules.rs
 plumbing src/report/graded_hash.rs
 plumbing src/report/leaderboard.rs
-grader campaigns
+# R142 C1: sdb-sql only. sdb-os has its own folders and list
+# (scripts/graded-paths-os.txt), so neither campaign moves the other's keys.
+grader campaigns/sdb-sql
 grader tasks
 grader build.rs
 plumbing src/report/graded-files.txt

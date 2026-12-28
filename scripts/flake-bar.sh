@@ -31,8 +31,11 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 . "$BAR_ROOT/scripts/bar-proofs.sh"
 . "$BAR_ROOT/scripts/bar-targets.sh"
 . "$BAR_ROOT/scripts/bar-scheduler.sh"
-mapfile -t graded_paths < <(graded_path_entries)
-mapfile -t grader_paths < <(grader_path_entries)
+# R142 C1: a wrong campaign name must stop here, not hash an empty list.
+_graded="$(graded_path_entries)" && _grader="$(grader_path_entries)" || exit 2
+mapfile -t graded_paths <<<"$_graded"
+mapfile -t grader_paths <<<"$_grader"
+unset _graded _grader
 # R68 F1: the full key covers every graded path (the fingerprint and the
 # --ready scope); the grader key covers only the paths the bar's live
 # proofs execute or that decide a score, and keys the bar record.
@@ -636,6 +639,40 @@ if [[ "$self_test" -eq 1 ]]; then
     [[ "$got_grader" == "$gkey1" ]] || {
         echo "--grader-key printed $got_grader, expected $gkey1"; exit 1;
     }
+    # R142 C1: each campaign has its own keys. A new sdb-os file moves the
+    # sdb-os keys and neither sdb-sql key, and the other way round.
+    campaign_keys() {
+        ( cd "$repo" && SDB_CAMPAIGN="$1" "$bar_abs" --key \
+            && SDB_CAMPAIGN="$1" "$bar_abs" --grader-key ) | paste -sd' ' -
+    }
+    cp scripts/graded-paths-os.txt "$repo/scripts/graded-paths-os.txt"
+    mkdir -p "$repo/campaigns/sdb-sql" "$repo/campaigns/sdb-os" "$repo/src/os"
+    echo one > "$repo/campaigns/sdb-sql/a.md"
+    git -C "$repo" add -A && git -C "$repo" commit -qm campaigns
+    sql_a="$(campaign_keys sdb-sql)"; os_a="$(campaign_keys sdb-os)"
+    [[ "$sql_a" == "$( (cd "$repo" && "$bar_abs" --key && "$bar_abs" --grader-key) | paste -sd' ' -)" ]] || {
+        echo "sdb-sql is not the default campaign"; exit 1; }
+    for f in campaigns/sdb-os/a.md src/os/x.rs; do
+        echo one > "$repo/$f"
+        git -C "$repo" add -A && git -C "$repo" commit -qm os-edit
+        [[ "$(campaign_keys sdb-sql)" == "$sql_a" ]] || {
+            echo "an sdb-os file ($f) moved an sdb-sql key"; exit 1; }
+        os_b="$(campaign_keys sdb-os)"
+        [[ "${os_b% *}" != "${os_a% *}" && "${os_b#* }" != "${os_a#* }" ]] || {
+            echo "an sdb-os file ($f) kept an sdb-os key"; exit 1; }
+        os_a="$os_b"
+    done
+    echo two > "$repo/campaigns/sdb-sql/a.md"
+    git -C "$repo" add -A && git -C "$repo" commit -qm sql-edit
+    [[ "$(campaign_keys sdb-os)" == "$os_a" ]] || {
+        echo "an sdb-sql ticket moved an sdb-os key"; exit 1; }
+    [[ "$(campaign_keys sdb-sql)" != "$sql_a" ]] || {
+        echo "an sdb-sql ticket kept the sdb-sql keys"; exit 1; }
+    if (cd "$repo" && SDB_CAMPAIGN=nope "$bar_abs" --key >/dev/null 2>&1); then
+        echo "an unknown campaign got a key"; exit 1
+    fi
+    key1=$(flake_key "$repo" HEAD)
+    gkey1=$(grader_key "$repo" HEAD)
     echo "two" > "$repo/docs/readme.md"
     git -C "$repo" add -A
     git -C "$repo" commit -qm two

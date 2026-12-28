@@ -303,6 +303,10 @@ if [[ "${1:-}" == "--self-test" ]]; then
     exit $?
 fi
 MODEL="${1:?usage: sql-cell.sh <model> [budget_usd] [wall_min] [extra...]}"
+# R142 C4: the campaign to run; flake-bar.sh reads the same variable, so the
+# keys and records are that campaign's own.
+CAMPAIGN="${SDB_CAMPAIGN:-sdb-sql}"
+export SDB_CAMPAIGN="$CAMPAIGN"
 shift || true
 BUDGET="${1:-0.99}"
 shift || true
@@ -426,7 +430,7 @@ if [[ -n "$CHAIN" ]]; then PHASE_ARGS+=(--chain "$CHAIN"); fi
 if [[ "$REHEARSAL" == "1" ]]; then PHASE_ARGS+=(--rehearsal); fi
 if [[ "$SMOKE" == "1" ]]; then PHASE_ARGS+=(--smoke); fi
 if [[ "${CELL_DRY_RUN:-0}" == "1" ]]; then
-    echo "[cell] dry run: would exec: campaign run --name sdb-sql --model $MODEL" \
+    echo "[cell] dry run: would exec: campaign run --name $CAMPAIGN --model $MODEL" \
         "--effort $EFFORT --harness $HARNESS --budget-usd $BUDGET --wall-min $WALL --timeout-min 120 --worker $WORKER ${PHASE_ARGS[*]} $*"
     exit 0
 fi
@@ -451,7 +455,7 @@ if [[ -n "${SDB_ZOO_SEED:-}" ]]; then
 fi
 set +e
 env SDB_HOME="$ROOT" "${EXTRA_ENV[@]}" "$BIN" campaign run \
-    --name sdb-sql --model "$MODEL" --effort "$EFFORT" --harness "$HARNESS" \
+    --name "$CAMPAIGN" --model "$MODEL" --effort "$EFFORT" --harness "$HARNESS" \
     --budget-usd "$BUDGET" --wall-min "$WALL" --timeout-min 120 --worker "$WORKER" "${PHASE_ARGS[@]}" "$@" \
     2>&1 | tee "$LOG"
 rc=${PIPESTATUS[0]}

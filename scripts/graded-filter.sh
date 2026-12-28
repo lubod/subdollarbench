@@ -17,19 +17,36 @@
 # `grader_path_entries` prints the grader paths and the keep path for the
 # bar record key. Every reader filters the resulting paths through
 # `graded_filter`.
+#
+# R142 C1: `SDB_CAMPAIGN` picks the campaign (sdb-sql when unset). sdb-os
+# reads the shared list without its `drop` paths, then its own list.
 graded_class_entries() {
-    local class
+    local class root extra=/dev/null
+    root="$(git rev-parse --show-toplevel)"
+    case "${SDB_CAMPAIGN:-sdb-sql}" in
+        sdb-sql) ;;
+        sdb-os)
+            extra="$root/scripts/graded-paths-os.txt"
+            [[ -f "$extra" ]] || { echo "[graded] FATAL: no $extra" >&2; return 2; }
+            ;;
+        *) echo "[graded] FATAL: unknown campaign ${SDB_CAMPAIGN}" >&2; return 2 ;;
+    esac
     for class in "$@"; do
-        awk -v c="$class" '$1 == c { print $2 }' \
-            "$(git rev-parse --show-toplevel)/scripts/graded-paths.txt"
+        awk -v c="$class" '
+            FNR == 1 { file++ }
+            file == 1 && $1 == "drop" { drop[$2] = 1 }
+            file == 1 && $1 == c { own[++n] = $2 }
+            file == 2 && $1 == c && !($2 in drop) { print $2 }
+            END { for (i = 1; i <= n; i++) print own[i] }' \
+            <(cat "$extra"; echo) "$root/scripts/graded-paths.txt"
     done
 }
 graded_path_entries() {
-    graded_class_entries grader plumbing
+    graded_class_entries grader plumbing || return
     graded_keeps
 }
 grader_path_entries() {
-    graded_class_entries grader
+    graded_class_entries grader || return
     graded_keeps
 }
 graded_exclude_names() {

@@ -538,9 +538,29 @@ pub enum TaskType {
     /// is its only home: 21 ladder tickets, verified differentially against
     /// an in-process SQLite oracle.
     Sql,
+    /// sdb-os, a microkernel checked against Linux
+    /// (docs/PROPOSAL-sdb-os.md). Its code lives in `src/os/`.
+    Os,
 }
 
 impl TaskType {
+    /// R142 C2: the rules version a run of this task is stamped with.
+    pub fn rules_version(&self) -> &'static str {
+        match self {
+            Self::Sql => crate::report::rules::RULES_VERSION,
+            Self::Os => crate::os::RULES_VERSION,
+        }
+    }
+
+    /// R142 C3: the image the model works in. `Dockerfile.os` starts from
+    /// the sandbox image, so both campaigns share its toolchain.
+    pub fn sandbox_image(&self) -> &'static str {
+        match self {
+            Self::Sql => "subdollar-sandbox",
+            Self::Os => crate::os::IMAGE,
+        }
+    }
+
     pub fn total_stages(&self) -> u32 {
         // The full sdb-sql ladder (tickets 0-20); the campaign is its
         // only home, so the single-shot count is the whole ladder.
@@ -553,7 +573,11 @@ impl TaskType {
 
     /// Name-to-task mapping. Unknown names are `None`.
     pub fn from_name(s: &str) -> Option<Self> {
-        (s.to_lowercase() == "sql").then_some(Self::Sql)
+        match s.to_lowercase().as_str() {
+            "sql" => Some(Self::Sql),
+            "os" => Some(Self::Os),
+            _ => None,
+        }
     }
 
     /// Single entry point for turning a task name into a `TaskType`.
@@ -569,7 +593,14 @@ impl TaskType {
 
 impl std::fmt::Display for TaskType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "sql")
+        write!(
+            f,
+            "{}",
+            match self {
+                Self::Sql => "sql",
+                Self::Os => "os",
+            }
+        )
     }
 }
 

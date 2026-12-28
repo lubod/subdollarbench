@@ -1,0 +1,9 @@
+# R142 C2: the files behind sdb-os's stamp: those of graded-files.txt
+# without the `drop` lines, plus the lines below. Read by build.rs and
+# report::rules through graded_hash::campaign_manifest.
+drop campaigns/sdb-sql/campaign.json
+drop campaigns/sdb-sql/stages
+dir src/os
+file Dockerfile.os
+runtime-file campaigns/sdb-os/campaign.json
+runtime-dir campaigns/sdb-os/stages
