@@ -58,6 +58,9 @@ last_passing_bar() {
     for f in "$dir"/flake-*.txt; do
         [[ -f "$f" ]] || continue
         grep -qE '^RESULT: PASS' "$f" || continue
+        # R152 B1: another campaign's bar ran other proofs. A record without
+        # the line is older and sdb-sql's.
+        grep -qE '^campaign: ' "$f" && ! grep -qx 'campaign: sdb-sql' "$f" && continue
         t="$(awk '$1 == "finished:" { print $2 }' "$f" | tail -1)"
         [[ -n "$t" ]] || continue
         if [[ -z "$best_t" || "$t" > "$best_t" ]]; then
@@ -106,6 +109,11 @@ bar_targets_for() {
     local repo="$1"
     shift
     local -a proofs=("$@")
+    # R152 B1: scripts/proof-map.txt maps SQL paths; sdb-os runs all 20 times.
+    if [[ "${SDB_CAMPAIGN:-sdb-sql}" == "sdb-os" ]]; then
+        printf 'TARGET %s 20 every sdb-os proof\n' "${proofs[@]}"
+        return 0
+    fi
     local base="" global=0 why="" p reason fixed
     local -a changed=()
     local -A selected=()
@@ -255,6 +263,18 @@ self_test() {
     [[ "$(bar_target_for "$record" r45_f1_reference_scores_one)" == 5 ]] || {
         echo "pinned: r45_f1 lost its fixed 5"; failed=1; }
     echo '[self-test] a resumed bar reads its pinned targets'
+
+    # 6) R152 B1: a later sdb-os record is not the SQL bar's base.
+    mkdir "$dir/records"
+    printf 'commit: aaaa\nfinished: 2026-12-01T00:00:00Z\nRESULT: PASS\n' > "$dir/records/flake-old.txt"
+    printf 'commit: bbbb\ncampaign: sdb-sql\nfinished: 2026-12-02T00:00:00Z\nRESULT: PASS\n' > "$dir/records/flake-sql.txt"
+    printf 'commit: cccc\ncampaign: sdb-os\nfinished: 2026-12-03T00:00:00Z\nRESULT: PASS\n' > "$dir/records/flake-os.txt"
+    [[ "$(last_passing_bar "$dir/records")" == "$dir/records/flake-sql.txt" ]] || {
+        echo "campaign: the base is $(last_passing_bar "$dir/records")"; failed=1; }
+    rm "$dir/records/flake-sql.txt"
+    [[ "$(last_passing_bar "$dir/records")" == "$dir/records/flake-old.txt" ]] || {
+        echo "campaign: a record without the line is not sdb-sql's"; failed=1; }
+    echo '[self-test] an sdb-os record is never the SQL bar base'
 
     [[ "$failed" -eq 0 ]] || return 1
     echo "RESULT: PASS (bar-targets self-test)"
