@@ -1440,3 +1440,12 @@ new long check and the rehearsal passed.
   the sdb-os image before; then the other two beside it.
 - **After it:** #53 stands. sdb-os goes on only if the three models separate and their
   failures are their own; the operator decides.
+- **Result, 2026-12-29:** all three passed tickets 0-4, each on the first try, 5 of 5
+  points; no harness fault. Billed $0.42 in all: deepseek $0.19 (list $0.09), luna
+  $0.11 (list $0.10), mistral $0.12 (list $0.24). Model turns: 79, 82 and 236.
+- **They do not separate in phase 1**, so #53's condition is not met, and there is no
+  failure to judge. sdb-sql's phase 1 did not separate them either (10 of 10 each at
+  high on `.56`); mistral fell behind in its phase 2 (0 of 12, deepseek 12, luna 9-12).
+- **Deepseek ran at its peak price** (03:19-03:47 UTC on a weekday), against #30: the
+  reviewer started it by hand, and only `grid.sh` waits for off-peak. About $0.09 more
+  on the bill; the score is computed at the list price and did not change.
