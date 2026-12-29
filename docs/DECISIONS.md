@@ -1449,3 +1449,13 @@ new long check and the rehearsal passed.
 - **Deepseek ran at its peak price** (03:19-03:47 UTC on a weekday), against #30: the
   reviewer started it by hand, and only `grid.sh` waits for off-peak. About $0.09 more
   on the bill; the score is computed at the list price and did not change.
+
+## 69. The sdb-os pilot goes on with phase 2 (2026-12-29)
+
+Operator, 2026-12-29: "ano", after three times 5 of 5 in phase 1 (#68).
+
+- **The same three models at high, on their own phase 1 kernels:** tickets 5-10, at most
+  $0.99 each, $2.97 in all. Luna and mistral at 07:46 UTC; deepseek at 10:00 UTC, when
+  its peak price ends (#30).
+- **Why:** sdb-sql's phase 1 did not separate these models either; its phase 2 did.
+- **Tickets 14-20 wait** for this result and the operator's word (#53).
