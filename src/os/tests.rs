@@ -1112,7 +1112,7 @@ const CONSOLE: [Bug; 9] = [
     (
         "nobody can follow a console",
         "if server(k).is_some() { return -16 }",
-        "if unsafe { SERVICE[k] } != 0 { return -16 }",
+        "static mut HAD: [bool; 4] = [false; 4]; if unsafe { core::mem::replace(&mut HAD[k], true) } { return -16 }",
         11,
     ),
     (
@@ -1204,7 +1204,7 @@ fn r146_s5_proof_the_files_must_come_from_the_server() {
     let [kernel, server, _] = SOURCES.map(|f| fs::read_to_string(reference().join(f)).unwrap());
     let from = server.find("/// Files that are there").unwrap();
     let to = server.find("#[no_mangle]").unwrap();
-    let asking = "let Some(s) = server(service) else { return done(i, -5) };";
+    let asking = "let Some(s) = server(service) else { if COMING[service] { p.state = State::Held(service); return } return done(i, -5) };";
     assert_eq!(kernel.matches(asking).count(), 1);
     let itself = "let carried = if a.op == 63 || a.op == 62 { 0 } else { (a.len - a.done).min(4064) }; if service == 2 { use store::*;
         copy(p.root, a.ptr + a.done, 0, note(i) + 32, carried); p.ask.last = (a.len - a.done).min(4064); let want = p.ask.last;
@@ -1212,7 +1212,7 @@ fn r146_s5_proof_the_files_must_come_from_the_server() {
         let (r, second) = match a.op { 56 => (open(more, a.file), 0), 35 => (match find(more) { Some(n) => { empty(&mut TABLE[n]); TABLE[n].long = 0; 0 } None => -2 }, 0), 62 => (TABLE[name].size as isize, 0),
             63 => { let n = read(name, at, core::slice::from_raw_parts_mut((note(i) + 16) as *mut u8, want)); (n as isize, at + n) } _ => (write(name, at, more), at + carried) };
         *(note(i) as *mut [usize; 2]) = [r as usize, second]; return answered(i) }
-        let Some(s) = server(service) else { return done(i, -5) };";
+        let Some(s) = server(service) else { if COMING[service] { p.state = State::Held(service); return } return done(i, -5) };";
     let public = server[from..to]
         .replace("\nfn ", "\npub fn ")
         .replace("static mut TABLE", "pub static mut TABLE")
