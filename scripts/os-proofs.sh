@@ -23,6 +23,11 @@ lanes=1
 results=""
 work=""
 
+# The processes of running cells. In brackets, or two of these searches at once
+# would each take the other for a cell.
+CELL='[s]ubdollarbench campaign run'
+cells() { pgrep -f "$CELL" || true; }
+
 fatal() {
     echo "[os-proofs] FATAL: $*" >&2
     exit 1
@@ -53,7 +58,7 @@ program() {
         "$work/proofs" "os::tests::$1" --exact --ignored --nocapture
 }
 cell_runs() {
-    pgrep -f 'subdollarbench campaign run' >/dev/null && return 0
+    [[ -z "$(cells)" ]] || return 0
     ! SDB_CELL_RUNS_DIR="$(dirname "$common")/runs" SDB_ALLOW_BESIDE_CELL=0 \
         scripts/beside-cell.sh os-proofs >/dev/null 2>&1
 }
@@ -65,7 +70,7 @@ grading_locks() {
         while read -r pid; do
             dir="$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | sed -n 's/^SDB_RUNS_DIR=//p')" || true
             [[ -z "$dir" ]] || echo "$dir/.grading.lock"
-        done < <(pgrep -f 'subdollarbench campaign run' || true)
+        done < <(cells)
     } | sort -u
 }
 # The time limit stops the program, not Docker: remove what the proofs left, by
@@ -128,9 +133,11 @@ allowed() {
 }
 
 pool() {
-    local proof
+    local proof now last="$lanes"
     for proof in "$@"; do
-        while [[ "$(jobs -rp | wc -l)" -ge "$(allowed)" ]]; do wait -n || true; done
+        while now="$(allowed)"; [[ "$(jobs -rp | wc -l)" -ge "$now" ]]; do wait -n || true; done
+        [[ "$now" -eq "$last" ]] || echo "[os-proofs] lanes: $now (one while a cell runs)"
+        last="$now"
         one "$proof" &
     done
     wait || true
@@ -210,6 +217,16 @@ self_test() {
     die() { echo "[self-test] $1" >&2; cat "$dir/out" "$dir/events" >&2; exit 1; }
     local record
     record="$dir/gates/$(git rev-parse --short=12 HEAD).os.txt"
+
+    (exec -a "pgrep -f $CELL" sleep 5) &
+    local search=$!
+    (exec -a "subdollarbench campaign run x" sleep 5) &
+    local cell=$!
+    sleep 0.2
+    ! cells | grep -qx "$search" || { echo "[self-test] a search for cells is taken for a cell" >&2; exit 1; }
+    cells | grep -qx "$cell" || { echo "[self-test] a running cell is not seen" >&2; exit 1; }
+    kill "$search" "$cell"
+    echo "[self-test] a cell is found, another search is not one"
 
     lanes=3
     try || die "seven good proofs failed"
