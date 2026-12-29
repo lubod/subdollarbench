@@ -29,7 +29,8 @@ JOBS = int(os.environ.get("SDB_OS_JOBS", "2"))
 # How long the disk takes for one request, at the least.
 WAIT = 0.0001
 READY = b"sdb-os: ready"
-SECONDS = float(os.environ.get("SDB_OS_BOOT_SECONDS", "10"))
+# How long one boot may take: a ticket's own limit, or this one.
+SECONDS, LIMITS = float(os.environ.get("SDB_OS_BOOT_SECONDS", "10")), {}
 
 
 class Output:
@@ -255,9 +256,10 @@ def held(name, n, text):
     return ends > 0 and n == after and sum(l.startswith(b"[") for l in text[text.find(READY):].split(b"\n")) < ends
 
 
-def boot(name, disk, seconds=SECONDS):
+def boot(name, disk, times=1):
     """`name` is <ticket>-<case>; a hang ends the ticket's other boots."""
     ticket = name.split("-")[0]
+    seconds = times * LIMITS.get(ticket, SECONDS)
     if ticket in stopped:
         return "skipped"
     # Idle time is skipped, but not while the disk may still answer.
@@ -316,7 +318,7 @@ def again(names, results):
             stopped.discard(ticket)
             if os.path.exists(disk):
                 shutil.copyfile(disk + ".before", disk)
-            results[name] = boot(name, disk, 2 * SECONDS)
+            results[name] = boot(name, disk, 2)
         elif results[name] == "skipped" and ticket not in stopped:
             results[name] = boot(name, disk)
 
@@ -346,6 +348,9 @@ def main():
                 CUTS[line.split()[0]] = [int(n) for n in line.split()[1:]]
         if os.path.exists(f"{LAB}/cores"):
             CORES.update(line.split() for line in open(f"{LAB}/cores").read().splitlines())
+        if os.path.exists(f"{LAB}/limits"):
+            for line in open(f"{LAB}/limits").read().splitlines():
+                LIMITS[line.split()[0]] = float(line.split()[1])
         sys.path.append(LAB)
         sys.dont_write_bytecode = True
         if os.path.exists(f"{LAB}/keys"):

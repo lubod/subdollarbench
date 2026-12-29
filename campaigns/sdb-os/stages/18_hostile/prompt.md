@@ -29,9 +29,9 @@ gone everything it took is free again.
 
 ## What the acceptance suite does
 
-8 boots with `server files` as the first line; it is not started again when it ends. Five
-`run` 2 to 4 programs that do what those of ticket 12 do, and between the calls four of
-these; all but the last-but-one in children:
+8 boots of at most 30 seconds, with `server files` as the first line; it is not started
+again when it ends. Five `run` 2 to 4 programs that do what those of ticket 12 do, and
+between the calls four of these; all but the last-but-one in children:
 
 - 1 to 3 children use page after page of an area of 130 to 256 MiB that their parent
   mapped, until they are ended; or one maps 1 GiB again and again and uses one page of

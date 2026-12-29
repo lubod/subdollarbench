@@ -18,6 +18,18 @@ pub fn boots(ticket: u32) -> usize {
         CASES
     }
 }
+
+/// How long one boot may take, in seconds of the host; the prompts name it. The
+/// machine runs in real time while a disk may answer, and these two tickets start
+/// servers over and over: the reference needs up to 7 s.
+pub fn seconds(ticket: u32) -> u32 {
+    if matches!(ticket, 17 | 18) {
+        30
+    } else {
+        10
+    }
+}
+
 /// The line the kernel prints when it is up; grading starts after it.
 pub const READY: &str = "sdb-os: ready";
 

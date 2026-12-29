@@ -203,6 +203,7 @@ fn drive(name: &str, qemu: Option<&str>) -> (String, f64) {
         fs::write(dir.join("bundles").join(id), b"x").unwrap();
     }
     fs::write(dir.join("rows"), "1-0\n1-1\n1-2\n1-3\n2-0\n").unwrap();
+    fs::write(dir.join("limits"), "2 5\n").unwrap();
     if let Some(script) = qemu {
         let path = dir.join("bin/qemu-system-riscv64");
         fs::write(&path, script).unwrap();
@@ -224,6 +225,29 @@ fn drive(name: &str, qemu: Option<&str>) -> (String, f64) {
     let text = fs::read_to_string(dir.join("results")).unwrap_or_default();
     let _ = fs::remove_dir_all(&dir);
     (text, started.elapsed().as_secs_f64())
+}
+
+/// R159 L4: tickets 17 and 18 have 30 seconds for a boot and say so, the others
+/// 10, and a ticket's limit is its own.
+#[test]
+fn r159_l4_two_tickets_have_more_time() {
+    let more: Vec<u32> = (0..super::cases::TITLES.len() as u32)
+        .filter(|t| super::cases::seconds(*t) != 10)
+        .collect();
+    assert_eq!(more, [17, 18]);
+    let stages = crate::config::get_repo_root().join("campaigns/sdb-os/stages");
+    for (stage, seconds) in [("0_boot", 10), ("17_again", 30), ("18_hostile", 30)] {
+        let prompt = fs::read_to_string(stages.join(stage).join("prompt.md")).unwrap();
+        assert!(prompt.contains(&format!("{seconds} seconds")), "{stage}");
+        let ticket = stage.split('_').next().unwrap().parse().unwrap();
+        assert_eq!(super::cases::seconds(ticket), seconds, "{stage}");
+    }
+    // Both boots take 0.9 s; ticket 1 has 0.3 s and one more try of 0.6, ticket 2 has 5.
+    let slow = "#!/bin/sh\ncase \"$*\" in *bundles/1-0,*|*bundles/2-0,*) exec /bin/sleep 0.9;; esac\necho up\n";
+    let (text, _) = drive("limits", Some(slow));
+    let got = super::lab::finished(&text).expect(&text);
+    let of = |id: &str| got.iter().find(|r| r.0 == id).unwrap().1.as_str();
+    assert_eq!([of("1-0"), of("2-0")], ["hang", "rc 0"], "{text}");
 }
 
 /// R143 O3: without QEMU the run has no last line, which is a fault of the
@@ -511,7 +535,7 @@ fn missed(ticket: u32, bugs: &[Bug]) -> Vec<&'static str> {
             &[ticket],
         )
         .unwrap();
-        exam.lab.boot_seconds = if ticket > 16 { 6 } else { 3 };
+        exam.lab.boot_seconds = Some(if ticket > 16 { 6 } else { 3 });
         for (bug, good, bad, _) in bugs.iter().filter(|b| b.3 == ticket) {
             let dir = changed(good, bad);
             let r = graded(&mut exam, &dir).remove(0);
@@ -2075,7 +2099,7 @@ fn r157_h2_proof_any_processor_can_be_the_first() {
     let caught = ["one", "two", "three"].into_iter().any(|seed| {
         let id = format!("proof-first-{seed}-{}", std::process::id());
         let mut exam = Exam::new(&id, seed, &[19]).unwrap();
-        exam.lab.boot_seconds = 6;
+        exam.lab.boot_seconds = Some(6);
         !graded(&mut exam, &dir).remove(0).passed
     });
     let _ = fs::remove_dir_all(&dir);

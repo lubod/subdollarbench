@@ -48,7 +48,7 @@ all files.
 
 On the second disk the harness brings its own `disk` program; it is killed too.
 
-A boot has 10 seconds, and up to 45 servers are killed in one: a new `files` should
+A boot has 30 seconds, and up to 45 servers are killed in one: a new `files` should
 call `provide` within 0.1 seconds.
 
 When done: create `/workspace/READY`.
