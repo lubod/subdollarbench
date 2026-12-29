@@ -2,8 +2,8 @@
 //! containers are in `lab.rs`.
 
 use super::programs::{
-    Blocks, Flow, Message, Needs, Program, Ptr, Rng, Step, Wrong, BAD_FILES, BAD_MAPS, BAD_PIPES,
-    BAD_SECTORS, BAD_WRITES, WRONG_CALLS,
+    Blocks, Flow, Message, Needs, Program, Ptr, Rng, Step, Wrong, BAD_FILES, BAD_KILLS, BAD_MAPS,
+    BAD_PIPES, BAD_SECTORS, BAD_WRITES, VICTIMS, WRONG_CALLS,
 };
 
 /// Boots per ticket in one verification.
@@ -22,7 +22,7 @@ pub fn boots(ticket: u32) -> usize {
 pub const READY: &str = "sdb-os: ready";
 
 /// The tickets that exist so far.
-pub const TITLES: [&str; 17] = [
+pub const TITLES: [&str; 18] = [
     "Boot and list the bundle",
     "Run programs one after the other",
     "A wrong access stops only its program",
@@ -40,6 +40,7 @@ pub const TITLES: [&str; 17] = [
     "A disk driver",
     "Files that stay",
     "The power goes",
+    "A server that is killed comes back",
 ];
 
 #[derive(Debug, Clone)]
@@ -880,6 +881,64 @@ fn filer(rng: &mut Rng, folder: &mut Folder, held: &[(String, u64, u64)]) -> Vec
     steps
 }
 
+/// Ticket 17: which servers a program ends, and when.
+fn strikes(rng: &mut Rng, n: u64) -> Vec<(u64, u64)> {
+    (0..n)
+        .map(|_| {
+            let wait = rng.range(0, 6_000);
+            (rng.range(2, 3), rng.pick(&[0, wait, wait, wait / 8]))
+        })
+        .collect()
+}
+
+/// Ticket 17: a program of ticket 12 that ends servers between its calls, then
+/// children that work while it does so, and children that it kills.
+/// `long`: very often. `turn` goes through the kinds of victims.
+fn striker(rng: &mut Rng, folders: &mut [Folder], long: bool, turn: usize) -> Vec<Step> {
+    let names = |f: &Folder| f.names.iter().map(|n| n.0.clone()).collect::<Vec<_>>();
+    let mut steps = vec![Step::Look(folders.iter().flat_map(names).collect())];
+    let mine = rng.range(0, 1) as usize;
+    let mut calls = filer(rng, &mut folders[mine], &[]);
+    // At most 41 in a boot: the prompt says up to 45.
+    for _ in 0..3 {
+        let at = rng.range(1, calls.len() as u64) as usize;
+        calls.insert(at, Step::Strikes(strikes(rng, 1)));
+    }
+    steps.extend(calls);
+    let mut last = vec![Step::Storm {
+        names: names(&folders[2])[..rng.range(2, 4) as usize].to_vec(),
+        each: if long { 45 } else { rng.range(8, 25) },
+        list: {
+            let n = if long { 20 } else { rng.range(3, 6) };
+            strikes(rng, n)
+        },
+        seed: rng.draw() | 1,
+    }];
+    for i in 0..3 {
+        last.push(Step::Slay {
+            kind: ((turn * 3 + i) % VICTIMS.len()) as u64,
+            // Every program has run by then, however the kernel shares.
+            us: rng.range(60_000, 90_000),
+            name: names(&folders[2])[0].clone(),
+        });
+    }
+    if turn.is_multiple_of(3) {
+        last.push(Step::Cull {
+            times: rng.range(60, 80),
+            name: names(&folders[2])[0].clone(),
+        });
+    }
+    let mut kinds: Vec<u64> = (0..BAD_KILLS.len() as u64).collect();
+    rng.shuffle(&mut kinds);
+    last.push(Step::BadKills(kinds));
+    rng.shuffle(&mut last);
+    steps.extend(last);
+    if rng.range(0, 2) == 0 {
+        steps.push(Step::Fall);
+    }
+    steps
+}
+
 /// One call on a file; `parents`: what the parent has open.
 fn file_call(rng: &mut Rng, folder: &mut Folder, slots: &mut Slots, parents: &Slots) -> Step {
     let used: Vec<u64> = (0..6).filter(|i| slots[*i as usize].is_some()).collect();
@@ -1312,7 +1371,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
             compared: true,
             cut: None,
         }),
-        15 => Some(Disk {
+        15 | 17 => Some(Disk {
             sectors: 16_384,
             base: 0,
             ours: matches!(n, 3..=5),
@@ -1359,6 +1418,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
         let side_by_side = side_by_side(ticket, n);
         let count = match ticket {
             16 => 1,
+            17 => rng.range(2, 3),
             _ => rng.range(2, if side_by_side { 3 } else { 5 }),
         };
         // Ticket 12: programs that run one after the other share the folder; side
@@ -1368,10 +1428,10 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
             (12, true) => (0..count as usize)
                 .map(|i| Folder::new(rng, ["p", "q", "r"][i], count))
                 .collect(),
-            // Tickets 15, 16: the boots on one disk know each other's names.
-            (15 | 16, _) => (0..3)
+            // Tickets 15-17: the boots on one disk know each other's names.
+            (15..=17, _) => (0..3)
                 .map(|i| {
-                    let boots = if ticket == 15 { 3 } else { 4 };
+                    let boots = if ticket == 16 { 4 } else { 3 };
                     let row = &mut Rng::new(seed, ticket, 1000 + n / boots * 10 + i);
                     Folder::new(row, ["p", "q", "r"][i], 9)
                 })
@@ -1386,7 +1446,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
                 (f.0.clone(), size, rng.draw() | 1)
             });
             server = Some(Server::Ours(files.collect()));
-        } else if matches!(ticket, 12 | 15 | 16) {
+        } else if matches!(ticket, 12 | 15..=17) {
             server = Some(Server::Own);
         }
         for _ in 0..count {
@@ -1447,6 +1507,14 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
                         cut.after = rng.pick(&risks).0;
                     }
                 }
+            } else if ticket == 17 {
+                let first = all.is_empty();
+                steps = striker(
+                    rng,
+                    &mut folders,
+                    first && matches!(n, 2 | 4),
+                    n + all.len(),
+                );
             } else if ticket == 15 {
                 let mine = if side_by_side {
                     all.len()
@@ -1499,7 +1567,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
                     steps.push(Step::Access(wrong(rng)));
                 }
             }
-            if !matches!(steps.last(), Some(Step::Reach { .. })) {
+            if !matches!(steps.last(), Some(Step::Reach { .. } | Step::Fall)) {
                 steps.push(exit(rng));
             }
             all.push(steps);
@@ -1522,6 +1590,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
         script("run", &names, rng)
     };
     match (&disk, &server) {
+        _ if ticket == 17 => init.insert_str(0, "keep disk files\n"),
         (Some(_), Some(_)) => init.insert_str(0, "server disk files\n"),
         (Some(_), None) => init.insert_str(0, "server disk\n"),
         (None, Some(_)) => init.insert_str(0, "server files\n"),
@@ -1566,9 +1635,6 @@ pub fn bundle(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     head
 }
 
-/// Compare what the kernel printed with what Linux says. `answers` are in the
-/// order of `case.programs`; `ended` is the machine's end (`rc 0`, `hang`,
-/// `flood`). The error is written for the model.
 /// How the power went, from the driver's words (`power_cut`).
 pub fn power(ended: &str) -> Option<String> {
     let n: Vec<u64> = ended
@@ -1658,6 +1724,9 @@ pub fn judge_cut(
     })
 }
 
+/// Compare what the kernel printed with what Linux says. `answers` are in the
+/// order of `case.programs`; `ended` is the machine's end (`rc 0`, `hang`,
+/// `flood`). The error is written for the model.
 pub fn judge(case: &Case, answers: &[Answer], serial: &[u8], ended: &str) -> Result<(), String> {
     let serial = String::from_utf8_lossy(serial).replace("\r\n", "\n");
     let ready = format!("{READY}\n");
@@ -1669,7 +1738,10 @@ pub fn judge(case: &Case, answers: &[Answer], serial: &[u8], ended: &str) -> Res
         ));
     };
     let got = &serial[at + ready.len()..];
-    let lines: Vec<&str> = got.lines().collect();
+    let mut lines: Vec<&str> = got.lines().collect();
+    if case.init.starts_with("keep ") {
+        lines = without_servers(case, &lines)?;
+    }
     let verdict = if case.order != Order::Turn {
         interleaved(case, answers, &lines)
     } else {
@@ -1710,6 +1782,44 @@ pub fn judge(case: &Case, answers: &[Answer], serial: &[u8], ended: &str) -> Res
         return Err("the last line has no newline".into());
     }
     Ok(())
+}
+
+/// Ticket 17: the lines of the programs. The kernel must have said of each kill
+/// of a server that it ended; how often one ends by itself is its own affair.
+fn without_servers<'a>(case: &Case, lines: &[&'a str]) -> Result<Vec<&'a str>, String> {
+    let steps = || case.programs.iter().flat_map(|p| &p.steps);
+    for (name, who) in [("files", 2), ("disk", 3)] {
+        let killed: usize = steps()
+            .map(|s| match s {
+                Step::Strikes(list) | Step::Storm { list, .. } => {
+                    list.iter().filter(|s| s.0 == who).count()
+                }
+                _ => 0,
+            })
+            .sum();
+        let line = format!("[{name}] killed 9");
+        let said = lines.iter().filter(|l| **l == line).count();
+        // Fewer can also mean that a program stopped early: its lines say more.
+        if said > killed {
+            return Err(format!(
+                "`{line}` came {said} times, but the programs killed it {killed} times\n{}",
+                blame(case, "")
+            ));
+        }
+        let all_ran = case.programs.iter().all(|p| {
+            lines
+                .iter()
+                .any(|l| l.starts_with(&format!("[{}] ", p.name)))
+        });
+        if all_ran && said < killed {
+            return Err(format!(
+                "`{line}` came {said} times, but the programs killed it {killed} times\n{}",
+                blame(case, "")
+            ));
+        }
+    }
+    let server = |l: &&&str| ["[files] ", "[disk] "].iter().any(|s| l.starts_with(s));
+    Ok(lines.iter().filter(|l| !server(l)).copied().collect())
 }
 
 fn how(ended: &str) -> &'static str {

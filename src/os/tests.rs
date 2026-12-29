@@ -508,7 +508,7 @@ fn missed(ticket: u32, bugs: &[Bug]) -> Vec<&'static str> {
             &[ticket],
         )
         .unwrap();
-        exam.lab.boot_seconds = 3;
+        exam.lab.boot_seconds = if ticket == 17 { 6 } else { 3 };
         for (bug, good, bad, _) in bugs.iter().filter(|b| b.3 == ticket) {
             let dir = changed(good, bad);
             let r = graded(&mut exam, &dir).remove(0);
@@ -543,6 +543,7 @@ fn r143_o4_the_planted_bugs_apply() {
         .chain(&DRIVING)
         .chain(&KEEPING)
         .chain(&POWER)
+        .chain(&BACK)
         .copied()
     {
         if source.matches(good).count() != 1 {
@@ -890,7 +891,7 @@ fn r145_m1_messages_have_a_twin_and_wrong_calls_an_answer() {
             let twin = p.source.contains(programs::TALKS);
             assert_eq!(
                 twin,
-                matches!(ticket, 8 | 10 | 11 | 14 | 16),
+                matches!(ticket, 8 | 10 | 11 | 14 | 16 | 17),
                 "ticket {ticket}"
             );
         }
@@ -1457,8 +1458,8 @@ fn r154_f1_proof_a_server_keeps_its_registers() {
         ("nothing", "", ""),
         (
             "a start loses the server's registers",
-            "fn start(name: &'static str, server: bool) {",
-            "fn start(name: &'static str, server: bool) { if !server { forget() }",
+            "fn start(name: &'static str, server: bool, keep: bool) {",
+            "fn start(name: &'static str, server: bool, keep: bool) { if !server { forget() }",
         ),
         (
             "a message changes s7",
@@ -1598,8 +1599,8 @@ const DRIVING: [Bug; 12] = [
     ("the controller sends one interrupt and no more", "p.state = State::Interrupt; again(); None", "p.state = State::Interrupt; None", 14),
     ("every program may drive", "if !p.server { return Some(-1) }", "", 14),
     ("the device's memory is not side by side", "*slot(p.root, at + (i << 12), false)", "*slot(p.root, at + ((n - 1 - i) << 12), false)", 14),
-    ("a service that nobody is has the number 0", "server(a0).map_or(-3,", "server(a0).map_or(0,", 14),
-    ("a second driver is welcome", "if server(k).is_some() { return -16 } unsafe { SERVICE[k] = p.pid }", "if k != 3 && server(k).is_some() { return -16 } unsafe { SERVICE[k] = p.pid }", 14),
+    ("a service that nobody is has the number 0", "PROCS[s].pid as isize }, None if unsafe { COMING[a0] } => { p.state = State::Held(a0); return true } None => -3 }", "PROCS[s].pid as isize }, None => 0 }", 14),
+    ("a second driver is welcome", "if server(k).is_some() { return -16 }", "if k != 3 && server(k).is_some() { return -16 }", 14),
     ("eight sectors at once", "count <= 7 &&", "count <= 8 &&", 14),
     ("reads run off the disk's end", " && count <= SECTORS - sector;", ";", 14),
     ("a write that is not made", "if request(true, sector, len) {", "if true {", 14),
@@ -1615,8 +1616,8 @@ const DRIVING: [Bug; 12] = [
 const KEEPING: [Bug; 9] = [
     (
         "files live in memory only",
-        "DISK = sys(504, [3, 0, 0, 0]);",
-        "DISK = -3;",
+        "DISK = sys(504, [3, 0, 0, 0]); load();",
+        "DISK = -3; load();",
         15,
     ),
     (
@@ -1663,8 +1664,8 @@ const KEEPING: [Bug; 9] = [
     ),
     (
         "all servers start at once",
-        "Some(c @ (\"run\" | \"server\")) =>",
-        "Some(\"server\") => for n in w { start(n, true) }, Some(c @ \"run\") =>",
+        "Some(c @ (\"run\" | \"server\" | \"keep\")) =>",
+        "Some(\"server\") => for n in w { start(n, true, false) }, Some(c @ (\"run\" | \"keep\")) =>",
         15,
     ),
 ];
@@ -1893,4 +1894,71 @@ fn r156_e1_proof_the_reference_passes_16() {
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r156_e1_proof_bugs_of_ticket_16() {
     none_missed(16, &POWER);
+}
+
+/// R156 E2: kernels and file servers that ticket 17 must catch.
+const BACK: [Bug; 16] = [
+    ("a waiting call gets -5", "if p.ask.op != 0 && COMING[was] {", "if false {", 17),
+    ("a call made meanwhile gets -5", "if COMING[service] { p.state", "if false { p.state", 17),
+    ("find does not wait", "None if unsafe { COMING[a0] }", "None if false", 17),
+    ("a long call starts at its beginning again", "p.state = State::Held(was); continue", "p.ask.done = 0; p.state = State::Held(was); continue", 17),
+    ("a server comes back once", "if me.keep { start(me.name, true, true) }", "if me.keep { start(me.name, true, false) }", 17),
+    ("the disk stays with the killed driver", "if DRIVER == me.pid { let_go() }", "if DRIVER == me.pid && n != 9 { let_go() }", 17),
+    ("the memory of a killed program is lost", "drop_space(me.root, 2);\n    for e", "if n != 9 { drop_space(me.root, 2) }\n    for e", 17),
+    ("the files of a killed program stay open", "for e in me.fds { release(e as usize) }", "if n != 9 { for e in me.fds { release(e as usize) } }", 17),
+    ("nothing is said of a killed server", "if me.parent == INIT { say!", "if me.parent == INIT && !(me.keep && n == 9) { say!", 17),
+    ("kill(p, 0) kills", "if sig == 9 && !matches!", "if !matches!", 17),
+    ("a zombie is not found", "== pid && PROCS[i].state != State::Free }", "== pid && !matches!(PROCS[i].state, State::Free | State::Dead(_)) }", 17),
+    ("a zombie ends again", "if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_)) {", "if sig == 9 {", 17),
+    ("a program that waits for a message lives on", "    if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_)) {", "    if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_) | State::Send(..) | State::Receive(_)) {", 17),
+    ("nobody else hears of the end", "        p.f[10] = if p.ask.op != 0 { -5isize } else { -3 } as usize; p.ask = NOTHING; p.state = State::Ready }", "        if n == 9 { continue } p.f[10] = if p.ask.op != 0 { -5isize } else { -3 } as usize; p.ask = NOTHING; p.state = State::Ready }", 17),
+    ("the file server gives up without the disk", "        if r == -3 { DISK = sys(504, [3, 0, 0, 0]); if DISK > 0 { continue } }", "        if r == -3 { DISK = -3; return }", 17),
+    ("files get new numbers at a start", "extern \"C\" fn umain() -> ! { unsafe {\n    DISK = sys(504, [3, 0, 0, 0]); load();", "extern \"C\" fn umain() -> ! { unsafe {\n    DISK = sys(504, [3, 0, 0, 0]); load(); let mut k = 0; for n in 0..FILES { if TABLE[n].long > 0 { if k != n { TABLE[k] = TABLE[n]; TABLE[n] = NO_FILE; commit(k); commit(n) } k += 1 } }", 17),
+];
+
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r156_e2_proof_the_reference_passes_17() {
+    passes(&[17]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r156_e2_proof_bugs_of_ticket_17_first() {
+    none_missed(17, &BACK[..8]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r156_e2_proof_bugs_of_ticket_17_second() {
+    none_missed(17, &BACK[8..]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r156_e2_proof_linux_agrees_with_itself() {
+    agrees(&[16, 17]);
+}
+
+/// R156 E2: other right ways: a file server that ends when its disk is gone, and
+/// starts again; one with a log.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r156_e2_proof_a_server_may_end_by_itself() {
+    let kernel = fs::read_to_string(reference().join(SOURCES[0])).unwrap();
+    let again = "        if r == -3 { DISK = sys(504, [3, 0, 0, 0]); if DISK > 0 { continue } }";
+    let ends = server_with(&[(
+        "ends",
+        again,
+        "        if r == -3 { sys(93, [2, 0, 0, 0]); }",
+    )]);
+    let mut wrong = Vec::new();
+    for (name, server) in [("ends", ends), ("log", server_with(&logged()))] {
+        let dir = workspace(name, &kernel, Some(&server));
+        for seed in &seeds(std::env::var("SDB_OS_SEED").ok()) {
+            let id = format!("proof-way-{seed}-{}", std::process::id());
+            let mut exam = Exam::new(&id, seed, &[17]).unwrap();
+            let r = graded(&mut exam, &dir).remove(0);
+            wrong.extend(r.error.map(|e| format!("{name}, {seed}: {e}")));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

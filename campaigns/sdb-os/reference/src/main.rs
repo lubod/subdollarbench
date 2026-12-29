@@ -121,8 +121,10 @@ fn mprotect(p: &mut Proc, at: usize, len: usize, prot: usize) -> isize {
 #[repr(C)] #[derive(Clone, Copy)] struct Proc { f: [usize; 32], root: usize, state: State, pid: usize, parent: usize, free_at: usize, name: &'static str,
     /// The program's open files: places in OPEN.
     fds: [u8; FDS], ask: Ask,
-    /// Started by `server`, and has said what it provides: nobody waits for it.
-    server: bool, provided: bool }
+    /// Started by `server` or `keep`, and has said what it provides: nobody waits for it.
+    server: bool, provided: bool,
+    /// Started by `keep`: when it ends, it starts again.
+    keep: bool }
 #[derive(Clone, Copy, PartialEq)] enum State { Free, Ready, Sleep(usize), Wait(isize, usize), Dead(usize),
     /// Waits until this program takes its message; the number says since when.
     Send(usize, usize),
@@ -131,12 +133,14 @@ fn mprotect(p: &mut Proc, at: usize, len: usize, prot: usize) -> isize {
     /// Waits for room or data in a pipe.
     Pipe,
     /// Waits for the disk's interrupt.
-    Interrupt }
+    Interrupt,
+    /// Waits until somebody provides this again.
+    Held(usize) }
 /// The parent of a program that `init` started, and of one whose parent is gone.
 const INIT: usize = 0; const NOBODY: usize = usize::MAX;
 const MAX: usize = 64; static mut PIDS: usize = 0;
 fn new_pid() -> usize { unsafe { PIDS += 1; PIDS } }
-static mut PROCS: [Proc; MAX] = [Proc { f: [0; 32], root: 0, state: State::Free, pid: 0, parent: 0, free_at: 0, name: "", fds: [SHUT; FDS], ask: NOTHING, server: false, provided: false }; MAX];
+static mut PROCS: [Proc; MAX] = [Proc { f: [0; 32], root: 0, state: State::Free, pid: 0, parent: 0, free_at: 0, name: "", fds: [SHUT; FDS], ask: NOTHING, server: false, provided: false, keep: false }; MAX];
 static mut CUR: usize = 0;
 const TOP: usize = 0x3f_ffff_f000; const STACK: usize = 1 << 20;
 fn load(name: &'static str) -> Result<Proc, &'static str> {
@@ -157,19 +161,28 @@ fn load(name: &'static str) -> Result<Proc, &'static str> {
     let sp = TOP - 128; let k = user(root, sp, W).unwrap(); unsafe { let q = k as *mut usize; *q = 1; *q.add(1) = sp + 64; core::ptr::copy_nonoverlapping(name.as_ptr(), (k + 64) as *mut u8, name.len()) }
     let mut f = [0; 32]; f[0] = r64(a + 24); f[2] = sp; unsafe { asm!("fence.i") }
     let mut fds = [SHUT; FDS]; fds[..3].fill(0);
-    Ok(Proc { f, root, state: State::Ready, pid: new_pid(), parent: INIT, free_at: 0x20_0000_0000, name, fds, ask: NOTHING, server: false, provided: false })
+    Ok(Proc { f, root, state: State::Ready, pid: new_pid(), parent: INIT, free_at: 0x20_0000_0000, name, fds, ask: NOTHING, server: false, provided: false, keep: false })
 }
-fn start(name: &'static str, server: bool) { match load(name) { Err(e) => { say!("[{}] {}", name, e); }
-    Ok(mut p) => unsafe { p.server = server; for i in 0..MAX { if PROCS[i].state == State::Free { PROCS[i] = p; return } } say!("[{}] too many programs", name); } } }
-fn stop(why: &str, n: usize) { unsafe { let me = PROCS[CUR]; if DRIVER == me.pid { let_go() } if me.parent == INIT { say!("[{}] {} {}", me.name, why, n); }
+fn start(name: &'static str, server: bool, keep: bool) { match load(name) { Err(e) => { say!("[{}] {}", name, e); }
+    Ok(mut p) => unsafe { p.server = server; p.keep = keep; for i in 0..MAX { if PROCS[i].state == State::Free { PROCS[i] = p; return } } say!("[{}] too many programs", name); } } }
+fn stop(why: &str, n: usize) { end(unsafe { CUR }, why, n) }
+/// Program `i` ends, whatever it does or waits for now.
+fn end(i: usize, why: &str, n: usize) { unsafe { let me = PROCS[i]; if DRIVER == me.pid { let_go() } if me.parent == INIT { say!("[{}] {} {}", me.name, why, n); }
     asm!("csrw satp, {}", "sfence.vma", in(reg) 8usize << 60 | KERNEL >> 12); drop_space(me.root, 2);
     for e in me.fds { release(e as usize) }
     for p in PROCS.iter_mut() { if p.state != State::Free && p.parent == me.pid { p.parent = NOBODY; if let State::Dead(_) = p.state { p.state = State::Free } } }
-    // Whoever waits for this program will not hear from it.
+    let was = (1..4).find(|&k| SERVICE[k] == me.pid).unwrap_or(0); if was > 0 { SERVICE[was] = 0; COMING[was] = me.keep }
+    // Whoever waits for this program will not hear from it. What a program asked
+    // of a server that comes back, it asks again.
     for p in PROCS.iter_mut() { match p.state { State::Send(to, _) if to == me.pid => {} State::Receive(from) if from == me.pid as isize => {} _ => continue }
+        if p.ask.op != 0 && COMING[was] { p.state = State::Held(was); continue }
         p.f[10] = if p.ask.op != 0 { -5isize } else { -3 } as usize; p.ask = NOTHING; p.state = State::Ready }
     let status = if why == "exit" { n << 8 } else { n };
-    PROCS[CUR].state = if me.parent == INIT || me.parent == NOBODY { State::Free } else { State::Dead(status) } } }
+    PROCS[i].ask = NOTHING; PROCS[i].state = if me.parent == INIT || me.parent == NOBODY { State::Free } else { State::Dead(status) };
+    if me.keep { start(me.name, true, true) } } }
+fn kill(pid: isize, sig: usize) -> isize { if sig > 64 { return -22 }
+    let Some(i) = (0..MAX).find(|&i| unsafe { PROCS[i].pid as isize == pid && PROCS[i].state != State::Free }) else { return -3 };
+    if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_)) { end(i, "killed", 9) } 0 }
 /// `wait4` for program `w`: `None` while a child it asks for still runs.
 fn reap(w: usize, pid: isize, status: usize) -> Option<isize> { unsafe { let me = PROCS[w]; let mut any = false;
     for p in PROCS.iter_mut() { if p.state == State::Free || p.parent != me.pid || pid != -1 && pid != p.pid as isize { continue } any = true;
@@ -238,13 +251,16 @@ static mut NOTES: [[u8; 4096]; MAX] = [[0; 4096]; MAX];
 fn note(i: usize) -> usize { unsafe { core::ptr::addr_of_mut!(NOTES[i]) as usize } }
 /// Which program is the console (1), keeps the files (2) and drives the disk (3).
 static mut SERVICE: [usize; 4] = [0; 4];
+/// Its program was killed or ended, and starts again.
+static mut COMING: [bool; 4] = [false; 4];
 fn server(k: usize) -> Option<usize> { unsafe { if SERVICE[k] == 0 { None } else { alive(SERVICE[k] as isize) } } }
-fn provide(p: &mut Proc, k: usize) -> isize { if k < 1 || k > 3 { return -22 } if server(k).is_some() { return -16 } unsafe { SERVICE[k] = p.pid } p.provided = true; 0 }
+fn provide(p: &mut Proc, k: usize) -> isize { if k < 1 || k > 3 { return -22 } if server(k).is_some() { return -16 } p.provided = true;
+    unsafe { SERVICE[k] = p.pid; COMING[k] = false; for i in 0..MAX { if PROCS[i].state == State::Held(k) { if PROCS[i].ask.op == 0 { done(i, p.pid as isize) } else { ask(i) } } } } 0 }
 fn done(i: usize, r: isize) { unsafe { PROCS[i].f[10] = r as usize; PROCS[i].ask = NOTHING; PROCS[i].state = State::Ready } }
 /// Send the next message of program `i`'s call.
 fn ask(i: usize) { unsafe { let p = &mut PROCS[i]; let a = p.ask; let o = OPEN[if a.op == 63 || a.op == 64 || a.op == 62 { a.file } else { 0 }];
     let (service, name) = match o.kind { Kind::File(n) => (2, n), _ if a.op == 64 => (1, p.f[10]), _ => (2, a.file) };
-    let Some(s) = server(service) else { return done(i, -5) };
+    let Some(s) = server(service) else { if COMING[service] { p.state = State::Held(service); return } return done(i, -5) };
     let last = (a.len - a.done).min(4064); let carried = if a.op == 63 || a.op == 62 { 0 } else { last };
     let at = if service == 1 || a.op != 63 && a.op != 64 { 0 } else if a.op == 64 && o.flags & APPEND != 0 { usize::MAX } else { o.at };
     *(note(i) as *mut [usize; 4]) = [a.op, name, at, if a.op == 63 { last } else { 0 }];
@@ -314,7 +330,7 @@ fn tick() { let t: usize; unsafe { asm!("rdtime {}", out(reg) t) } sbi(0x54494D4
 fn next() -> ! { unsafe { 'scan: loop {
     let mut alive = false; let mut first = usize::MAX; let now = time();
     for k in 1..=MAX { let i = (CUR + k) % MAX; let counts = !(PROCS[i].server && PROCS[i].provided);
-        match PROCS[i].state { State::Free | State::Dead(_) => continue, State::Send(..) | State::Receive(_) | State::Interrupt => { alive |= counts; continue } State::Ready => {}
+        match PROCS[i].state { State::Free | State::Dead(_) => continue, State::Send(..) | State::Receive(_) | State::Interrupt | State::Held(_) => { alive |= counts; continue } State::Ready => {}
             State::Sleep(t) if now < t => { alive |= counts; first = first.min(t); continue } State::Sleep(_) => {}
             State::Pipe => match pipe(i) { None => { alive |= counts; continue } Some(BROKEN) => { CUR = i; stop("killed", 13); continue 'scan } Some(r) => PROCS[i].f[10] = r as usize },
             State::Wait(pid, status) => match reap(i, pid, status) { None => { alive |= counts; continue } Some(r) => PROCS[i].f[10] = r as usize } }
@@ -351,7 +367,8 @@ fn call(p: &mut Proc) -> bool { let (a0, a1, a2) = (p.f[10], p.f[11], p.f[12]); 
     let r = match p.f[17] { op @ (63 | 64) => match transfer(p, op) { Some(r) => r, None => return true },
         56 => match by_name(p, 56, a1, a2) { Some(r) => r, None => return true }, 35 => match by_name(p, 35, a1, 0) { Some(r) => r, None => return true },
         57 => match number(p, a0) { Some(e) => { release(e); p.fds[a0] = SHUT; 0 } None => -9 }, 62 => match seek(p, a0, a1, a2) { Some(r) => r, None => return true },
-        59 => pipe2(p, a0, a1), 24 => dup3(p, a0, a1, a2), 503 => provide(p, a0), 504 => if a0 < 1 || a0 > 3 { -22 } else { server(a0).map_or(-3, |s| unsafe { PROCS[s].pid as isize }) },
+        59 => pipe2(p, a0, a1), 24 => dup3(p, a0, a1, a2), 503 => provide(p, a0), 129 => { let me = p.pid; let r = kill(a0 as isize, a1); if a1 == 9 && a0 == me { return true } r }
+        504 => if a0 < 1 || a0 > 3 { -22 } else { match server(a0) { Some(s) => unsafe { PROCS[s].pid as isize }, None if unsafe { COMING[a0] } => { p.state = State::Held(a0); return true } None => -3 } },
         op @ 505..=507 => match drive(p, op, a0, a1) { Some(r) => r, None => return true }, 93 | 94 => { stop("exit", a0 & 255); return true } 124 => { p.f[10] = 0; return true }
         113 => { let t: usize; unsafe { asm!("rdtime {}", out(reg) t) } if a0 > 1 { -22 } else { let mut v = [0; 16];
             v[..8].copy_from_slice(&(t / 10_000_000).to_le_bytes()); v[8..].copy_from_slice(&(t % 10_000_000 * 100).to_le_bytes());
@@ -371,16 +388,16 @@ fn call(p: &mut Proc) -> bool { let (a0, a1, a2) = (p.f[10], p.f[11], p.f[12]); 
     match cause { 12 | 13 | 15 if user(p.root, at, match cause { 12 => X, 13 => R, _ => W }).is_some() => {} 0x8000_0000_0000_0005 => { tick(); again = false } 0x8000_0000_0000_0009 => { interrupted(); again = false } 8 => again = !call(p), 2 => { stop("killed", 4); again = false } 3 => { stop("killed", 5); again = false } _ => { stop("killed", 11); again = false } }
     if again { unsafe { enter(p.f.as_ptr(), 8 << 60 | p.root >> 12) } } next() }
 
-// ---- init: `list`, `run a`, `together a b c`, `server a` ----
+// ---- init: `list`, `run a`, `together a b c`, `server a`, `keep a` ----
 static mut AT: usize = 0;
-/// The names of a `run` or `server` line whose turn has not come yet.
-static mut WAITING: &str = ""; static mut SERVERS: bool = false;
+/// The names of a `run`, `server` or `keep` line whose turn has not come yet.
+static mut WAITING: &str = ""; static mut SERVERS: (bool, bool) = (false, false);
 fn step() -> bool { let s = find("init").expect("no init"); unsafe {
-    let mut w = WAITING.split_ascii_whitespace(); if let Some(n) = w.next() { WAITING = &WAITING[n.as_ptr() as usize - WAITING.as_ptr() as usize + n.len()..]; start(n, SERVERS); return true }
+    let mut w = WAITING.split_ascii_whitespace(); if let Some(n) = w.next() { WAITING = &WAITING[n.as_ptr() as usize - WAITING.as_ptr() as usize + n.len()..]; start(n, SERVERS.0, SERVERS.1); return true }
     if AT >= s.len() { return false }
     let e = s[AT..].iter().position(|&c| c == b'\n').map_or(s.len(), |n| AT + n); let line = core::str::from_utf8(&s[AT..e]).unwrap_or(""); AT = e + 1;
     let mut w = line.split_ascii_whitespace(); match w.next() { None => {} 
         Some("list") => for (n, b) in entries() { let h = b.iter().fold(0xcbf29ce484222325u64, |h, &c| (h ^ c as u64).wrapping_mul(0x100000001b3)); say!("{} {} {:016x}", n, b.len(), h); },
-        Some(c @ ("run" | "server")) => { SERVERS = c == "server"; WAITING = line.trim_start().strip_prefix(c).unwrap_or("") } Some("together") => for n in w { start(n, false) }, Some(c) => { say!("init: unknown command {}", c); } } } true }
+        Some(c @ ("run" | "server" | "keep")) => { SERVERS = (c != "run", c == "keep"); WAITING = line.trim_start().strip_prefix(c).unwrap_or("") } Some("together") => for n in w { start(n, false, false) }, Some(c) => { say!("init: unknown command {}", c); } } } true }
 #[no_mangle] extern "C" fn kmain() -> ! { let _ = RAM_END; unsafe { asm!("csrw stvec, {}", "csrs sie, {}", "csrc sstatus, {}", in(reg) trap as usize, in(reg) 0x220usize, in(reg) 0x100usize) }
     unsafe { OPEN[0].kind = Kind::Console } for (a, v) in [(4, 1), (0x2080, 2), (0x20_1000, 0)] { poke(PLIC - DEVICES + a, v) } unsafe { KERNEL = space().unwrap(); asm!("csrw satp, {}", "sfence.vma", in(reg) 8usize << 60 | KERNEL >> 12) } say!("sdb-os: ready"); tick(); next() }

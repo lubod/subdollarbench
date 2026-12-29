@@ -69,6 +69,8 @@ fn move_all(write: bool, mut sector: usize, mut at: *mut u8, mut len: usize) { u
     while len > 0 { let n = len.min(4 * 512); let (ask, heard) = (ASK.as_mut_ptr(), HEARD.as_mut_ptr());
         (ask as *mut [usize; 4]).write_volatile([if write { 64 } else { 63 }, sector, n / 512, 0]); if write { core::ptr::copy_nonoverlapping(at, ask.add(32), n) }
         let r = call(DISK as usize, ask as usize, if write { 32 + n } else { 32 }, heard as usize);
+        // The driver is gone, and a new one comes: the same request again.
+        if r == -3 { DISK = sys(504, [3, 0, 0, 0]); if DISK > 0 { continue } }
         if r < 16 || (heard as *const isize).read_volatile() != (n / 512) as isize { sys(93, [2, 0, 0, 0]); }
         if !write { core::ptr::copy_nonoverlapping(heard.add(16), at, n) }
         sector += n / 512; at = at.add(n); len -= n } } }
