@@ -38,9 +38,9 @@ pub struct Lab {
     dir: PathBuf,
     run_id: String,
     cpuset: Vec<String>,
-    /// How long one boot may take, in seconds. Only the proofs with planted
-    /// bugs shorten it: many of those kernels hang.
-    pub(super) boot_seconds: u32,
+    /// How long one boot may take, instead of `cases::seconds`. Only the proofs
+    /// with planted bugs set it: many of those kernels hang.
+    pub(super) boot_seconds: Option<u32>,
     pub(super) jobs: usize,
 }
 
@@ -80,7 +80,7 @@ impl Lab {
             dir,
             run_id: run_id.to_string(),
             cpuset: crate::grading::cpuset_args(&crate::grading::fast_cpuset()),
-            boot_seconds: 10,
+            boot_seconds: None,
             jobs: jobs(cfg!(test)),
         };
         lab.put("drive.py", include_str!("lab/drive.py").as_bytes())?;
@@ -402,6 +402,14 @@ impl Lab {
         self.put("cuts", cuts.as_bytes())?;
         self.put("cores", cores.as_bytes())?;
         self.put("keys", keys.as_bytes())?;
+        let limits: String = cases
+            .iter()
+            .map(|(t, _)| {
+                let seconds = self.boot_seconds.unwrap_or(super::cases::seconds(*t));
+                format!("{t} {seconds}\n")
+            })
+            .collect();
+        self.put("limits", limits.as_bytes())?;
         let results = self.drive("boot", 900)?;
         let mut all = Vec::new();
         for (ticket, cs) in cases {
@@ -509,10 +517,7 @@ impl Lab {
             mode,
             (&self.dir, "/lab"),
             seconds,
-            &[
-                ("SDB_OS_BOOT_SECONDS", &self.boot_seconds.to_string()),
-                ("SDB_OS_JOBS", &self.jobs.to_string()),
-            ],
+            &[("SDB_OS_JOBS", &self.jobs.to_string())],
             &["python3", "-I", "/lab/drive.py", mode],
         )?;
         let text = fs::read_to_string(self.dir.join("results")).unwrap_or_default();

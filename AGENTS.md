@@ -190,6 +190,7 @@ A round's "done" record lives in its round file, not in
     proofs, `scripts/os-proofs.sh`, may run beside a cell. They use at most
     2 cores, take a few minutes at a time, and hold the cells' grading lock
     while their containers run, so they never overlap a graded measurement.
+    `--lanes N` runs N of them at once, but one from the moment a cell runs.
 - **Adding a model** (round 94, DECISIONS #39): `scripts/add-model.sh
   <openrouter id> [--provider <tag>]` writes its row to
   `models/registry.json` at the base price, then `scripts/model-check.sh`
@@ -309,6 +310,12 @@ It writes `<git-common-dir>/sdb-gates/<commit>.txt` (full),
   unit-test files out of the key and the scope, but keep the proofs'
   file in (`scripts/graded-filter.sh`). Test files are also outside the
   rules fingerprint (`src/report/graded_hash.rs`).
+- **A round that changes sdb-os** (`src/os/`, `campaigns/sdb-os/`,
+  `Dockerfile.os`) also runs **every** sdb-os proof on the gated commit
+  before `ready` (operator, 2026-12-29, DECISIONS #71):
+  `scripts/os-proofs.sh --lanes 6`, about 12 min. Its record,
+  `<commit>.os.txt`, must end in `RESULT: PASS`. No mode of the gate runs
+  these proofs; the gate's record asks for them in its `also:` line.
 - **The live proofs not chosen** still run 20 times in the flake bar
   before the next published cell, when a grader path changed.
 - **The reviewer** reads the gate record for the `ready` commit instead
@@ -353,10 +360,12 @@ It writes `<git-common-dir>/sdb-gates/<commit>.txt` (full),
   `grid.sh` and `publish.sh` refuse an official cell without both
   records (`SDB_CELL_SMOKE=1` runs a sub-$0.99 smoke cell without
   them).
-- **sdb-os** (round 152): `SDB_CAMPAIGN=sdb-os scripts/flake-bar.sh --passes 20`
-  runs its own proofs through `scripts/os-proofs.sh`, 20 times each (about
-  6 h). Never start it under the `cargo-test.lock`: `os-proofs.sh` takes that
-  lock itself. Its $0 rehearsal is `scripts/os-rehearsal.sh` (2-3 min).
+- **sdb-os** (rounds 152, 159):
+  `SDB_CAMPAIGN=sdb-os scripts/flake-bar.sh --passes 20 --lanes 6` runs its
+  own proofs through `scripts/os-proofs.sh`, 20 times each (about 4 h; 20 h
+  without `--lanes`). Never start it under the `cargo-test.lock`:
+  `os-proofs.sh` takes that lock itself. Its $0 rehearsal is
+  `scripts/os-rehearsal.sh`.
 - **Before a model's first grid** (round 68 F3, DECISIONS #28, #29):
   `scripts/model-check.sh <model>` must PASS within 7 days on the current
   sandbox image: one call through the sandbox's opencode (the graded

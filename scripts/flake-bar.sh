@@ -2,6 +2,7 @@
 # R27 F5: resumable flake bar for the live SQL ladder proofs.
 #
 # Usage: scripts/flake-bar.sh [--passes K] [--only <test>] [--load L] [--self-test]
+#        SDB_CAMPAIGN=sdb-os scripts/flake-bar.sh [--passes K] [--lanes N]
 #
 # The record is <git-common-dir>/sdb-gates/flake-<key>.txt. Each finished
 # test run appends one line immediately, so an interrupted chunk is kept;
@@ -59,6 +60,7 @@ key_only=0
 grader_key_only=0
 list_only=0
 load=0
+lanes=1
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --passes)
@@ -78,6 +80,9 @@ while [[ $# -gt 0 ]]; do
         --load)
             [[ $# -ge 2 ]] || { echo "[flake] --load needs a value" >&2; exit 2; }
             load="$2"; shift 2 ;;
+        --lanes)
+            [[ $# -ge 2 ]] || { echo "[flake] --lanes needs a value" >&2; exit 2; }
+            lanes="$2"; shift 2 ;;
         *)
             echo "[flake] unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -87,6 +92,14 @@ done
 }
 [[ "$load" =~ ^[0-9]+$ ]] || {
     echo "[flake] --load must be a non-negative integer" >&2; exit 2
+}
+# R159 L2: sdb-sql's proofs share ports and time their servers; bar-scheduler.sh
+# says which of them may run together.
+[[ "$lanes" == 1 || "${SDB_CAMPAIGN:-sdb-sql}" == "sdb-os" ]] || {
+    echo "[flake] --lanes is for sdb-os's proofs only" >&2; exit 2
+}
+[[ "$lanes" =~ ^[1-9][0-9]?$ ]] && [[ "$lanes" -eq 1 || "$lanes" -le $(($(nproc) / 2)) ]] || {
+    echo "[flake] --lanes must be 1 to $(($(nproc) / 2)): each lane uses 2 cores" >&2; exit 2
 }
 
 # R52 F4 (round 40 F2): the one key computation; sql-cell.sh and grid.sh
@@ -108,6 +121,7 @@ fi
 # takes the cargo-test lock itself: never start this bar under that lock.
 os_bar() { [[ "${SDB_CAMPAIGN:-sdb-sql}" == "sdb-os" ]]; }
 os_proofs() { "$BAR_ROOT/scripts/os-proofs.sh" "$1"; }
+os_pass() { "$BAR_ROOT/scripts/os-proofs.sh" --lanes "$lanes" --results "$@"; }
 tests_from_source() {
     if os_bar; then
         grep -oE '^fn r[0-9]+_[a-z0-9]+_proof_[a-z0-9_]+' \
@@ -245,12 +259,17 @@ harness_reason() {
 # a real rerun FAIL sets the bar's failed state and the chunk goes on.
 record_result() {
     local record="$1" t="$2" rc="$3" run_log="$4" elapsed="$5"
-    local reason
     if [[ "$rc" -eq 0 ]]; then
         echo "TEST $t PASS $elapsed $(date -u +%FT%TZ)" >> "$record"
         return 0
     fi
-    local utc base full_log r0 rrc
+    record_failure "$record" "$t" "$run_log" "$elapsed"
+    rerun_failed "$record" "$t" "$run_log"
+}
+
+record_failure() {
+    local record="$1" t="$2" run_log="$3" elapsed="$4"
+    local utc base full_log
     utc="$(date -u +%Y%m%dT%H%M%SZ)"
     base="${record%.txt}"
     full_log="${base}-${t}-${utc}.log"
@@ -259,6 +278,13 @@ record_result() {
     echo "OUTPUT-BEGIN" >> "$record"
     tail -n 40 "$run_log" | sed 's/^/  /' >> "$record"
     echo "OUTPUT-END" >> "$record"
+}
+
+rerun_failed() {
+    local record="$1" t="$2" run_log="$3"
+    local reason utc base r0 rrc
+    utc="$(date -u +%Y%m%dT%H%M%SZ)"
+    base="${record%.txt}"
     r0=$SECONDS
     rrc=0
     run_one "$t" > "$run_log" 2>&1 || rrc=$?
@@ -350,6 +376,138 @@ run_chunk() {
     done
 }
 
+last_seconds() {
+    awk -v t="$1" '$1 == "TEST" && $2 == t && $3 != "RERUN" { s = $4 } END { print s + 0 }' "$2"
+}
+
+# R159 L2: sdb-os's bar in lanes. One call of os-proofs.sh runs a pass, the
+# longest proofs first, so that no lane is left with a long one at the end. Each
+# result is recorded as soon as it is there; a failed proof runs again alone
+# after its pass. A stopped bar keeps what it has recorded, a failure too.
+run_lanes() {
+    local record="$1" passes="$2"
+    shift 2
+    local tests=("$@")
+    local pass t rc seconds reason dir pid more stop
+    local -a remaining failures
+    local -A seen
+    for ((pass = 1; pass <= passes; pass++)); do
+        mapfile -t remaining < <(for t in "${tests[@]}"; do
+            [[ "$(runs_for "$t" "$record")" -ge "$(bar_target_for "$record" "$t")" ]] \
+                || echo "$(last_seconds "$t" "$record") $t"
+        done | sort -s -k1,1nr | cut -d' ' -f2)
+        [[ ${#remaining[@]} -gt 0 ]] || break
+        dir="$(mktemp -d)"
+        failures=() seen=() stop=0 more=1
+        os_pass "$dir" "${remaining[@]}" > "$dir/out" 2>&1 &
+        pid=$!
+        while [[ "$more" -eq 1 ]]; do
+            sleep "${SDB_BAR_LOOK:-1}"
+            kill -0 "$pid" 2>/dev/null || more=0 # Its last results are read below.
+            for t in "${remaining[@]}"; do
+                [[ -z "${seen[$t]:-}" && -f "$dir/$t.rc" ]] || continue
+                seen[$t]=1
+                read -r rc seconds < "$dir/$t.rc"
+                if reason="$(harness_reason "$rc" "$dir/$t.log")"; then
+                    echo "HARNESS $t $reason" >> "$record"
+                    stop=1
+                elif [[ "$rc" -eq 0 ]]; then
+                    record_result "$record" "$t" 0 "$dir/$t.log" "$seconds"
+                else
+                    record_failure "$record" "$t" "$dir/$t.log" "$seconds"
+                    failures+=("$t")
+                fi
+            done
+        done
+        rc=0
+        wait "$pid" || rc=$?
+        if [[ "$rc" -gt 128 ]]; then
+            echo "stopped: $(date -u +%FT%TZ)" >> "$record"
+            stop=1
+        else
+            for t in "${remaining[@]}"; do
+                [[ -n "${seen[$t]:-}" ]] && continue
+                echo "HARNESS $t no result: $(tail -n 1 "$dir/out")" >> "$record"
+                stop=1
+            done
+        fi
+        if [[ "$stop" -eq 0 ]]; then
+            for t in "${failures[@]}"; do
+                rerun_failed "$record" "$t" "$dir/$t.log" || { stop=1; break; }
+            done
+        fi
+        rm -rf "$dir"
+        if [[ "$stop" -eq 1 ]]; then
+            failed=1
+            return 1
+        fi
+    done
+}
+
+# R159 L2: what the lanes must record, on a fake pass.
+lanes_self_test() (
+    home="$1" SDB_BAR_LOOK=0.05 failed=0
+    record="$home/lanes.txt"
+    fake() { # <results dir> <proof> <rc> <seconds>
+        [[ "$3" -eq 0 ]] && echo "test result: ok. 1 passed" > "$1/$2.log" \
+            || echo "test result: FAILED. 0 passed; 1 failed" > "$1/$2.log"
+        echo "$3 $4" > "$1/$2.rc"
+    }
+    die() { echo "[self-test] lanes: $1" >&2; cat "$record" >&2; exit 1; }
+    want() { grep -qE "$1" "$record" || die "$2"; }
+
+    # A finished proof is recorded while its pass goes on; the next pass starts
+    # with the longest; a failure that a rerun cures is cured.
+    : > "$record"
+    os_pass() {
+        local into="$1" t; shift
+        echo "$*" >> "$home/order"
+        fake "$into" short 0 5
+        for _ in $(seq 100); do grep -q '^TEST short PASS 5 ' "$record" && break; sleep 0.05; done
+        grep -q '^TEST short PASS 5 ' "$record" || return 1
+        fake "$into" long 0 90
+        fake "$into" flaky "$([[ "$(wc -l < "$home/order")" -eq 1 ]] && echo 101 || echo 0)" 40
+    }
+    run_one() { echo "$1" >> "$home/alone"; echo "test result: ok. 1 passed"; }
+    run_lanes "$record" 20 short long flaky || die "a good bar stopped"
+    [[ "$(head -n 2 "$home/order")" == $'short long flaky\nlong flaky short' ]] \
+        || die "the longest proofs are not first: $(head -n 2 "$home/order")"
+    [[ "$(wc -l < "$home/order")" -eq 20 && "$(cat "$home/alone")" == flaky ]] || die "wrong runs"
+    summary "$record" short long flaky | grep -qx 'RESULT: PASS (cured: flaky)' || die "no cure"
+    [[ "$failed" -eq 0 ]] || die "a cured failure failed the bar"
+
+    # A failed rerun fails the bar, and the bar goes on.
+    : > "$record"; : > "$home/order"
+    run_one() { echo "test result: FAILED. 0 passed; 1 failed"; return 101; }
+    run_lanes "$record" 2 short long flaky || die "a failed rerun stopped the bar"
+    want '^TEST flaky RERUN FAIL ' "the failed rerun is not recorded"
+    [[ "$failed" -eq 1 && "$(runs_for long "$record")" -eq 2 ]] || die "a failed rerun was not a failure"
+
+    # A proof without a result is a harness failure and stops the bar.
+    failed=0; : > "$record"
+    os_pass() { fake "$1" short 0 5; echo "no image"; return 1; }
+    if run_lanes "$record" 2 short long; then die "a missing result did not stop the bar"; fi
+    want '^HARNESS long no result: no image$' "a missing result is not named"
+    [[ "$failed" -eq 1 && "$(runs_for short "$record")" -eq 1 ]] || die "a missing result lost another one"
+
+    # A stopped bar: no harness failure, and the failure it saw stays.
+    failed=0; : > "$record"
+    os_pass() { fake "$1" short 0 5; fake "$1" flaky 101 5; return 143; }
+    if run_lanes "$record" 2 short long flaky; then die "a stopped bar went on"; fi
+    want '^stopped: ' "the stop is not recorded"
+    want '^TEST short PASS ' "a stop lost a result"
+    want '^TEST flaky FAIL ' "a stop hid a failure"
+    ! grep -q '^HARNESS' "$record" || die "a stop reads as a harness failure"
+    out="$(summary "$record" short long flaky || true)"
+    [[ "$out" == *$'\nRESULT: FAIL (flaky)' ]] || die "a stop cured a failure: $out"
+
+    # sdb-sql keeps its own plan.
+    rc=0
+    out="$(SDB_CAMPAIGN=sdb-sql "$BAR_ROOT/scripts/flake-bar.sh" --lanes 2 --list 2>&1)" || rc=$?
+    [[ "$rc" -eq 2 && "$out" == *"for sdb-os's proofs only"* ]] || die "sdb-sql took --lanes: $out"
+    echo "[self-test] sdb-os's lanes record what one lane records"
+)
+
 if [[ "$self_test" -eq 1 ]]; then
     . "$BAR_ROOT/scripts/long-test-lock.sh"
     # R48 F3: the load helper's own self-test runs with the bar's.
@@ -392,6 +550,8 @@ if [[ "$self_test" -eq 1 ]]; then
 
     dir="$(mktemp -d)"
     trap 'rm -rf "$dir"' EXIT
+    mkdir "$dir/lanes"
+    lanes_self_test "$dir/lanes"
     record="$dir/fixture.flake.txt"
     tests=(alpha beta)
     : > "$record"
@@ -860,7 +1020,11 @@ if [[ "$load" -gt 0 ]]; then
 fi
 
 failed=0
-run_chunk "$record" "$passes" "${run_tests[@]}"
+if [[ "$lanes" -gt 1 ]]; then
+    run_lanes "$record" "$passes" "${run_tests[@]}" || failed=1
+else
+    run_chunk "$record" "$passes" "${run_tests[@]}"
+fi
 
 {
     echo "finished: $(date -u +%FT%TZ)"
