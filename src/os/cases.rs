@@ -7,7 +7,7 @@ use super::programs::{
 };
 
 /// Boots per ticket in one verification.
-pub const CASES: usize = 8;
+const CASES: usize = 8;
 /// The line the kernel prints when it is up; grading starts after it.
 pub const READY: &str = "sdb-os: ready";
 
@@ -176,7 +176,7 @@ fn sleeper(rng: &mut Rng, busy: bool) -> Vec<Step> {
     for _ in 0..rng.range(2, 3) {
         steps.push(Step::Nap(60 * rng.range(0, 3) + rng.range(1, 9)));
         match rng.range(0, 6) {
-            0 => steps.push(Step::Yield(rng.range(1, 40))),
+            0 => steps.push(Step::Yield(rng.range(1, 4))),
             1 => steps.push(Step::BadNapAt(rng.pick(&FORBIDDEN))),
             2 => steps.push(Step::BadNap(
                 0,
@@ -509,16 +509,14 @@ fn talker(rng: &mut Rng, dying: bool) -> Vec<Step> {
                         v,
                     },
                     4 | 5 => {
-                        // 40 ms between two of them, so their order is certain.
-                        let mut naps: Vec<u64> = (0..rng.range(2, 4)).map(|i| 5 + 40 * i).collect();
-                        rng.shuffle(&mut naps);
+                        let naps = turns(rng);
                         let mut order: Vec<usize> = (0..naps.len()).collect();
                         rng.shuffle(&mut order);
                         if rng.range(0, 1) == 0 {
                             order.clear();
                         }
                         Message::Queue {
-                            late: rng.pick(&[0, 40 * naps.len() as u64 + 60]),
+                            late: rng.pick(&[0, 600 + 200 * naps.len() as u64]),
                             naps,
                             order,
                             v,
@@ -592,6 +590,17 @@ fn writer(rng: &mut Rng) -> Vec<Step> {
             })
         })
         .collect()
+}
+
+/// When each of 2 to 4 children acts, in ms after a moment before the first of
+/// them started; the order is certain on every kernel that keeps the prompts'
+/// promises. 600 ms to start them all; 200 ms between two, because a program may
+/// run 10 ms late for each other one that is ready (ticket 5), at most a dozen.
+/// The machine skips the time in which everybody sleeps.
+fn turns(rng: &mut Rng) -> Vec<u64> {
+    let mut at: Vec<u64> = (0..rng.range(2, 4)).map(|i| 600 + 200 * i).collect();
+    rng.shuffle(&mut at);
+    at
 }
 
 /// The names that the programs of one boot use, and how many more bytes each
@@ -982,15 +991,10 @@ fn piper(rng: &mut Rng, crowd: bool) -> Vec<Step> {
                     v,
                 }
             }
-            7 => {
-                // 40 ms between two of them, so their order is certain.
-                let mut naps: Vec<u64> = (0..rng.range(2, 4)).map(|i| 5 + 40 * i).collect();
-                rng.shuffle(&mut naps);
-                Flow::Ends {
-                    naps,
-                    how: rng.range(0, 1),
-                }
-            }
+            7 => Flow::Ends {
+                naps: turns(rng),
+                how: rng.range(0, 1),
+            },
             8 => Flow::Broken {
                 total: rng.range(74_000, 79_000),
                 take: rng.range(0, 8_000),
@@ -1468,22 +1472,24 @@ fn interleaved(case: &Case, answers: &[Answer], got: &[&str]) -> Result<(), Stri
 /// When each line of each program is due, in ms: the earliest, and for a
 /// program that only sleeps the latest. Every step prints one line, and the
 /// `exit` line comes with the last. Slack: 25 ms for starting the programs, and
-/// 10 ms per wake-up for each program that computes.
+/// 10 ms per wake-up, and per `sched_yield`, for each program that computes.
 pub fn due(case: &Case) -> Vec<Vec<(f64, Option<f64>)>> {
     let computes = |p: &Program| p.steps.iter().any(|s| matches!(s, Step::Mix { .. }));
     let busy = case.programs.iter().filter(|p| computes(p)).count() as f64;
     case.programs
         .iter()
         .map(|p| {
-            let (mut at, mut naps) = (0.0, 0.0);
+            let (mut at, mut waits) = (0.0, 1.0);
             p.steps
                 .iter()
                 .map(|s| {
                     at += s.at_least();
-                    if matches!(s, Step::Nap(_)) {
-                        naps += 1.0;
-                    }
-                    let latest = at + 25.0 + 10.0 * busy * (naps + 1.0);
+                    waits += match s {
+                        Step::Nap(_) => 1.0,
+                        Step::Yield(n) => *n as f64,
+                        _ => 0.0,
+                    };
+                    let latest = at + 25.0 + 10.0 * busy * waits;
                     (at, (!computes(p)).then_some(latest))
                 })
                 .collect()

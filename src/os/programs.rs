@@ -160,7 +160,7 @@ impl Message {
             ),
             Message::Clients { k, each, .. } => format!("starts a server and {k} children that each call it {each} times"),
             Message::Queue { naps, late, order, .. } => format!(
-                "starts {} children that sleep {naps:?} ms and send one message each; after {late} ms it receives {}",
+                "starts {} children that send one message each, {naps:?} ms after the start; it receives {late} ms after the start, {}",
                 naps.len(),
                 if order.is_empty() { "from -1".to_string() } else { format!("by number, in the order {order:?}") }
             ),
@@ -606,7 +606,7 @@ impl Flow {
             ),
             Flow::Records { k, each, len, .. } => format!("{k} children each write {each} records of {len} bytes into one pipe at the same time"),
             Flow::Ends { naps, how } => format!(
-                "children hold a pipe open, write one letter after {naps:?} ms and end by {}; prints the letters and the last read's result",
+                "children hold a pipe open, write one letter {naps:?} ms after the start and end by {}; prints the letters and the last read's result",
                 ["exit(5)", "a bad access"][*how as usize]
             ),
             Flow::Broken { total, take, .. } => format!("a child writes {total} bytes at once; the program reads {take} of them and closes the pipe"),

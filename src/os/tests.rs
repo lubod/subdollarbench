@@ -500,7 +500,12 @@ fn changed(from: &str, to: &str) -> PathBuf {
 fn missed(ticket: u32, bugs: &[Bug]) -> Vec<&'static str> {
     let mut missed = Vec::new();
     {
-        let mut exam = Exam::new(&format!("proof-bug{ticket}"), "bugs", &[ticket]).unwrap();
+        let mut exam = Exam::new(
+            &format!("proof-bug{ticket}-{}", std::process::id()),
+            "bugs",
+            &[ticket],
+        )
+        .unwrap();
         exam.lab.boot_seconds = 3;
         for (bug, good, bad, _) in bugs.iter().filter(|b| b.3 == ticket) {
             let dir = changed(good, bad);
@@ -1027,7 +1032,12 @@ fn r153_f1_proof_a_redirect_prints_what_it_read() {
 
 fn passes(tickets: &[u32]) {
     for seed in &seeds(std::env::var("SDB_OS_SEED").ok()) {
-        let mut exam = Exam::new(&format!("proof-{seed}"), seed, tickets).unwrap();
+        let mut exam = Exam::new(
+            &format!("proof-{seed}-{}", std::process::id()),
+            seed,
+            tickets,
+        )
+        .unwrap();
         for r in graded(&mut exam, &reference()) {
             // SDB_OS_KEEP=<folder>: keep everything of the failed run.
             if let (false, Ok(to)) = (r.passed, std::env::var("SDB_OS_KEEP")) {
@@ -1327,4 +1337,88 @@ fn r146_s5_proof_bugs_of_ticket_13_third() {
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r146_s5_proof_linux_agrees_with_itself() {
     agrees(&[11, 12, 13]);
+}
+
+/// R154 F3: kernels that keep every promise of the prompts and are slow where
+/// the prompts promise nothing: starting a program takes 15 ms, a program runs
+/// 10 ms at a time, and the turns go round the other way.
+fn slow() -> [(&'static str, &'static str, &'static str); 3] {
+    [
+        (
+            "a start takes 15 ms",
+            "{ -22 } else { fork(p) },",
+            "{ -22 } else { let t = time() + 150_000; while time() < t { sbi(0x54494D45, 0, t, 0); unsafe { asm!(\"wfi\") } } tick(); fork(p) },",
+        ),
+        ("a turn is 10 ms", "t + 10_000, 0) }", "t + 100_000, 0) }"),
+        (
+            "the turns go round the other way",
+            "for k in 1..=MAX { let i = (CUR + k) % MAX;",
+            "for k in 1..=MAX { let i = (CUR + MAX - k) % MAX;",
+        ),
+    ]
+}
+
+/// The kernel with these places changed, each of which it has once.
+fn planted(changes: &[(&str, &str, &str)]) -> String {
+    let mut kernel = fs::read_to_string(reference().join(SOURCES[0])).unwrap();
+    for (what, from, to) in changes {
+        assert_eq!(kernel.matches(from).count(), 1, "{what}");
+        kernel = kernel.replacen(from, to, 1);
+    }
+    kernel
+}
+
+/// R154 F3: such a kernel loses nothing. `SDB_OS_TICKETS`, `SDB_OS_SEEDS`
+/// (separated by commas): run these instead.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r154_f3_proof_a_slow_start_is_no_fault() {
+    let list = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .map(|v| v.split(',').map(String::from).collect::<Vec<_>>())
+    };
+    let tickets: Vec<u32> = list("SDB_OS_TICKETS")
+        .map_or((0..cases::TITLES.len() as u32).collect(), |v| {
+            v.iter().map(|t| t.parse().unwrap()).collect()
+        });
+    let seeds = list("SDB_OS_SEEDS").unwrap_or_else(|| {
+        vec![
+            "g6".into(),
+            seeds(std::env::var("SDB_OS_SEED").ok())[3].clone(),
+        ]
+    });
+    let server = fs::read_to_string(reference().join(SOURCES[1])).unwrap();
+    let slow = slow();
+    let dirs = [&slow[..1], &slow[..]]
+        .map(|c| workspace(&format!("slow{}", c.len()), &planted(c), Some(&server)));
+    let mut failed = Vec::new();
+    for seed in &seeds {
+        let mut exam = Exam::new(
+            &format!("proof-slow-{seed}-{}", std::process::id()),
+            seed,
+            &tickets,
+        )
+        .unwrap();
+        for (n, dir) in dirs.iter().enumerate() {
+            for r in graded(&mut exam, dir).into_iter().filter(|r| !r.passed) {
+                let what = format!(
+                    "{seed}, ticket {}, {}: {}",
+                    r.stage,
+                    ["slow starts", "all three"][n],
+                    r.error.unwrap()
+                );
+                println!("{what}");
+                failed.push(what);
+            }
+        }
+    }
+    println!(
+        "{} seeds, {} tickets, 2 kernels: {} failed",
+        seeds.len(),
+        tickets.len(),
+        failed.len()
+    );
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    dirs.iter().for_each(|d| drop(fs::remove_dir_all(d)));
 }
