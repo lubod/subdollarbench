@@ -1483,8 +1483,12 @@ Operator, 2026-12-29: "ano", after 11, 11 and 9 of 11 points in phases 1-2 (#69)
   (14 of 14), mistral 3 of 3 (14 of 14), luna 3 of 3 (12 of 14). No harness fault.
   Billed in phase 3: $0.23, $0.38 and $0.19; the whole pilot $1.94. Each model needed one
   repair round, on ticket 12.
-- **No score is changed.** Every failed check of the nine runs was read, and each is the
-  model's own. The two test weaknesses below took no point from anybody.
+- **No score is changed.** Every failed check of the nine runs was read. **One was our
+  test's fault** (corrected the same day; this entry first called all of them the models'
+  own): in phase 2, at 07:55 UTC, luna failed ticket 5 with a kernel that kept every
+  promise. Its turns take 10 ms, which no ticket forbids, and 33 `sched_yield`s beside a
+  busy program made one line late. That cost luna a repair round ($0.013) and no point.
+  All other failures are the models' own; the weaknesses below took no point either.
 - **Luna's point for ticket 12 was luck.** Its kernel starts a group of programs with only
   the program counter and the stack pointer restored (`enter_user`), so a file server that
   was interrupted goes on with wrong registers and returns wrong bytes. The first check
@@ -1497,7 +1501,7 @@ Operator, 2026-12-29: "ano", after 11, 11 and 9 of 11 points in phases 1-2 (#69)
   within ticket 5's limit. Ticket 8 has the same assumption (`src/os/cases.rs:512`).
 - **Free regrade of the finished kernels**, six new seeds, tickets 0-13: deepseek 84 of
   84; mistral 83 of 84 (the case above); luna loses 7 and 9 every time and 12 twice.
-- **#53's condition is met in part:** the failures are the models' own, and luna is
+- **#53's condition is met in part:** all failures but one are the models' own, and luna is
   behind, but deepseek and mistral both have every point, so the ladder has no room left
   to rank them.
 - **No paid sdb-os run until both weaknesses are fixed** (draft round 154). That changes
