@@ -508,7 +508,7 @@ fn missed(ticket: u32, bugs: &[Bug]) -> Vec<&'static str> {
             &[ticket],
         )
         .unwrap();
-        exam.lab.boot_seconds = if ticket == 17 { 6 } else { 3 };
+        exam.lab.boot_seconds = if ticket > 16 { 6 } else { 3 };
         for (bug, good, bad, _) in bugs.iter().filter(|b| b.3 == ticket) {
             let dir = changed(good, bad);
             let r = graded(&mut exam, &dir).remove(0);
@@ -544,6 +544,7 @@ fn r143_o4_the_planted_bugs_apply() {
         .chain(&KEEPING)
         .chain(&POWER)
         .chain(&BACK)
+        .chain(&HOSTILE)
         .copied()
     {
         if source.matches(good).count() != 1 {
@@ -889,11 +890,9 @@ fn r145_m1_messages_have_a_twin_and_wrong_calls_an_answer() {
     for ticket in 1..cases::TITLES.len() as u32 {
         for p in cases(ticket, "twin").into_iter().flat_map(|c| c.programs) {
             let twin = p.source.contains(programs::TALKS);
-            assert_eq!(
-                twin,
-                matches!(ticket, 8 | 10 | 11 | 14 | 16 | 17),
-                "ticket {ticket}"
-            );
+            let some = matches!(ticket, 8 | 10 | 11 | 14 | 16 | 17);
+            // Ticket 18: only the hostile ones.
+            assert!(twin == some || ticket == 18, "ticket {ticket}");
         }
     }
 }
@@ -1961,4 +1960,42 @@ fn r156_e2_proof_a_server_may_end_by_itself() {
         let _ = fs::remove_dir_all(&dir);
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// R157 H1: kernels and file servers that ticket 18 must catch.
+const HOSTILE: [Bug; 13] = [
+    ("no memory gives signal 11", "need) => { stop(\"killed\", 9)", "need) => { stop(\"killed\", 11)", 18),
+    ("no memory stops the kernel", "*s & need == need { *s = page()? >>", "*s & need == need { *s = page().unwrap() >>", 18),
+    ("the first program ends for the hog", "need) => { stop(\"killed\", 9)", "need) => { end(unsafe { (0..MAX).find(|&i| !PROCS[i].server && !matches!(PROCS[i].state, State::Free | State::Dead(_))).unwrap() }, \"killed\", 9)", 18),
+    ("a copy that fails keeps its pages", "if !copy_space(p.root, root, 2) { drop_space(root, 2); return -12 }", "if !copy_space(p.root, root, 2) { return -12 }", 18),
+    ("no place for a program stops the kernel", "State::Free) else { return -11 };", "State::Free) else { panic!(\"no place\") };", 18),
+    ("page tables are never free again", "else { free(p) } } } free(t) }", "else { free(p) } } } if level == 2 { free(t) } }", 18),
+    ("an answer waits", "        _ if p.f[17] == 508 => Some(-11),\n", "", 18),
+    ("the kernel uses the program's stack", "let mut again = true; let at: usize;", "if user(p.root, p.f[2].wrapping_sub(8), W).is_none() { panic!(\"no stack\") } let mut again = true; let at: usize;", 18),
+    ("find believes any number", "504 => if a0 < 1 || a0 > 3 { -22 }", "504 => if a0 < 1 { -22 }", 18),
+    ("munmap believes any length", "{ if at & 4095 != 0 || len >= 1 << 38 || at >= 1 << 38 { None }", "{ if at & 4095 != 0 { None }", 18),
+    ("the file server waits for the deaf", "const ANSWER: usize = 508;", "const ANSWER: usize = 500;", 18),
+    ("the file server ends at a short message", "if got < 32 { continue }\n        let [op, a, b, c]", "if got < 32 { sys(93, [3, 0, 0, 0]); }\n        let [op, a, b, c]", 18),
+    ("the file server believes any file number", "let known = a < FILES", "let a = a % FILES; let known = a < FILES", 18),
+];
+
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h1_proof_the_reference_passes_18() {
+    passes(&[18]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h1_proof_bugs_of_ticket_18_first() {
+    none_missed(18, &HOSTILE[..7]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h1_proof_bugs_of_ticket_18_second() {
+    none_missed(18, &HOSTILE[7..]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h1_proof_linux_agrees_with_itself() {
+    agrees(&[18]);
 }

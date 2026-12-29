@@ -23,6 +23,8 @@ const SERVER_MAX: u64 = 4 << 20;
 const SERVER: &str = include_str!("../../campaigns/sdb-os/reference/servers/files.rs");
 /// The harness's own disk driver: the reference's.
 const DRIVER: &str = include_str!("../../campaigns/sdb-os/reference/servers/disk.rs");
+/// Ticket 18 brings the call that does not wait; before it a server uses `send`.
+const ANSWERS: [&str; 2] = ["const ANSWER: usize = 508;", "const ANSWER: usize = 500;"];
 const HOLDS_NOTHING: &str = "const FIRST: &[(&str, usize, usize)] = &[];";
 /// The largest source file, and the most files, copied from `src/`.
 const SOURCE_MAX: u64 = 4 << 20;
@@ -250,9 +252,11 @@ impl Lab {
                 let ids = programs(cases).filter(|p| p.1 == (t, c)).map(|p| p.0);
                 if let Some(Server::Ours(held)) = &case.server {
                     let held = format!("const FIRST: &[(&str, usize, usize)] = &{held:?};");
+                    let answer = ANSWERS[usize::from(*ticket < 18)];
+                    let server = SERVER.replace(HOLDS_NOTHING, &held);
                     self.put(
                         &format!("programs/files.{ticket}-{c}.rs"),
-                        SERVER.replace(HOLDS_NOTHING, &held).as_bytes(),
+                        server.replace(ANSWERS[0], answer).as_bytes(),
                     )?;
                 }
                 if case.disk.as_ref().is_some_and(|d| d.ours) {

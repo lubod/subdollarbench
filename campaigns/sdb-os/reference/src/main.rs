@@ -1,7 +1,8 @@
-//! Reference microkernel, tickets 0-14: the bundle, programs in user mode, page
+//! Reference microkernel, tickets 0-18: the bundle, programs in user mode, page
 //! tables, checked calls, a timer that shares the processor, sleeping, copies
 //! of a program, memory on request, messages, shared memory, a console and a
-//! file server that are programs, pipes, a disk whose driver is a program.
+//! file server that are programs, pipes, a disk whose driver is a program,
+//! servers that start again, and no panic when a program takes all there is.
 #![no_std]
 #![no_main]
 use core::arch::{asm, global_asm};
@@ -75,6 +76,8 @@ fn user(root: usize, va: usize, need: usize) -> Option<usize> {
     if va >= 1 << 38 { return None } let s = slot(root, va, false)?;
     unsafe { if *s & (V | HELD | ASKED) == ASKED && *s & need == need { *s = page()? >> 12 << 10 | *s | V | U | AD } } let e = unsafe { *s };
     if e & (V | U | need) == V | U | need { Some((e >> 10 << 12) + (va & 4095)) } else { None } }
+/// Whether the program may touch this and only the memory for it is missing.
+fn starved(root: usize, va: usize, need: usize) -> bool { va < 1 << 38 && slot(root, va, false).is_some_and(|s| unsafe { *s & (V | HELD | ASKED) == ASKED && *s & need == need }) }
 /// The page table while no program is chosen: the devices stay in sight.
 static mut KERNEL: usize = 0;
 fn space() -> Option<usize> { let root = page()?; unsafe { *(root as *mut usize).add(2) = 0x8000_0000usize >> 12 << 10 | V | R | W | X | AD; *(root as *mut usize).add(3) = V | R | W | AD } Some(root) }
@@ -146,7 +149,8 @@ const TOP: usize = 0x3f_ffff_f000; const STACK: usize = 1 << 20;
 fn load(name: &'static str) -> Result<Proc, &'static str> {
     let b = find(name).ok_or("not found")?; let a = b.as_ptr() as usize;
     if b.len() < 64 || &b[..5] != b"\x7fELF\x02" || r16(a + 18) != 243 || r16(a + 16) != 2 { return Err("not a program") }
-    let root = space().ok_or("no memory")?;
+    let root = space().ok_or("no memory")?; let p = fill(name, b, root); if p.is_err() { drop_space(root, 2) } p }
+fn fill(name: &'static str, b: &'static [u8], root: usize) -> Result<Proc, &'static str> { let a = b.as_ptr() as usize;
     let (ph, n) = (r64(a + 32), r16(a + 56));
     for i in 0..n { let p = a + ph + i * 56; if r32(p) != 1 { continue }
         let (fl, o, va, fs, ms) = (r32(p + 4), r64(p + 8), r64(p + 16), r64(p + 32), r64(p + 40));
@@ -214,12 +218,13 @@ fn deliver(s: usize, r: usize) { unsafe { let (from, to) = (PROCS[s], PROCS[r]);
     if to.ask.op == 0 && to.f[17] == 501 && to.f[13] != 0 { to_user(to.root, to.f[13], &from.pid.to_le_bytes()); }
     if to.ask.op != 0 { answered(r) } else { PROCS[r].f[10] = len; PROCS[r].state = State::Ready }
     if from.ask.op != 0 || from.f[17] == 502 { PROCS[s].state = State::Receive(to.pid as isize) } else { PROCS[s].f[10] = 0; PROCS[s].state = State::Ready } } }
-/// `Some(result)`, or `None` when the program has to wait.
+/// `Some(result)`, or `None` when the program has to wait. 508 never waits.
 fn send(p: Proc) -> Option<isize> { unsafe { let (to, call) = (p.f[10] as isize, p.f[17] == 502);
     if p.f[12] > 4096 { return Some(-90) }
     if !own(p.root, p.f[11], p.f[12], R) || call && !own(p.root, p.f[13], p.f[14], W) { return Some(-14) }
     if to == p.pid as isize { return Some(-35) } let Some(r) = alive(to) else { return Some(-3) };
     match PROCS[r].state { State::Receive(from) if from == -1 || from == p.pid as isize => { deliver(CUR, r); if call { None } else { Some(0) } }
+        _ if p.f[17] == 508 => Some(-11),
         _ => { TURN += 1; PROCS[CUR].state = State::Send(to as usize, TURN); None } } } }
 fn receive(p: Proc) -> Option<isize> { unsafe { let from = p.f[10] as isize;
     if !own(p.root, p.f[11], p.f[12], W) || p.f[13] != 0 && !own(p.root, p.f[13], 8, W) { return Some(-14) }
@@ -376,7 +381,7 @@ fn call(p: &mut Proc) -> bool { let (a0, a1, a2) = (p.f[10], p.f[11], p.f[12]); 
         115 => if a0 > 1 || a1 != 0 { -22 } else { match (from_user(p.root, a2), from_user(p.root, a2.wrapping_add(8))) { (Some(s), Some(n)) => {
             if (s as isize) < 0 || n >= 1_000_000_000 { -22 } else { p.f[10] = 0;
                 p.state = State::Sleep(time().saturating_add(s.saturating_mul(10_000_000)).saturating_add(n.div_ceil(100) + 1)); return true } } _ => -14 } },
-        500 | 502 => match send(*p) { Some(r) => r, None => return true }, 501 => match receive(*p) { Some(r) => r, None => return true },
+        500 | 502 | 508 => match send(*p) { Some(r) => r, None => return true }, 501 => match receive(*p) { Some(r) => r, None => return true },
         172 => p.pid as isize, 173 => p.parent as isize,
         220 => if a0 != 17 || a1 != 0 { -22 } else { fork(p) },
         260 => { match unsafe { reap(CUR, a0 as isize, a1) } { Some(r) => r, None if a2 & 1 != 0 => 0, None => { p.state = State::Wait(a0 as isize, a1); return true } } }
@@ -385,7 +390,8 @@ fn call(p: &mut Proc) -> bool { let (a0, a1, a2) = (p.f[10], p.f[11], p.f[12]); 
 #[no_mangle] extern "C" fn on_trap(_f: *mut usize) -> ! { let (cause, status): (usize, usize); unsafe { asm!("csrr {}, scause", "csrr {}, sstatus", out(reg) cause, out(reg) status) }
     if status & 0x100 != 0 { let (e, v): (usize, usize); unsafe { asm!("csrr {}, sepc", "csrr {}, stval", out(reg) e, out(reg) v) } panic!("trap {} at {:x} value {:x}", cause, e, v) }
     let p = unsafe { &mut *core::ptr::addr_of_mut!(PROCS[CUR]) }; let mut again = true; let at: usize; unsafe { asm!("csrr {}, stval", out(reg) at) }
-    match cause { 12 | 13 | 15 if user(p.root, at, match cause { 12 => X, 13 => R, _ => W }).is_some() => {} 0x8000_0000_0000_0005 => { tick(); again = false } 0x8000_0000_0000_0009 => { interrupted(); again = false } 8 => again = !call(p), 2 => { stop("killed", 4); again = false } 3 => { stop("killed", 5); again = false } _ => { stop("killed", 11); again = false } }
+    let need = match cause { 12 => X, 13 => R, _ => W };
+    match cause { 12 | 13 | 15 if user(p.root, at, need).is_some() => {} 12 | 13 | 15 if starved(p.root, at, need) => { stop("killed", 9); again = false } 0x8000_0000_0000_0005 => { tick(); again = false } 0x8000_0000_0000_0009 => { interrupted(); again = false } 8 => again = !call(p), 2 => { stop("killed", 4); again = false } 3 => { stop("killed", 5); again = false } _ => { stop("killed", 11); again = false } }
     if again { unsafe { enter(p.f.as_ptr(), 8 << 60 | p.root >> 12) } } next() }
 
 // ---- init: `list`, `run a`, `together a b c`, `server a`, `keep a` ----

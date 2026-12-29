@@ -264,6 +264,96 @@ pub enum Blocks {
     },
 }
 
+/// Ticket 18: a program that takes what it can get, or sends nonsense
+/// (`lab/messages.rs`). Nobody else may notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Hostile {
+    /// `rounds` times: `k` children use the pages of an area of `len` bytes,
+    /// more than there are, until the kernel ends them.
+    Hogs {
+        k: u64,
+        rounds: u64,
+        len: u64,
+    },
+    /// The program itself does so.
+    Hog(u64),
+    /// Uses one page of every 2 MiB: most of the memory goes to page tables.
+    Sparse(u64),
+    Bomb,
+    Tree {
+        width: u64,
+        depth: u64,
+    },
+    /// A child with this many bytes, and more each time, starts others until
+    /// there is no room, 5 times.
+    Fat(u64),
+    Fuzz {
+        count: u64,
+        seed: u64,
+    },
+    /// Children send the file server messages that are none, while another one
+    /// uses a file.
+    Flood {
+        k: u64,
+        count: u64,
+        name: String,
+        seed: u64,
+    },
+    /// A child asks the file server and never listens.
+    Deaf {
+        k: u64,
+        name: String,
+        seed: u64,
+    },
+    /// Computes and calls with this number in `sp`.
+    Stack(u64),
+    Hoard {
+        k: u64,
+        name: String,
+    },
+}
+
+impl Hostile {
+    fn story(&self) -> String {
+        match self {
+            Hostile::Hogs { k, rounds, len } => format!("maps {len} bytes; {rounds} times {k} children then use page after page of them, until the kernel ends them with signal 9"),
+            Hostile::Hog(len) => format!("maps {len} bytes and uses page after page, until the kernel ends it with signal 9"),
+            Hostile::Sparse(len) => format!("a child maps {len} bytes again and again and uses one page of every 2 MiB, until it gets an error or is ended"),
+            Hostile::Bomb => "starts up to 200 children that sleep, until `clone` gives an error (-11 or -12), and waits for all".into(),
+            Hostile::Tree { width, depth } => format!("starts a tree of programs, {width} from each, {depth} levels deep; a `clone` may give an error"),
+            Hostile::Fat(len) => format!("a child uses {len} bytes; five times it uses a quarter more, starts up to 8 children of its own, until `clone` gives -11 or -12, and waits for them"),
+            Hostile::Fuzz { count, .. } => format!("a child closes all its files and makes {count} calls with senseless arguments"),
+            Hostile::Flood { k, count, name, .. } => format!("{k} children each `send` the file server {count} messages that are none, while another one writes and reads {name}"),
+            Hostile::Deaf { k, name, .. } => format!("{k} children each `send` the file server a read request and then sleep 3 s without listening; meanwhile another one writes and reads {name}, and must be done first"),
+            Hostile::Stack(sp) => format!("computes and calls with sp = {sp:#x}"),
+            Hostile::Hoard { k, name } => format!("{k} children each open {name} until they get an error, and end without closing"),
+        }
+    }
+
+    fn code(&self) -> String {
+        match self {
+            Hostile::Hogs { k, rounds, len } => format!("hogs(&mut o, {k}, {rounds}, {len});"),
+            Hostile::Hog(len) => format!("o.s(b\"now\").end(); hog({len});"),
+            Hostile::Sparse(len) => format!("sparse_hog(&mut o, {len});"),
+            Hostile::Bomb => "bomb(&mut o);".into(),
+            Hostile::Tree { width, depth } => format!("bush(&mut o, {width}, {depth});"),
+            Hostile::Fat(len) => format!("fat(&mut o, {len});"),
+            Hostile::Fuzz { count, seed } => format!("fuzz(&mut o, {count}, {seed});"),
+            Hostile::Flood {
+                k,
+                count,
+                name,
+                seed,
+            } => format!("flood(&mut o, {k}, {count}, b\"{name}\\0\", {seed});"),
+            Hostile::Deaf { k, name, seed } => {
+                format!("deaf(&mut o, {k}, b\"{name}\\0\", {seed});")
+            }
+            Hostile::Stack(sp) => format!("odd_stack(&mut o, {sp});"),
+            Hostile::Hoard { k, name } => format!("hoard(&mut o, {k}, b\"{name}\\0\");"),
+        }
+    }
+}
+
 /// The calls of ticket 14 that must give an error, as `bad_sectors` numbers them.
 pub const BAD_SECTORS: [&str; 13] = [
     "a read of 0 sectors",
@@ -507,6 +597,9 @@ pub enum Step {
     },
     /// Ends itself.
     Fall,
+    Hostile(Hostile),
+    /// Uses every page of its data and bss, and 180 KiB of stack.
+    Touch,
     /// Ticket 12: one call on the open file in `slot`.
     Open {
         slot: u64,
@@ -930,6 +1023,8 @@ impl Step {
             Step::Blocks(b) => b.story(),
             Step::Clear(names) => format!("removes {}, those that are there", names.join(", ")),
             Step::State(_) => String::new(),
+            Step::Hostile(h) => h.story(),
+            Step::Touch => "uses every page of its data and 180 KiB of its stack".into(),
             Step::Strikes(list) => format!("ends {}", strikes_say(list)),
             Step::Storm { names, each, list, .. } => format!(
                 "starts {} children that each write and read back {each} times up to 6000 bytes in a file of their own ({}), and meanwhile ends {}",
@@ -1087,6 +1182,8 @@ impl Step {
             Step::Look(names) => format!("look(&mut o, &[{}]); o.end();", strings(names)),
             Step::Clear(names) => format!("cleared(&mut o, &[{}]);", strings(names)),
             Step::State(names) => format!("state(&mut o, &[{}]);", strings(names)),
+            Step::Hostile(h) => h.code(),
+            Step::Touch => "let a = addr_of_mut!(WORDS) as usize; let b = data(); deep(600, 1); o.s(b\"touched \").d(touched(a, b + ZEROS)).end();".into(),
             Step::Strikes(list) => format!("strikes(&mut o, &{list:?});"),
             Step::Storm { names, each, list, seed } => format!("storm(&mut o, &[{}], {each}, &{list:?}, {seed});", strings(names)),
             Step::Slay { kind, us, name } => format!("slay(&mut o, {kind}, {us}, b\"{name}\\0\");"),
@@ -1169,7 +1266,7 @@ fn source(steps: &[Step], rng: &mut Rng) -> String {
             rng.draw(), rng.draw(), rng.draw(), rng.draw()
         ),
         format!(
-            "static mut ZERO: [u8; {0}] = [0; {0}];\nfn data() -> usize {{ addr_of_mut!(ZERO) as usize }}\nfn zero() -> usize {{ unsafe {{ let z = &mut *addr_of_mut!(ZERO); let n = z.iter().filter(|c| **c != 0).count(); for (i, c) in z.iter_mut().enumerate() {{ *c = i as u8 | 1 }} n }} }}\n",
+            "const ZEROS: usize = {0};\nstatic mut ZERO: [u8; {0}] = [0; {0}];\nfn data() -> usize {{ addr_of_mut!(ZERO) as usize }}\nfn zero() -> usize {{ unsafe {{ let z = &mut *addr_of_mut!(ZERO); let n = z.iter().filter(|c| **c != 0).count(); for (i, c) in z.iter_mut().enumerate() {{ *c = i as u8 | 1 }} n }} }}\n",
             rng.range(5_000, 90_000)
         ),
     ];
@@ -1185,6 +1282,7 @@ fn source(steps: &[Step], rng: &mut Rng) -> String {
                 | Step::Storm { .. }
                 | Step::Slay { .. }
                 | Step::Cull { .. }
+                | Step::Hostile(_)
         )
     };
     let messages = if steps.iter().any(talks) {

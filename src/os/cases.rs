@@ -2,8 +2,8 @@
 //! containers are in `lab.rs`.
 
 use super::programs::{
-    Blocks, Flow, Message, Needs, Program, Ptr, Rng, Step, Wrong, BAD_FILES, BAD_KILLS, BAD_MAPS,
-    BAD_PIPES, BAD_SECTORS, BAD_WRITES, VICTIMS, WRONG_CALLS,
+    Blocks, Flow, Hostile, Message, Needs, Program, Ptr, Rng, Step, Wrong, BAD_FILES, BAD_KILLS,
+    BAD_MAPS, BAD_PIPES, BAD_SECTORS, BAD_WRITES, VICTIMS, WRONG_CALLS,
 };
 
 /// Boots per ticket in one verification.
@@ -22,7 +22,7 @@ pub fn boots(ticket: u32) -> usize {
 pub const READY: &str = "sdb-os: ready";
 
 /// The tickets that exist so far.
-pub const TITLES: [&str; 18] = [
+pub const TITLES: [&str; 19] = [
     "Boot and list the bundle",
     "Run programs one after the other",
     "A wrong access stops only its program",
@@ -41,6 +41,7 @@ pub const TITLES: [&str; 18] = [
     "Files that stay",
     "The power goes",
     "A server that is killed comes back",
+    "Hostile programs",
 ];
 
 #[derive(Debug, Clone)]
@@ -939,6 +940,111 @@ fn striker(rng: &mut Rng, folders: &mut [Folder], long: bool, turn: usize) -> Ve
     steps
 }
 
+/// Ticket 18: one thing a hostile program does. `turn` goes through the kinds.
+fn attack(rng: &mut Rng, folder: &Folder, turn: usize) -> Step {
+    let name = format!("{}w", folder.spare);
+    let seed = rng.draw() | 1;
+    Step::Hostile(match turn % 10 {
+        0 => Hostile::Hogs {
+            k: rng.range(1, 3),
+            rounds: rng.range(1, 2),
+            len: rng.range(130, 256) << 20,
+        },
+        1 => Hostile::Deaf {
+            k: rng.range(1, 3),
+            name,
+            seed,
+        },
+        2 => Hostile::Bomb,
+        3 => Hostile::Fuzz {
+            count: rng.range(1_000, 3_000),
+            seed,
+        },
+        4 => Hostile::Flood {
+            k: rng.range(1, 4),
+            count: rng.range(200, 800),
+            name,
+            seed,
+        },
+        5 => Hostile::Stack(rng.pick(&[
+            0,
+            7,
+            8,
+            0x8020_0000,
+            0x8400_0000,
+            1 << 38,
+            (1 << 63) + 5,
+            0u64.wrapping_sub(8),
+        ])),
+        6 => Hostile::Tree {
+            width: rng.range(2, 3),
+            depth: rng.range(3, 4),
+        },
+        7 => Hostile::Hoard {
+            k: rng.range(3, 6),
+            name,
+        },
+        8 => Hostile::Sparse(1 << 30),
+        _ => Hostile::Fat(rng.range(8, 12) << 20),
+    })
+}
+
+/// Ticket 18: a program of ticket 12 that is hostile between its calls. In the
+/// end it looks whether there is as much memory as before.
+fn besieged(
+    rng: &mut Rng,
+    folder: &mut Folder,
+    held: &[(String, u64, u64)],
+    turn: usize,
+) -> Vec<Step> {
+    let mut steps = filer(rng, folder, held);
+    for i in 0..4 {
+        let at = rng.range(1, steps.len() as u64) as usize;
+        steps.insert(at, attack(rng, folder, turn * 4 + i));
+    }
+    steps.push(Step::Remove(format!("{}w", folder.spare)));
+    steps.push(Step::Churn {
+        len: 32 << 20,
+        times: 2,
+    });
+    if rng.range(0, 2) == 0 {
+        steps.push(Step::Hostile(Hostile::Hog(rng.range(130, 256) << 20)));
+    }
+    steps
+}
+
+/// Ticket 18: takes memory and places while others work. It starts when they
+/// have touched what they use.
+fn siege(rng: &mut Rng, folder: &Folder, n: usize) -> Vec<Step> {
+    let mut steps = vec![Step::Nap(100)];
+    // Not the hoard: the others open files.
+    let mut kinds = vec![0, 2, 6, [3, 4, 5][n % 3], 0];
+    rng.shuffle(&mut kinds);
+    steps.extend(kinds.into_iter().map(|k| attack(rng, folder, k)));
+    steps
+}
+
+/// Ticket 18: works on files of its own while another program takes everything.
+/// It starts no children and touches no new memory.
+fn witness(rng: &mut Rng, folder: &mut Folder) -> Vec<Step> {
+    let mut slots: Slots = Default::default();
+    let mut steps = vec![Step::Zero, Step::Touch];
+    for _ in 0..rng.range(30, 45) {
+        steps.push(file_call(rng, folder, &mut slots, &Slots::default()));
+        if rng.range(0, 1) == 0 {
+            steps.push(match rng.range(0, 2) {
+                0 => Step::Nap(rng.range(1, 25)),
+                1 => registers(rng),
+                _ => Step::Mix {
+                    rounds: rng.range(50_000, 400_000),
+                    seed: rng.draw(),
+                },
+            });
+        }
+    }
+    steps
+}
+
 /// One call on a file; `parents`: what the parent has open.
 fn file_call(rng: &mut Rng, folder: &mut Folder, slots: &mut Slots, parents: &Slots) -> Step {
     let used: Vec<u64> = (0..6).filter(|i| slots[*i as usize].is_some()).collect();
@@ -1313,6 +1419,7 @@ fn side_by_side(ticket: u32, n: usize) -> bool {
     match ticket {
         6 | 8..=10 | 12..=14 => n > 4,
         15 => matches!(n, 1 | 5 | 7),
+        18 => n > 4,
         _ => false,
     }
 }
@@ -1419,13 +1526,15 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
         let count = match ticket {
             16 => 1,
             17 => rng.range(2, 3),
+            18 if side_by_side => 3,
+            18 => rng.range(2, 4),
             _ => rng.range(2, if side_by_side { 3 } else { 5 }),
         };
         // Ticket 12: programs that run one after the other share the folder; side
         // by side each has names of its own.
         let mut folders: Vec<Folder> = match (ticket, side_by_side) {
-            (12, false) => vec![Folder::new(rng, "", 1)],
-            (12, true) => (0..count as usize)
+            (12 | 18, false) => vec![Folder::new(rng, "", 1)],
+            (12 | 18, true) => (0..count as usize)
                 .map(|i| Folder::new(rng, ["p", "q", "r"][i], count))
                 .collect(),
             // Tickets 15-17: the boots on one disk know each other's names.
@@ -1438,7 +1547,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
                 .collect(),
             _ => Vec::new(),
         };
-        if ticket == 12 && matches!(n, 1 | 6) {
+        if ticket == 12 && matches!(n, 1 | 6) || ticket == 18 && n == 1 {
             let held = rng.range(2, 4) as usize;
             let files = folders[0].names.iter_mut().take(held).map(|f| {
                 let size = rng.range(1, 20_000);
@@ -1446,7 +1555,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
                 (f.0.clone(), size, rng.draw() | 1)
             });
             server = Some(Server::Ours(files.collect()));
-        } else if matches!(ticket, 12 | 15..=17) {
+        } else if matches!(ticket, 12 | 15..=18) {
             server = Some(Server::Own);
         }
         for _ in 0..count {
@@ -1507,6 +1616,18 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
                         cut.after = rng.pick(&risks).0;
                     }
                 }
+            } else if ticket == 18 {
+                let held = match &server {
+                    Some(Server::Ours(files)) if all.is_empty() => files.as_slice(),
+                    _ => &[],
+                };
+                let i = all.len();
+                let folder = &mut folders[if side_by_side { i } else { 0 }];
+                steps = match (side_by_side, i) {
+                    (false, _) => besieged(rng, folder, held, n * 4 + i),
+                    (true, 0) => siege(rng, folder, n),
+                    (true, _) => witness(rng, folder),
+                };
             } else if ticket == 17 {
                 let first = all.is_empty();
                 steps = striker(
@@ -1567,7 +1688,10 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
                     steps.push(Step::Access(wrong(rng)));
                 }
             }
-            if !matches!(steps.last(), Some(Step::Reach { .. } | Step::Fall)) {
+            if !matches!(
+                steps.last(),
+                Some(Step::Reach { .. } | Step::Fall | Step::Hostile(Hostile::Hog(_)))
+            ) {
                 steps.push(exit(rng));
             }
             all.push(steps);
