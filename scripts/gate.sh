@@ -23,6 +23,7 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 # (proof-map.sh), shared with flake-bar.sh.
 . scripts/graded-filter.sh
 . scripts/proof-map.sh
+. scripts/own-target.sh
 
 fast=0
 ready=0
@@ -68,7 +69,7 @@ scope_self_test() {
     mkdir -p "$repo/scripts" "$repo/src/pipeline" "$repo/src/report" "$repo/docs"
     cp scripts/gate.sh scripts/graded-filter.sh scripts/proof-map.sh \
         scripts/bar-proofs.sh scripts/graded-paths.txt scripts/proof-map.txt \
-        scripts/ready-proofs.txt scripts/live-proofs.sh "$repo/scripts/"
+        scripts/ready-proofs.txt scripts/live-proofs.sh scripts/own-target.sh "$repo/scripts/"
     printf 'pub const RULES_VERSION: &str = "2026-10-19.45";\n' >"$repo/src/report/rules.rs"
     : >"$repo/src/pipeline.rs"
     : >"$repo/src/pipeline/tests.rs"
@@ -130,6 +131,24 @@ scope_self_test() {
     fi
     echo "[self-test] full and partial ready selections pick the right path"
 
+    # R155 D3: a build folder of another checkout is refused, however it is named.
+    mkdir -p "$dir/other/target"
+    (cd "$repo" && unset CARGO_TARGET_DIR && own_target) || {
+        echo "[self-test] a build folder of its own was refused" >&2
+        return 1
+    }
+    ln -s "$dir/other/target" "$repo/target"
+    if (cd "$repo" && unset CARGO_TARGET_DIR && own_target) 2>/dev/null; then
+        echo "[self-test] a link to another checkout's build folder was taken" >&2
+        return 1
+    fi
+    rm "$repo/target"
+    if (cd "$repo" && CARGO_TARGET_DIR="$dir/other/target" own_target) 2>/dev/null; then
+        echo "[self-test] another checkout's CARGO_TARGET_DIR was taken" >&2
+        return 1
+    fi
+    echo "[self-test] a shared build folder is refused"
+
     echo "RESULT: PASS (gate scope self-test)"
 }
 
@@ -179,6 +198,7 @@ if [[ "${SDB_GATE_SCOPE_ONLY:-0}" == "1" ]]; then
     echo "scope:   $scope"
     exit 0
 fi
+own_target || exit 1
 if [[ $ready -eq 1 && $rules_bumped -eq 1 ]]; then
     echo "[gate] FATAL: RULES_VERSION changed; --ready cannot substitute for the full gate" >&2
     exit 1
