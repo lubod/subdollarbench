@@ -1582,7 +1582,7 @@ fn r154_f2_proof_a_repair_is_checked_on_the_failed_boot() {
     let second = error(check(&dir, "first-repair1")).expect("passed by luck");
     println!("{second}");
     assert!(
-        second.starts_with("boot 5 of 8 of an earlier check, which failed then too: "),
+        second.starts_with("boot 5 of 8 of an earlier check: "),
         "{second}"
     );
     // A repaired kernel passes both.
