@@ -48,7 +48,7 @@ A test never makes two of these mistakes in one call.
 does 2 to 4 of these: starts a server, calls it up to 12 times and ends it with an
 empty message; the same with a server that asks a second server before it
 answers; lets 2 to 4 children call one server; lets children send at different
-times (40 ms apart) and takes their messages late, in the order of their waiting
+times (200 ms apart) and takes their messages late, in the order of their waiting
 or by number; receives into a buffer that is too small; tries 3 to 6 calls from
 the error table and then calls the same server properly.
 

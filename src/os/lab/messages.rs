@@ -108,9 +108,9 @@ pub fn clients(o: &mut Line, k: usize, m: usize, v: usize) {
 pub fn queue(o: &mut Line, naps: &[usize], late: usize, order: &[usize], v: usize) {
     let k = naps.len(); o.s(b"queue");
     #[cfg(not(twin))]
-    { let mut p = [0isize; 8]; let me = sys(172, 0, 0, 0);
-      for i in 0..k { p[i] = fork(); if p[i] == 0 { nap(0, naps[i] as isize * 1_000_000); let n = letter(0, i, v); let r = send(me, place(0), n); fill(place(0), n, 3); sys(93, -r as usize & 255, 0, 0); } }
-      nap(0, late as isize * 1_000_000); let mut who = 0;
+    { let mut p = [0isize; 8]; let me = sys(172, 0, 0, 0); let from = clock();
+      for i in 0..k { p[i] = fork(); if p[i] == 0 { until(from, naps[i]); let n = letter(0, i, v); let r = send(me, place(0), n); fill(place(0), n, 3); sys(93, -r as usize & 255, 0, 0); } }
+      until(from, late); let mut who = 0;
       for j in 0..k { let n = receive(if order.is_empty() { -1 } else { p[order[j]] }, place(8192), 4096, &mut who); tell(o, p[..k].iter().position(|q| *q == who).unwrap_or(99), n); }
       for i in 0..k { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); } }
     #[cfg(twin)]
@@ -176,13 +176,14 @@ pub fn gone(o: &mut Line, kind: usize, how: usize) {
     o.end();
 }
 /// Several programs wait for one that fails: some to be heard, and with `take`
-/// one that was heard and waits for its answer.
+/// one that was heard and waits for its answer: the first, which calls. (One that
+/// only sends is done once it was heard.)
 pub fn abandoned(o: &mut Line, k: usize, take: bool, how: usize) {
     o.s(b"abandoned");
     #[cfg(not(twin))]
-    { let s = fork(); if s == 0 { let mut who = 0; if take { receive(-1, place(0), 4096, &mut who); } nap(0, 80_000_000); fail(how) }
+    { let from = clock(); let s = fork(); if s == 0 { let mut who = 0; if take { receive(-1, place(0), 4096, &mut who); } until(from, 1000); fail(how) }
       let mut p = [0isize; 8];
-      for i in 0..k { p[i] = fork(); if p[i] == 0 { nap(0, i as isize * 5_000_000); let r = if i % 2 == 0 { call(s, place(0), 9, place(8192), 4096) } else { send(s, place(0), 9) }; sys(93, -r as usize & 255, 0, 0); } }
+      for i in 0..k { p[i] = fork(); if p[i] == 0 { until(from, 600 + 200 * (i > 0) as usize); let r = if i % 2 == 0 { call(s, place(0), 9, place(8192), 4096) } else { send(s, place(0), 9) }; sys(93, -r as usize & 255, 0, 0); } }
       for i in 0..k { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); }
       let (_, e) = wait(s, 0); o.s(b", "); ended(o, e); }
     #[cfg(twin)]
@@ -223,7 +224,7 @@ fn goodbye(me: &[u8]) { unsafe { let c = &*addr_of_mut!(CON); if !c.quiet { retu
 fn console(me: &[u8], parent: isize, how: usize) -> ! { unsafe {
     let ear = addr_of_mut!(EAR) as usize; let mut who = 0;
     let r = [sys(503, 1, 0, 0)]; send(parent, r.as_ptr() as usize, 8);
-    if how != SOUND { nap(0, 60_000_000); }
+    if how != SOUND { nap(1, 200_000_000); }
     loop {
         let n = receive(-1, black_box(ear), 4096, &mut who);
         if n <= 0 { goodbye(me); sys(93, if n == 0 { (*addr_of_mut!(CON)).count & 255 } else { 98 }, 0, 0); }
@@ -292,12 +293,12 @@ pub fn bad_writes(o: &mut Line, me: &[u8], kinds: &[usize], v: usize) {
     fill(place(7), 60, v | 1); let good = write(me, 2, place(7), 60);
     o.s(b"bad writes"); for x in &r[..kinds.len()] { o.s(b" ").d(*x); } o.s(b", good ").d(good); finish(o, me, s); o.end();
 }
-/// The console ends while programs wait for it; then the kernel prints again,
+/// The console ends at the first message, while the others wait for it; then the kernel prints again,
 /// and a new one can take over.
 pub fn fall(o: &mut Line, me: &[u8], k: usize, how: usize, v: usize) {
     let s = begin(me, usize::MAX, false, how); let mut e = [0usize; 8]; let mut last = 0;
     #[cfg(not(twin))]
-    { let mut p = [0isize; 8]; for i in 0..k { p[i] = fork(); if p[i] == 0 { nap(0, i as isize * 10_000_000); fill(place(0), 9, v | 1); bytes(0, 1)[0] = if i == 0 { 0xEE } else { 1 }; sys(93, -sys(64, 1, place(0), 9) as usize & 255, 0, 0); } }
+    { let mut p = [0isize; 8]; let from = clock(); for i in 0..k { p[i] = fork(); if p[i] == 0 { until(from, 600 + 200 * (i > 0) as usize); fill(place(0), 9, v | 1); bytes(0, 1)[0] = if i == 0 { 0xEE } else { 1 }; sys(93, -sys(64, 1, place(0), 9) as usize & 255, 0, 0); } }
       for i in 0..k { e[i] = wait(p[i], 0).1; } last = wait(s.0, 0).1; }
     #[cfg(twin)]
     { e = [5 << 8; 8]; last = [3 << 8, 11, 4, 5][how & 3]; }

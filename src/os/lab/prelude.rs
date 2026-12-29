@@ -57,6 +57,10 @@ pub fn kept(base: u64, rounds: u64) -> u64 { unsafe { registers(addr_of_mut!(KEP
 
 // ---- sleeping ----
 pub fn nap(seconds: isize, nanos: isize) -> isize { let t = [seconds, nanos]; sys6(115, [1, 0, t.as_ptr() as usize, 0, 0, 0]) }
+/// Sleep until `ms` after the moment `from`. Programs that must act one after the
+/// other all count from a moment before the first of them started: a kernel may
+/// take its time to start a program, and that must not change their order.
+pub fn until(from: usize, ms: usize) { let (now, t) = (clock(), from + ms * 1_000_000); if t > now { let d = t - now; nap((d / 1_000_000_000) as isize, (d % 1_000_000_000) as isize); } }
 
 // ---- copies of this program ----
 pub fn sys6(n: usize, a: [usize; 6]) -> isize { let r; unsafe { asm!("ecall", in("a7") n, inlateout("a0") a[0] => r, in("a1") a[1], in("a2") a[2], in("a3") a[3], in("a4") a[4], in("a5") a[5]) } r }
@@ -225,8 +229,8 @@ pub fn records(o: &mut Line, k: usize, each: usize, len: usize, v: usize) {
 }
 /// Children end one after the other; only then the pipe ends.
 pub fn ends(o: &mut Line, naps: &[usize], how: usize) {
-    pipe(8); let mut p = [0isize; 8];
-    for (i, ms) in naps.iter().enumerate() { p[i] = fork(); if p[i] == 0 { shut(8); nap(0, (ms * 1_000_000) as isize); let b = [b'a' + i as u8]; sys(64, fd(9), b.as_ptr() as usize, 1); finish(how); } }
+    pipe(8); let mut p = [0isize; 8]; let from = clock();
+    for (i, ms) in naps.iter().enumerate() { p[i] = fork(); if p[i] == 0 { shut(8); until(from, *ms); let b = [b'a' + i as u8]; sys(64, fd(9), b.as_ptr() as usize, 1); finish(how); } }
     shut(9); o.s(b"ends ");
     loop { let mut b = [0u8]; let r = sys(63, fd(8), b.as_mut_ptr() as usize, 1); if r != 1 { o.s(b" then ").d(r); break } o.s(&black_box(b)); }
     shut(8); for i in 0..naps.len() { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); }

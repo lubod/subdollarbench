@@ -500,7 +500,12 @@ fn changed(from: &str, to: &str) -> PathBuf {
 fn missed(ticket: u32, bugs: &[Bug]) -> Vec<&'static str> {
     let mut missed = Vec::new();
     {
-        let mut exam = Exam::new(&format!("proof-bug{ticket}"), "bugs", &[ticket]).unwrap();
+        let mut exam = Exam::new(
+            &format!("proof-bug{ticket}-{}", std::process::id()),
+            "bugs",
+            &[ticket],
+        )
+        .unwrap();
         exam.lab.boot_seconds = 3;
         for (bug, good, bad, _) in bugs.iter().filter(|b| b.3 == ticket) {
             let dir = changed(good, bad);
@@ -1027,7 +1032,12 @@ fn r153_f1_proof_a_redirect_prints_what_it_read() {
 
 fn passes(tickets: &[u32]) {
     for seed in &seeds(std::env::var("SDB_OS_SEED").ok()) {
-        let mut exam = Exam::new(&format!("proof-{seed}"), seed, tickets).unwrap();
+        let mut exam = Exam::new(
+            &format!("proof-{seed}-{}", std::process::id()),
+            seed,
+            tickets,
+        )
+        .unwrap();
         for r in graded(&mut exam, &reference()) {
             // SDB_OS_KEEP=<folder>: keep everything of the failed run.
             if let (false, Ok(to)) = (r.passed, std::env::var("SDB_OS_KEEP")) {
@@ -1327,4 +1337,235 @@ fn r146_s5_proof_bugs_of_ticket_13_third() {
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r146_s5_proof_linux_agrees_with_itself() {
     agrees(&[11, 12, 13]);
+}
+
+/// R154 F3: kernels that keep every promise of the prompts and are slow where
+/// the prompts promise nothing: starting a program takes 15 ms, a program runs
+/// 10 ms at a time, and the turns go round the other way.
+fn slow() -> [(&'static str, &'static str, &'static str); 3] {
+    [
+        (
+            "a start takes 15 ms",
+            "{ -22 } else { fork(p) },",
+            "{ -22 } else { let t = time() + 150_000; while time() < t { sbi(0x54494D45, 0, t, 0); unsafe { asm!(\"wfi\") } } tick(); fork(p) },",
+        ),
+        ("a turn is 10 ms", "t + 10_000, 0) }", "t + 100_000, 0) }"),
+        (
+            "the turns go round the other way",
+            "for k in 1..=MAX { let i = (CUR + k) % MAX;",
+            "for k in 1..=MAX { let i = (CUR + MAX - k) % MAX;",
+        ),
+    ]
+}
+
+/// The kernel with these places changed, each of which it has once.
+fn planted(changes: &[(&str, &str, &str)]) -> String {
+    let mut kernel = fs::read_to_string(reference().join(SOURCES[0])).unwrap();
+    for (what, from, to) in changes {
+        assert_eq!(kernel.matches(from).count(), 1, "{what}");
+        kernel = kernel.replacen(from, to, 1);
+    }
+    kernel
+}
+
+/// R154 F3: such a kernel loses nothing. `SDB_OS_TICKETS`, `SDB_OS_SEEDS`
+/// (separated by commas): run these instead.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r154_f3_proof_a_slow_start_is_no_fault() {
+    let list = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .map(|v| v.split(',').map(String::from).collect::<Vec<_>>())
+    };
+    let tickets: Vec<u32> = list("SDB_OS_TICKETS")
+        .map_or((0..cases::TITLES.len() as u32).collect(), |v| {
+            v.iter().map(|t| t.parse().unwrap()).collect()
+        });
+    let seeds = list("SDB_OS_SEEDS").unwrap_or_else(|| {
+        vec![
+            "g6".into(),
+            seeds(std::env::var("SDB_OS_SEED").ok())[3].clone(),
+        ]
+    });
+    let server = fs::read_to_string(reference().join(SOURCES[1])).unwrap();
+    let slow = slow();
+    let dirs = [&slow[..1], &slow[..]]
+        .map(|c| workspace(&format!("slow{}", c.len()), &planted(c), Some(&server)));
+    let mut failed = Vec::new();
+    for seed in &seeds {
+        let mut exam = Exam::new(
+            &format!("proof-slow-{seed}-{}", std::process::id()),
+            seed,
+            &tickets,
+        )
+        .unwrap();
+        for (n, dir) in dirs.iter().enumerate() {
+            for r in graded(&mut exam, dir).into_iter().filter(|r| !r.passed) {
+                let what = format!(
+                    "{seed}, ticket {}, {}: {}",
+                    r.stage,
+                    ["slow starts", "all three"][n],
+                    r.error.unwrap()
+                );
+                println!("{what}");
+                failed.push(what);
+            }
+        }
+    }
+    println!(
+        "{} seeds, {} tickets, 2 kernels: {} failed",
+        seeds.len(),
+        tickets.len(),
+        failed.len()
+    );
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    dirs.iter().for_each(|d| drop(fs::remove_dir_all(d)));
+}
+
+/// R154 F1: the harness's file server says so when a kernel lost one of its
+/// registers. Three such kernels, each on both boots with that server, 20 seeds:
+/// starting a program loses the server's saved and temporary registers (the
+/// pilot's luna did that); a message or a turn that ends changes one. The
+/// reference loses none.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r154_f1_proof_a_server_keeps_its_registers() {
+    let lost = [
+        ("nothing", "", ""),
+        (
+            "a start loses the server's registers",
+            "fn start(name: &'static str, server: bool) {",
+            "fn start(name: &'static str, server: bool) { if !server { forget() }",
+        ),
+        (
+            "a message changes s7",
+            "PROCS[CUR].state = State::Receive(from); return None",
+            "PROCS[CUR].f[23] ^= 1; PROCS[CUR].state = State::Receive(from); return None",
+        ),
+        (
+            "a turn changes t4",
+            "=> { tick(); again = false }",
+            "=> { tick(); if p.server { p.f[29] += 1 } again = false }",
+        ),
+    ];
+    let forget = "\nfn forget() { unsafe { for p in PROCS.iter_mut().filter(|p| p.server) { for r in [5, 6, 7, 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] { p.f[r] = 0 } } } }\n";
+    let server = fs::read_to_string(reference().join(SOURCES[1])).unwrap();
+    let mut exam = Exam::new("proof-registers", "r1", &[12]).unwrap();
+    // Boots 2 and 7 have the harness's server.
+    let at = |s: usize, n: usize| Origin {
+        seed: format!("r{s}"),
+        ticket: 12,
+        boot: n,
+    };
+    exam.from = vec![(1..=20).flat_map(|s| [at(s, 1), at(s, 6)]).collect()];
+    let cases: Vec<Case> = exam.from[0]
+        .iter()
+        .map(|o| cases::case(12, &o.seed, o.boot))
+        .collect();
+    exam.work = vec![(12, cases)];
+    for (what, from, to) in lost {
+        let kernel = if from.is_empty() {
+            planted(&[])
+        } else {
+            planted(&[(what, from, to)]) + forget
+        };
+        let dir = workspace("registers", &kernel, Some(&server));
+        let r = graded(&mut exam, &dir).remove(0);
+        let bad = exam.failed.len();
+        println!(
+            "{what}: {bad} of 40 boots failed; {}",
+            r.error
+                .unwrap_or_default()
+                .lines()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(" / ")
+        );
+        assert_eq!(bad, if from.is_empty() { 0 } else { 40 }, "{what}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// R154 F2: boots of an earlier check come first in their own ticket, and the
+/// model is told which check a boot is from.
+#[test]
+fn r154_f2_a_failed_boot_comes_again() {
+    let dir = temp("again");
+    assert!(earlier(&dir).is_empty());
+    let old = |ticket: u32, boot: usize| Origin {
+        seed: "a".into(),
+        ticket,
+        boot,
+    };
+    remember(&dir, vec![old(3, 5), old(1, 2)]);
+    remember(&dir, vec![old(3, 5), old(3, 7)]);
+    assert_eq!(earlier(&dir), [old(3, 5), old(1, 2), old(3, 7)]);
+    assert!(earlier(&dir.join("other")).is_empty());
+    let exam = Exam::with("again", "b", &[2, 3], &earlier(&dir)).unwrap();
+    let count = |t: usize| (exam.work[t].1.len(), exam.from[t].len());
+    assert_eq!((count(0), count(1)), ((8, 8), (10, 10)));
+    let source = |c: &Case| c.programs[0].source.clone();
+    assert_eq!(source(&exam.work[1].1[0]), source(&cases(3, "a")[5]));
+    assert_eq!(source(&exam.work[1].1[1]), source(&cases(3, "a")[7]));
+    assert_eq!(source(&exam.work[1].1[2]), source(&cases(3, "b")[0]));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+struct Kept(std::sync::Mutex<Vec<String>>);
+impl PipelineLogger for Kept {
+    fn log(&self, line: &str) {
+        self.0.lock().unwrap().push(line.to_string());
+    }
+}
+
+/// R154 F2: a kernel whose bug shows in one boot of the first check and in none
+/// of the second does not get the ticket. The bug: one program, by its name,
+/// ends with another code.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r154_f2_proof_a_repair_is_checked_on_the_failed_boot() {
+    let victim = cases(1, "first")[4].programs[0].name.clone();
+    let exit = "93 | 94 => { stop(\"exit\", a0 & 255); return true }";
+    let bug = format!("93 | 94 => {{ let odd = (p.name == \"{victim}\") as usize; stop(\"exit\", a0 & 255 ^ odd); return true }}");
+    let server = fs::read_to_string(reference().join(SOURCES[1])).unwrap();
+    let bad = planted(&[("one program ends wrongly", exit, &bug)]);
+    let (dir, fresh) = (
+        workspace("repair", &bad, Some(&server)),
+        workspace("repair-fresh", &bad, Some(&server)),
+    );
+    let kept = Arc::new(Kept(std::sync::Mutex::new(Vec::new())));
+    let logger: Arc<dyn PipelineLogger> = kept.clone();
+    let run = tokio::runtime::Runtime::new().unwrap();
+    let check = |workdir: &Path, seed: &str| {
+        run.block_on(verify(Job {
+            workdir,
+            run_id: "proof-repair",
+            seed,
+            accepted: Some(&[0, 1]),
+            checked: true,
+            logger: &logger,
+        }))
+    };
+    let error = |o: VerificationOutcome| {
+        assert!(!o.infra_error, "{:?}", kept.0.lock().unwrap());
+        assert!(o.stage_results[0].passed);
+        o.stage_results[1].error.clone()
+    };
+    let first = error(check(&dir, "first")).expect("the bug shows");
+    assert!(first.starts_with("boot 5 of 8: "), "{first}");
+    // The second check alone does not see the bug.
+    assert_eq!(error(check(&fresh, "first-repair1")), None);
+    let second = error(check(&dir, "first-repair1")).expect("passed by luck");
+    println!("{second}");
+    assert!(
+        second.starts_with("boot 5 of 8 of an earlier check, which failed then too: "),
+        "{second}"
+    );
+    // A repaired kernel passes both.
+    fs::write(dir.join(SOURCES[0]), planted(&[])).unwrap();
+    assert_eq!(error(check(&dir, "first-repair2")), None);
+    [dir, fresh]
+        .iter()
+        .for_each(|d| drop(fs::remove_dir_all(d)));
 }

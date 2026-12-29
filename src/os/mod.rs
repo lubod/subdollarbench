@@ -13,8 +13,9 @@ pub mod programs;
 use crate::pipeline::{PipelineLogger, VerificationOutcome};
 use crate::sandbox::docker::{InfraError, SandboxManager};
 use crate::verifier::StageResult;
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// The files the harness writes into the workspace before every ticket. The
@@ -34,7 +35,11 @@ pub mod given {
 
 /// The rules version of sdb-os runs. **Not frozen yet**: nothing graded under
 /// `os.*` is published.
-pub const RULES_VERSION: &str = "os.1";
+/// - os.2 (R154): the harness's file server checks its registers (ticket 12); a
+///   failed boot stays in the later checks of its ticket; no order or time of
+///   tickets 5, 8, 10, 11 and 13 rests on what the prompts don't promise.
+/// - os.1: the pilot of 2026-12-29 (DECISIONS #68-#70).
+pub const RULES_VERSION: &str = "os.2";
 
 /// The image the model works in and the kernel is graded in (`Dockerfile.os`).
 pub const IMAGE: &str = "subdollar-sandbox-os";
@@ -90,26 +95,86 @@ fn rules_violation(workdir: &Path) -> Option<String> {
     None
 }
 
+/// Where a boot comes from: the seed of a check, the ticket, the boot's place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Origin {
+    pub seed: String,
+    pub ticket: u32,
+    pub boot: usize,
+}
+
+/// R154 F2: the boots that failed in the earlier checks of a workspace, for as
+/// long as this process runs. Every check has a new seed, so a kernel with a bug
+/// that one boot in ten shows could fail, change something else and pass.
+static EARLIER: Mutex<Option<HashMap<PathBuf, Vec<Origin>>>> = Mutex::new(None);
+
+fn earlier(workdir: &Path) -> Vec<Origin> {
+    let known = EARLIER.lock().unwrap_or_else(|e| e.into_inner());
+    let known = known.as_ref().and_then(|k| k.get(workdir));
+    known.cloned().unwrap_or_default()
+}
+
+fn remember(workdir: &Path, failed: Vec<Origin>) {
+    let mut known = EARLIER.lock().unwrap_or_else(|e| e.into_inner());
+    let known = known.get_or_insert_with(HashMap::new);
+    let known = known.entry(workdir.to_path_buf()).or_default();
+    for f in failed {
+        if !known.contains(&f) {
+            known.push(f);
+        }
+    }
+}
+
 /// The boots of one seed and Linux's answers to them. The answers are asked
 /// for once, after the first kernel that builds.
 pub struct Exam {
     lab: lab::Lab,
     work: Vec<(u32, Vec<cases::Case>)>,
+    /// Beside each case of `work`.
+    from: Vec<Vec<Origin>>,
+    seed: String,
     answers: Option<Vec<Vec<Vec<cases::Answer>>>>,
+    /// The boots that the last graded workspace failed.
+    pub failed: Vec<Origin>,
 }
 
 impl Exam {
     pub fn new(run_id: &str, seed: &str, tickets: &[u32]) -> Result<Self, InfraError> {
+        Self::with(run_id, seed, tickets, &[])
+    }
+
+    /// `again`: boots of earlier checks, which come first in their tickets.
+    pub fn with(
+        run_id: &str,
+        seed: &str,
+        tickets: &[u32],
+        again: &[Origin],
+    ) -> Result<Self, InfraError> {
         if let Some(t) = tickets.iter().find(|t| **t as usize >= cases::TITLES.len()) {
             return Err(InfraError(format!("ticket {t} has no grader yet")));
         }
+        let from = |ticket: u32| -> Vec<Origin> {
+            let new = (0..cases::CASES).map(|boot| Origin {
+                seed: seed.to_string(),
+                ticket,
+                boot,
+            });
+            let old = again.iter().filter(|o| o.ticket == ticket).cloned();
+            old.chain(new).collect()
+        };
+        let from: Vec<Vec<Origin>> = tickets.iter().map(|t| from(*t)).collect();
+        let case = |o: &Origin| cases::case(o.ticket, &o.seed, o.boot);
         Ok(Self {
             lab: lab::Lab::new(run_id)?,
             work: tickets
                 .iter()
-                .map(|t| (*t, cases::cases(*t, seed)))
+                .zip(&from)
+                .map(|(t, f)| (*t, f.iter().map(case).collect()))
                 .collect(),
+            from,
+            seed: seed.to_string(),
             answers: None,
+            failed: Vec::new(),
         })
     }
 
@@ -138,6 +203,7 @@ impl Exam {
                 return Ok(all(&format!("[RULES] {why}")));
             }
         }
+        self.failed.clear();
         log("[VERIFY] Building the kernel...");
         if let lab::Built::Failed(why) = self.lab.build(workdir)? {
             return Ok(all(&format!("[BUILD] {why}")));
@@ -161,12 +227,21 @@ impl Exam {
                 out.push(result(*ticket, Some(format!("[BUILD] {why}"))));
                 continue;
             }
-            let error = cs.iter().enumerate().find_map(|(c, case)| {
-                let boot = boots[t][c].as_ref()?;
-                cases::judge(case, &answers[t][c], &boot.serial, &boot.ended)
-                    .err()
-                    .map(|e| format!("boot {} of {}: {e}", c + 1, cs.len()))
-            });
+            let mut error = None;
+            for (c, case) in cs.iter().enumerate() {
+                let Some(boot) = &boots[t][c] else { continue };
+                let verdict = cases::judge(case, &answers[t][c], &boot.serial, &boot.ended);
+                let Err(e) = verdict else { continue };
+                let from = &self.from[t][c];
+                let which = if from.seed == self.seed {
+                    ""
+                } else {
+                    " of an earlier check, which failed then too"
+                };
+                let (n, all) = (from.boot + 1, cases::CASES);
+                error = error.or(Some(format!("boot {n} of {all}{which}: {e}")));
+                self.failed.push(from.clone());
+            }
             // Boots are only skipped after one that hung, which is an error.
             if error.is_none() && boots[t].iter().any(Option::is_none) {
                 return Err(InfraError(format!("ticket {ticket}: a boot was skipped")));
@@ -193,8 +268,18 @@ pub async fn verify(job: Job<'_>) -> VerificationOutcome {
     let done = tokio::task::spawn_blocking(move || {
         let lock = crate::grading::acquire(&crate::grading::lock_path())
             .map_err(|e| InfraError(format!("grading lock: {e}")))?;
-        let results =
-            Exam::new(&run_id, &seed, &wanted)?.grade(&workdir, checked, &|l| logger.log(l))?;
+        let again = earlier(&workdir);
+        for o in again.iter().filter(|o| wanted.contains(&o.ticket)) {
+            logger.log(&format!(
+                "[VERIFY] Again: ticket {}, boot {} of seed {}",
+                o.ticket,
+                o.boot + 1,
+                o.seed
+            ));
+        }
+        let mut exam = Exam::with(&run_id, &seed, &wanted, &again)?;
+        let results = exam.grade(&workdir, checked, &|l| logger.log(l))?;
+        remember(&workdir, std::mem::take(&mut exam.failed));
         Ok::<_, InfraError>((lock.wait.as_secs_f64(), results))
     })
     .await
