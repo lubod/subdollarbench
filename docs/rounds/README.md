@@ -155,6 +155,6 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [153](153.md) | A right kernel always passes ticket 13 | merged |
 | [154](154.md) | sdb-os: a lost register is always caught, a slow start never fails | merged |
 | [155](155.md) | sdb-os, tickets 14 and 15: the disk | merged |
-| [156](156.md) | sdb-os, tickets 16 and 17: power cuts, and servers that come back | open |
+| [156](156.md) | sdb-os, tickets 16 and 17: power cuts, and servers that come back | merged |
 | [157](157.md) | sdb-os, tickets 18 and 19: hostile programs, and four processors | open |
 | [158](158.md) | sdb-os, ticket 20: a 3D game | open |
