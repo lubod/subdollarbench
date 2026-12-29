@@ -1506,3 +1506,17 @@ Operator, 2026-12-29: "ano", after 11, 11 and 9 of 11 points in phases 1-2 (#69)
   to rank them.
 - **No paid sdb-os run until both weaknesses are fixed** (draft round 154). That changes
   the grading, so sdb-os goes to `os.2` and these three careers can't be continued.
+
+## 71. sdb-os's proofs run in lanes, and all of them belong to `ready` (2026-12-29)
+
+Operator, 2026-12-29: "ano, zlúč kolá 155–158 a otvor kolo 159", to two proposals.
+
+- **The rule:** a round that changes sdb-os (`src/os/`, `campaigns/sdb-os/`,
+  `Dockerfile.os`) runs every sdb-os proof on the gated commit before `ready`.
+  **Why:** rounds 155 and 156 were `ready` on the fast gate and their new proofs, and three
+  older proofs were broken (R155-1, R156-1). The same full run found that ticket 14 would
+  have failed a kernel that passes ticket 20 (R158-1).
+- **The lanes:** with 64 proofs, 20 passes one at a time take about 20 h. Six at a time
+  take about 4 h, on 12 of the host's 24 cores.
+- **Unchanged:** the limits of #54 beside a cell. The lanes shrink to one by themselves
+  when a cell runs, and the long check still refuses to start beside one.

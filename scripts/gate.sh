@@ -96,6 +96,27 @@ scope_self_test() {
     }
     echo "[self-test] docs-only scopes to fast"
 
+    # R159 L3: a change of sdb-os, its tests included, asks for its proofs.
+    local path
+    for path in src/os/tests.rs campaigns/sdb-os/stages/a/prompt.md Dockerfile.os; do
+        if grep -q 'sdb-os' <<<"$(scope_of)"; then
+            echo "[self-test] sdb-os's proofs were asked for before $path changed" >&2
+            return 1
+        fi
+        mkdir -p "$repo/$(dirname "$path")"
+        echo changed >"$repo/$path"
+        git -C "$repo" add -A
+        git -C "$repo" commit -qm sdb-os
+        out="$(scope_of)"
+        grep -q '^also: .*os-proofs.sh' <<<"$out" || {
+            echo "[self-test] a change of $path did not ask for sdb-os's proofs" >&2
+            printf '%s\n' "$out" >&2
+            return 1
+        }
+        git -C "$repo" reset -q --hard HEAD~1
+    done
+    echo "[self-test] a change of sdb-os asks for its proofs"
+
     mkdir -p "$repo/src/verifier/sql"
     printf 'pub fn x() {}\n' >"$repo/src/verifier/sql/x.rs"
     git -C "$repo" add -A
@@ -192,10 +213,19 @@ else
     scope="fast (no graded path changed since master)"
 fi
 
+# R159 L3: no mode of this gate runs an sdb-os proof, so its PASS alone is not
+# enough after a change of sdb-os (rounds 155 and 156 were `ready` too early).
+os_changed=0
+if [[ -n "$base" && -n "$(git diff --name-only "$base" HEAD -- src/os campaigns/sdb-os Dockerfile.os)" ]]; then
+    os_changed=1
+fi
+os_line="sdb-os changed: \`ready\` also needs scripts/os-proofs.sh --lanes 6 on this commit"
+
 # The self-test above reads the scope without running anything, and the
 # long-test checks below need the tools a fixture does not copy.
 if [[ "${SDB_GATE_SCOPE_ONLY:-0}" == "1" ]]; then
     echo "scope:   $scope"
+    [[ $os_changed == 0 ]] || echo "also:    $os_line"
     exit 0
 fi
 own_target || exit 1
@@ -262,6 +292,7 @@ mode="full"
     echo "tree:    $([[ $dirty == 1 ]] && echo DIRTY || echo clean)"
     echo "mode:    $mode"
     echo "scope:   $scope"
+    [[ $os_changed == 0 ]] || echo "also:    $os_line"
     echo "started: $(date -u +%FT%TZ)"
     echo "rustc:   $(rustc --version)"
 } >"$out"
@@ -376,4 +407,5 @@ if [[ $fail == 0 ]]; then echo "RESULT: PASS" >>"$out"; else echo "RESULT: FAIL"
 
 cat "$out"
 echo "[gate] record: $out"
+[[ $os_changed == 0 ]] || echo "[gate] $os_line"
 exit $fail
