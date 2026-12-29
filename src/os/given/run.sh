@@ -18,8 +18,12 @@ for f in "$@"; do
     fi
     files+=("$f")
 done
+disk=(); idle=off
+[[ -z "${DISK:-}" ]] || idle=on disk=(-global virtio-mmio.force-legacy=false -drive "file=$DISK,format=raw,if=none,id=disk" -device virtio-blk-device,drive=disk,bus=virtio-mmio-bus.0)
+# SMP=4: as many processors, and real time instead of counted instructions.
+cores=(-smp 1 -icount "shift=0,sleep=$idle"); [[ -z "${SMP:-}" ]] || cores=(-smp "$SMP" -accel tcg,thread=multi)
 python3 bundle.py "$out/bundle" "$init" "${files[@]}"
-timeout "${SECONDS_MAX:-10}" qemu-system-riscv64 -machine virt -m 128M -smp 1 \
-    -display none -serial stdio -monitor none -bios default -icount shift=0,sleep=off \
+timeout "${SECONDS_MAX:-10}" qemu-system-riscv64 -machine virt -m 128M "${cores[@]}" \
+    -display none -serial stdio -monitor none -bios default \
     -kernel "target/$T/release/kernel" \
-    -device "loader,file=$out/bundle,addr=0x84000000,force-raw=on" </dev/null
+    -device "loader,file=$out/bundle,addr=0x84000000,force-raw=on" "${disk[@]}" </dev/null

@@ -1,5 +1,7 @@
-//! The reference file server (ticket 12). The harness's own `files` program is
-//! this file with some files in FIRST.
+//! The reference file server (tickets 12, 15). The harness's own `files` program
+//! is this file with some files in FIRST. With a disk (`find(3)`) every change is
+//! on it before the answer: new data goes to pages that nothing uses yet, then one
+//! record of the file, in the older one of its two places, makes it true.
 #![no_std]
 #![no_main]
 #![allow(static_mut_refs)]
@@ -50,31 +52,63 @@ fn checked(n: usize, a: [usize; 4], rounds: usize) -> isize { unsafe {
 const FIRST: &[(&str, usize, usize)] = &[];
 const PAGE: usize = 4096; const PAGES: usize = 1100; const FILES: usize = 64; const LARGEST: usize = 1 << 20;
 const NONE: u16 = u16::MAX;
-#[derive(Clone, Copy)] struct File { name: [u8; 61], long: usize, size: usize, pages: [u16; LARGEST / PAGE] }
-/// `long` 0: no file.
-static mut TABLE: [File; FILES] = [File { name: [0; 61], long: 0, size: 0, pages: [NONE; LARGEST / PAGE] }; FILES];
+/// The call that answers: 508 does not wait for a program that does not listen.
+const ANSWER: usize = 508;
+/// `long` 0: no file. `turn`: how often its record was written.
+#[repr(C)] #[derive(Clone, Copy)] struct File { turn: u64, name: [u8; 64], long: usize, size: usize, pages: [u16; LARGEST / PAGE], check: u64 }
+const NO_FILE: File = File { turn: 0, name: [0; 64], long: 0, size: 0, pages: [NONE; LARGEST / PAGE], check: 0 };
+static mut TABLE: [File; FILES] = [NO_FILE; FILES];
 static mut DATA: [[u8; PAGE]; PAGES] = [[0; PAGE]; PAGES];
 static mut USED: [bool; PAGES] = [false; PAGES];
 static mut ASKED: [u8; 4096] = [0; 4096]; static mut SAID: [u8; 4096] = [0; 4096];
 
 fn find(name: &[u8]) -> Option<usize> { unsafe { TABLE.iter().position(|f| f.long == name.len() && &f.name[..f.long] == name) } }
+// ---- the disk: two places of 2 sectors for each file's record, then the pages ----
+static mut DISK: isize = -3; static mut ASK: [u8; 4096] = [0; 4096]; static mut HEARD: [u8; 4096] = [0; 4096];
+const RECORD: usize = 1024; const PAGES_AT: usize = 256;
+/// Move `len` bytes, whole sectors, between the disk and `at`.
+fn move_all(write: bool, mut sector: usize, mut at: *mut u8, mut len: usize) { unsafe { if DISK < 0 { return }
+    while len > 0 { let n = len.min(4 * 512); let (ask, heard) = (ASK.as_mut_ptr(), HEARD.as_mut_ptr());
+        (ask as *mut [usize; 4]).write_volatile([if write { 64 } else { 63 }, sector, n / 512, 0]); if write { core::ptr::copy_nonoverlapping(at, ask.add(32), n) }
+        let r = call(DISK as usize, ask as usize, if write { 32 + n } else { 32 }, heard as usize);
+        // The driver is gone, and a new one comes: the same request again.
+        if r == -3 { DISK = sys(504, [3, 0, 0, 0]); if DISK > 0 { continue } }
+        if r < 16 || (heard as *const isize).read_volatile() != (n / 512) as isize { sys(93, [2, 0, 0, 0]); }
+        if !write { core::ptr::copy_nonoverlapping(heard.add(16), at, n) }
+        sector += n / 512; at = at.add(n); len -= n } } }
+fn call(to: usize, a: usize, n: usize, b: usize) -> isize { let r; unsafe { asm!("ecall", in("a7") 502, inlateout("a0") to => r, in("a1") a, in("a2") n, in("a3") b, in("a4") 4096) } r }
+fn checksum(f: &File) -> u64 { let b = unsafe { core::slice::from_raw_parts(f as *const File as *const u8, core::mem::size_of::<File>() - 8) }; b.iter().fold(0xcbf29ce484222325, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3)) }
+#[repr(C, align(8))] struct Room([u8; RECORD]);
+/// What the table says about file `n` becomes true on the disk.
+fn commit(n: usize) { unsafe { let f = &mut TABLE[n]; f.turn += 1; f.check = checksum(f); let mut room = Room([0; RECORD]); (room.0.as_mut_ptr() as *mut File).write(*f);
+    move_all(true, n * 4 + (f.turn & 1) as usize * 2, room.0.as_mut_ptr(), RECORD) } }
+/// Find the files of the last time.
+fn load() { unsafe { for n in 0..FILES { for place in 0..2 { let mut room = Room([0; RECORD]); move_all(false, n * 4 + place * 2, room.0.as_mut_ptr(), RECORD); let f = (room.0.as_ptr() as *const File).read();
+            if f.check == checksum(&f) && f.turn > TABLE[n].turn { TABLE[n] = f } }
+        for p in TABLE[n].pages { if p != NONE { USED[p as usize] = true; move_all(false, PAGES_AT + p as usize * 8, DATA[p as usize].as_mut_ptr(), PAGE) } } } } }
+
 /// Give back all its pages.
 fn empty(f: &mut File) { for p in f.pages.iter_mut() { if *p != NONE { unsafe { USED[*p as usize] = false } *p = NONE } } f.size = 0 }
 fn open(name: &[u8], flags: usize) -> isize { unsafe {
-    if let Some(n) = find(name) { if flags & 0xc0 == 0xc0 { return -17 } if flags & 0x200 != 0 { empty(&mut TABLE[n]) } return n as isize }
+    if let Some(n) = find(name) { if flags & 0xc0 == 0xc0 { return -17 } if flags & 0x200 != 0 { empty(&mut TABLE[n]); commit(n) } return n as isize }
     if flags & 0x40 == 0 { return -2 } if name.is_empty() || name.len() > 60 { return -36 }
     let Some(n) = TABLE.iter().position(|f| f.long == 0) else { return -28 };
-    TABLE[n].name[..name.len()].copy_from_slice(name); TABLE[n].long = name.len(); n as isize } }
-fn write(n: usize, at: usize, from: &[u8]) -> isize { unsafe { let f = &mut TABLE[n]; if at + from.len() > LARGEST { return -27 }
-    for (i, b) in from.iter().enumerate() { let o = at + i; let p = &mut f.pages[o / PAGE];
-        if *p == NONE { let Some(q) = USED.iter().position(|u| !u) else { return -28 }; USED[q] = true; DATA[q] = [0; PAGE]; *p = q as u16 }
-        DATA[*p as usize][o % PAGE] = *b }
-    if !from.is_empty() { f.size = f.size.max(at + from.len()) } from.len() as isize } }
+    TABLE[n].name = [0; 64]; TABLE[n].name[..name.len()].copy_from_slice(name); TABLE[n].long = name.len(); commit(n); n as isize } }
+fn write(n: usize, at: usize, from: &[u8]) -> isize { unsafe { let f = &mut TABLE[n]; if at + from.len() > LARGEST { return -27 } if from.is_empty() { return 0 }
+    let (first, last) = (at / PAGE, (at + from.len() - 1) / PAGE); let mut new = [NONE; 2];
+    for k in first..=last { let Some(q) = USED.iter().position(|u| !u) else { for q in new { if q != NONE { USED[q as usize] = false } } return -28 };
+        USED[q] = true; new[k - first] = q as u16; let old = f.pages[k]; if old == NONE { DATA[q] = [0; PAGE]; } else { DATA[q] = DATA[old as usize] }
+        let (a, b) = (at.max(k * PAGE), (at + from.len()).min((k + 1) * PAGE)); DATA[q][a - k * PAGE..b - k * PAGE].copy_from_slice(&from[a - at..b - at]);
+        move_all(true, PAGES_AT + q * 8, DATA[q].as_mut_ptr(), PAGE) }
+    for k in first..=last { core::mem::swap(&mut f.pages[k], &mut new[k - first]) } f.size = f.size.max(at + from.len()); commit(n);
+    for q in new { if q != NONE && !f.pages[first..=last].contains(&q) { USED[q as usize] = false } } from.len() as isize } }
 fn read(n: usize, at: usize, to: &mut [u8]) -> usize { unsafe { let f = &TABLE[n]; let len = to.len().min(f.size.saturating_sub(at));
     for (i, b) in to[..len].iter_mut().enumerate() { let p = f.pages[(at + i) / PAGE]; *b = if p == NONE { 0 } else { DATA[p as usize][(at + i) % PAGE] } } len } }
 #[no_mangle]
 extern "C" fn umain() -> ! { unsafe {
-    for (name, size, base) in FIRST { let n = open(name.as_bytes(), 0x40) as usize; for i in 0..*size { write(n, i, &[(i.wrapping_mul(*base) >> 5) as u8]); } }
+    DISK = sys(504, [3, 0, 0, 0]); load();
+    for (name, size, base) in FIRST { let n = open(name.as_bytes(), 0x40) as usize; let mut some = [0u8; 4000]; let mut i = 0;
+        while i < *size { let m = (*size - i).min(4000); for k in 0..m { some[k] = ((i + k).wrapping_mul(*base) >> 5) as u8 } write(n, i, &some[..m]); i += m } }
     if checked(503, [2, 0, 0, 0], 0) != 0 { sys(93, [1, 0, 0, 0]); }
     // More than a turn of 10 ms, while the next programs start.
     checked(124, [0; 4], 6_000_000);
@@ -84,11 +118,11 @@ extern "C" fn umain() -> ! { unsafe {
         if got < 32 { continue }
         let [op, a, b, c] = (ASKED.as_ptr() as *const [usize; 4]).read_volatile(); let more = &ASKED[32..got as usize]; let known = a < FILES && TABLE[a].long > 0;
         let mut second = 0; let mut long = 16;
-        let r = match op { 56 => open(more, a), 35 => match find(more) { Some(n) => { empty(&mut TABLE[n]); TABLE[n].long = 0; 0 } None => -2 },
+        let r = match op { 56 => open(more, a), 35 => match find(more) { Some(n) => { empty(&mut TABLE[n]); TABLE[n].long = 0; commit(n); 0 } None => -2 },
             _ if !known => -9, 62 => TABLE[a].size as isize,
             63 => { let n = read(a, b, &mut SAID[16..16 + c.min(4064)]); second = b + n; long += n; n as isize }
             64 => { let at = if b == usize::MAX { TABLE[a].size } else { b }; let n = write(a, at, more); second = at + more.len(); n }
             _ => -38isize };
         (SAID.as_mut_ptr() as *mut [usize; 2]).write_volatile([r as usize, second]);
-        sys(500, [who.as_ptr().read_volatile(), SAID.as_ptr() as usize, long, 0]);
+        sys(ANSWER, [who.as_ptr().read_volatile(), SAID.as_ptr() as usize, long, 0]);
     } } }

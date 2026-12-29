@@ -2,9 +2,10 @@
 //! with `cfg(twin)`, for Linux.
 #![no_std]
 #![allow(unused, static_mut_refs)]
-use core::arch::asm;
+use core::arch::{asm, global_asm};
 use core::hint::black_box;
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use lab::*;
 extern "Rust" {
     /// What a server does with a request; every test program brings its own.
@@ -201,6 +202,264 @@ pub fn later(o: &mut Line, v: usize, how: usize) {
     #[cfg(twin)]
     { let n = letter(8192, 1, v); tell(o, 1, n as isize); o.s(b" "); failed(o, how); o.s(b" exit 0"); }
     o.end();
+}
+
+// ---- a power cut (ticket 16) ----
+/// Remove these files, those that are there.
+pub fn cleared(o: &mut Line, names: &[&[u8]]) { for name in names { remove(name); } o.s(b"cleared").end(); }
+/// Linux says after each call how the files are; the kernel's programs don't.
+#[cfg(twin)]
+pub fn state(o: &mut Line, names: &[&[u8]]) { o.s(b"= "); look(o, names); o.end(); }
+#[cfg(not(twin))]
+pub fn state(_: &mut Line, _: &[&[u8]]) {}
+
+// ---- kill (ticket 17). On Linux no server ends: files are the system's own. ----
+fn kill(p: isize, sig: usize) -> isize { sys(129, p as usize, sig, 0) }
+/// End the file server (2) or the disk's driver (3), each some microseconds after
+/// it was found; how many of them could not be found or ended.
+fn strike(list: &[(usize, usize)]) -> isize {
+    let mut bad = 0;
+    #[cfg(not(twin))]
+    for (who, us) in list { loop {
+        let p = sys(504, *who, 0, 0); if p <= 0 { bad += 1; break } if *us > 0 { nap(0, *us as isize * 1000); }
+        // It may have ended by itself in between: then there is a new one.
+        match kill(p, 9) { 0 => break, -3 => {} _ => { bad += 1; break } } } }
+    bad }
+pub fn strikes(o: &mut Line, list: &[(usize, usize)]) { o.s(b"strikes, wrong: ").d(strike(list)).end(); }
+/// Write and read back at many places of one file, with calls that may be done twice.
+fn worker(name: &[u8], each: usize, v: usize) -> usize {
+    let (mut bad, a, b) = (0, place(100), place(8200)); if lab::open(0, name, 0x42) < 0 { return 200 }
+    for j in 0..each { let x = v.wrapping_mul(j * 2 + 3); let (n, at) = (1 + (x >> 20) % 6000, (x >> 40) % 9 * 1000);
+        if j % 5 == 4 { if shut(0) != 0 || lab::open(0, name, 2) < 0 { bad += 1 } }
+        fill(a, n, x | 1); if seek(0, at as isize, 0) != at as isize || sys(64, fd(0), a, n) != n as isize { bad += 1 }
+        if seek(0, 0, 2) < (at + n) as isize || seek(0, -5, 1) < (at + n) as isize - 5 { bad += 1 }
+        fill(b, n, 77); if seek(0, at as isize, 0) != at as isize || sys(63, fd(0), b, n) != n as isize || sum(a, n) != sum(b, n) { bad += 1 } }
+    if shut(0) != 0 { bad += 1 } bad.min(199) }
+pub fn storm(o: &mut Line, names: &[&[u8]], each: usize, list: &[(usize, usize)], v: usize) {
+    o.s(b"storm"); let mut p = [0isize; 8];
+    for (i, name) in names.iter().enumerate() { p[i] = fork(); if p[i] == 0 { sys(93, worker(name, each, v.wrapping_mul(i * 2 + 5)), 0, 0); } }
+    let bad = strike(list); for i in 0..names.len() { let (w, e) = wait(p[i], 0); o.s(if w == p[i] { b" " } else { b" wrong " }); ended(o, e); }
+    o.s(b", wrong: ").d(bad).s(b", "); look(o, names); o.end(); }
+/// Kill a child that is busy with something.
+pub fn slay(o: &mut Line, kind: usize, us: usize, name: &[u8]) {
+    let me = sys(172, 0, 0, 0); let p = fork();
+    if p == 0 {
+        #[cfg(not(twin))]
+        { let mut who = 0; match kind { 6 => { receive(-1, place(0), 9, &mut who); } 7 => { call(me, place(0), 9, place(99), 9); } 8 => { send(me, place(0), 9); } _ => {} } }
+        match kind { 0 => loop { black_box(0); }, 2 => loop { sys(124, 0, 0, 0); }, 3 => loop { lab::open(0, name, 0x42); get_all(); shut(0); },
+            4 => { let q = fork(); if q == 0 { nap(0, 40_000_000); sys(93, 0, 0, 0); } wait(q, 0); } 5 => { sys(93, 7, 0, 0); } _ => {} }
+        loop { nap(1000, 0); } }
+    nap(0, us as isize * 1000); let r = [kill(p, 0), kill(p, 9), kill(p, 9)]; let (w, e) = wait(p, 0); let mut s = [kill(p, 0), kill(p, 9), -3];
+    #[cfg(not(twin))]
+    { let mut who = 0; s[2] = receive(p, place(0), 9, &mut who); }
+    o.s(b"killed a child:"); for x in r { o.s(b" ").d(x); } o.s(if w == p { b" " } else { b" wrong " }); ended(o, e); for x in s { o.s(b" ").d(x); } o.end(); }
+/// Children that are killed as soon as they are there, with the parent's open files.
+pub fn cull(o: &mut Line, times: usize, name: &[u8]) { let mut bad = 0;
+    for _ in 0..times { for i in 0..5 { if lab::open(i, name, 0x42) < 0 { bad += 1 } }
+        let p = fork(); if p == 0 { loop { nap(1000, 0); } } if kill(p, 9) != 0 { bad += 1 } let (w, e) = wait(p, 0); if w != p || e != 9 { bad += 1 }
+        for i in 0..5 { if shut(i) != 0 { bad += 1 } } }
+    o.s(b"killed ").d(times as isize).s(b" children, wrong: ").d(bad).end(); }
+fn get_all() { while sys(63, fd(0), place(0), 3000) > 0 {} }
+
+// ---- hostile programs (ticket 18). Linux's twin says what must come of them. ----
+/// More than the machine has. Asked for while there is memory: without it even
+/// the page tables of an area can be too much, and `mmap` may give an error.
+fn area(len: usize) -> usize { let a = sys6(222, [0, len, 3, 0x22, usize::MAX, 0]); if a <= 0 { sys(93, 3, 0, 0); } a as usize }
+/// Use page after page until the kernel ends this program.
+fn eat(a: usize, len: usize) -> ! {
+    #[cfg(twin)]
+    kill(sys(172, 0, 0, 0), 9);
+    for i in (0..len).step_by(4096) { unsafe { ((a + i) as *mut u8).write_volatile(1) } } sys(93, 4, 0, 0); loop {} }
+pub fn hog(len: usize) -> ! { eat(area(len), len) }
+pub fn hogs(o: &mut Line, k: usize, rounds: usize, len: usize) { o.s(b"hogs"); let a = area(len);
+    for _ in 0..rounds { let mut p = [0isize; 8]; for i in 0..k { p[i] = fork(); if p[i] == 0 { nap(0, 120_000_000); eat(a, len) } }
+        for i in 0..k { let (w, e) = wait(p[i], 0); o.s(if w == p[i] { b" " } else { b" wrong " }); ended(o, e); } } sys(215, a, len, 0); o.end(); }
+/// Whatever comes of it: an error or the end.
+pub fn sparse_hog(o: &mut Line, len: usize) { let p = fork();
+    if p == 0 {
+        #[cfg(not(twin))]
+        loop { let a = area(len); for i in (0..len).step_by(2 << 20) { unsafe { ((a + i) as *mut u8).write_volatile(1) } } }
+        sys(93, 0, 0, 0); }
+    let (w, _) = wait(p, 0); o.s(if w == p { b"a sparse hog is gone" } else { b"wrong" }).end(); }
+/// Start children until there is no place; all of them must come back.
+pub fn bomb(o: &mut Line) {
+    #[cfg(not(twin))]
+    { let mut p = [0isize; 200]; let (mut n, mut e, mut bad) = (0, 0, 0);
+      while n < 200 { let q = fork(); if q == 0 { nap(0, 300_000_000); sys(93, n & 63, 0, 0); } if q < 0 { e = q; break } p[n] = q; n += 1; }
+      for i in 0..n { let (w, s) = wait(p[i], 0); if w != p[i] || s != (i & 63) << 8 { bad += 1 } }
+      if n < 20 || bad > 0 || ![0, -11, -12].contains(&e) { o.s(b"wrong: ").d(n as isize).s(b" children, then ").d(e).s(b", bad ends ").d(bad).s(b"; "); } }
+    o.s(b"bomb is over").end(); }
+fn grow(width: usize, depth: usize) -> usize { let (mut n, mut bad) = (0, 0); if depth == 0 { nap(0, 20_000_000); return 0 }
+    for _ in 0..width { let q = fork(); if q == 0 { sys(93, (grow(width, depth - 1) > 0) as usize, 0, 0); } if q > 0 { n += 1 } else if q != -11 && q != -12 { bad += 1 } }
+    for _ in 0..n { let (w, s) = wait(-1, 0); if w <= 0 || s != 0 { bad += 1 } } if wait(-1, 0).0 != -10 { bad += 1 } bad }
+pub fn bush(o: &mut Line, width: usize, depth: usize) {
+    #[cfg(not(twin))]
+    let bad = grow(width, depth);
+    #[cfg(twin)]
+    let bad = 0;
+    o.s(b"tree is over, wrong: ").d(bad as isize).end(); }
+/// A child with much memory starts others, whether there is room for them or not.
+pub fn fat(o: &mut Line, len: usize) { let p = fork();
+    if p == 0 {
+        #[cfg(not(twin))]
+        { let a = sys6(222, [0, len, 3, 0x22, usize::MAX, 0]); let mut bad = (a <= 0) as usize;
+          if a > 0 { fill(a as usize, len, 77); let h = sum(a as usize, 9000);
+            for _ in 0..5 { let b = sys6(222, [0, len / 4, 3, 0x22, usize::MAX, 0]); if b <= 0 { bad += 1; break } fill(b as usize, len / 4, 5); let mut n = 0; while n < 8 { let q = fork(); if q == 0 { let good = sum(a as usize, 9000) == h; nap(0, 200_000_000); sys(93, !good as usize, 0, 0); } if q > 0 { n += 1 } else { if q != -11 && q != -12 { bad += 1 } break } }
+              for _ in 0..n { let (w, s) = wait(-1, 0); if w <= 0 || s != 0 { bad += 1 } } } }
+          sys(93, bad, 0, 0); }
+        sys(93, 0, 0, 0); }
+    let (_, e) = wait(p, 0); o.s(b"fat "); ended(o, e); o.end(); }
+fn dice(x: &mut usize) -> usize { *x ^= *x << 13; *x ^= *x >> 7; *x ^= *x << 17; *x }
+/// Calls that nobody would make. None may wait, print, end another program or
+/// name memory of this one.
+#[cfg(not(twin))]
+fn nonsense(x: &mut usize) {
+    let far = 1 << 21 | dice(x) & 0xfffff; let any = dice(x);
+    let odd = [0, 1, 7, usize::MAX, 1 << 63, 0x8020_0000, 0x8400_0000, 0x0c00_0000, 0x1000_1000, 1 << 38, (1 << 38) - 8, usize::MAX - 4095, 0xffff_ffff_8000_0000, any, any >> 20, any & 0xffff];
+    let mut a = [0usize; 6]; for v in a.iter_mut() { *v = odd[dice(x) % odd.len()]; }
+    let bad = [0, 8, 0x4000_0000, 0x8020_0000, 1 << 38, 1 << 63, usize::MAX - 7][dice(x) % 7]; let len = [0, 1, 4096, 1 << 20, 1 << 40, usize::MAX, 1 << 63][dice(x) % 7];
+    let n = [57, 62, 63, 64, 59, 24, 113, 115, 129, 172, 173, 215, 226, 222, 35, 56, 260, 500, 501, 502, 508, 503, 504, 505, 506, 507, 600, 601][dice(x) % 28];
+    match n { 57 | 62 | 63 | 64 => a[0] = [64, 65, 1 << 31, 1 << 32 | 77, usize::MAX, 1 << 63][dice(x) % 6], 59 => a = [bad, 0, 0, 0, 0, 0], 24 => a[0] = 64 + dice(x) % 100, 113 => a[1] = bad, 115 => a[2] = bad,
+        129 => a[0] = far, 215 | 226 => { a[0] = [1 << 38, 1 << 63, usize::MAX - 4095, 0x8020_0000, 0x30_0000_0001][dice(x) % 5]; a[1] = len; } 222 => { a = [0, len, a[2], [0x22, 0x21, 0, 0x22][dice(x) % 4], usize::MAX, 0]; } 35 | 56 => a = [-100isize as usize, bad, if n == 35 { 0 } else { 2 }, 0, 0, 0],
+        260 => { a[1] = bad; a[2] &= 1; a[3] = 0; } 500 | 501 | 502 | 508 => a[0] = far, 503 => a[0] = [0, 4, 99, usize::MAX, 1 << 32, 1 << 63][dice(x) % 6], _ => {} }
+    let r = sys6(if n == 601 { any | 1 << 44 } else { n }, a); black_box(r); }
+pub fn fuzz(o: &mut Line, count: usize, seed: usize) { let p = fork();
+    if p == 0 { for i in 3..64 { sys(57, i, 0, 0); }
+        #[cfg(not(twin))]
+        { let mut x = seed | 1; for _ in 0..count { nonsense(&mut x); } }
+        sys(93, 0, 0, 0); }
+    let (w, _) = wait(p, 0); o.s(if w == p { b"fuzz is over" } else { b"wrong" }).end(); }
+/// `file` numbers that the server never gave, short messages, unknown calls.
+#[cfg(not(twin))]
+fn rubbish(files: isize, x: &mut usize) -> isize {
+    let v = dice(x); fill(place(0), 4096, v | 1); let head = place(0) as *mut [usize; 4]; let no = [1 << 40, usize::MAX, 1 << 63, 64 + v % 1000 * 1000][dice(x) % 4];
+    let n = match v % 8 { 0 => v >> 8 & 31, 1 => { unsafe { head.write_volatile([[0, 57, 99, 1 << 32 | 64, usize::MAX][dice(x) % 5], 0, 0, 100]) } 32 + (v >> 9) % 4065 }
+        2 => { unsafe { head.write_volatile([64, no, v >> 40, 0]) } 4096 } 3 => { unsafe { head.write_volatile([62, no, 0, 0]) } 32 } _ => { unsafe { head.write_volatile([63, no, v >> 30, usize::MAX]) } 32 } };
+    send(files, place(0), n) }
+pub fn flood(o: &mut Line, k: usize, count: usize, name: &[u8], seed: usize) { o.s(b"flood"); let mut p = [0isize; 8];
+    for i in 0..k + 1 { p[i] = fork(); if p[i] == 0 { if i == k { sys(93, worker(name, 12, seed), 0, 0); } let mut bad = 0;
+        #[cfg(not(twin))]
+        { let files = sys(504, 2, 0, 0); let mut x = seed.wrapping_mul(i * 2 + 3) | 1; for _ in 0..count { if rubbish(files, &mut x) != 0 { bad += 1 } } }
+        sys(93, bad.min(199), 0, 0); } }
+    for i in 0..k + 1 { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); } o.end(); }
+pub fn deaf(o: &mut Line, k: usize, name: &[u8], seed: usize) { o.s(b"deaf"); let mut p = [0isize; 8]; let from = clock();
+    for i in 0..k { p[i] = fork(); if p[i] == 0 {
+        #[cfg(not(twin))]
+        { unsafe { (place(0) as *mut [usize; 4]).write_volatile([63, 0, 0, 4000]) } send(sys(504, 2, 0, 0), place(0), 32); }
+        #[cfg(not(twin))]
+        until(from, 3000);
+        sys(93, i, 0, 0); } }
+    #[cfg(not(twin))]
+    until(from, 60);
+    let q = fork(); if q == 0 { sys(93, worker(name, 12, seed), 0, 0); }
+    let (_, e) = wait(q, 0); o.s(b" "); ended(o, e);
+    // Nobody had to wait until the deaf ones ended.
+    for i in 0..k { o.s(b" ").d(if cfg!(twin) { 0 } else { wait(p[i], 1).0 }); } for i in 0..k { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); } o.end(); }
+global_asm!(".globl astray", "astray:", "mv t6, sp", "mv sp, a0", "mv t5, a1", "li a7, 172", "ecall", "mv t4, a0", "1: addi t5, t5, -1", "bnez t5, 1b",
+    "li a7, 124", "ecall", "li a7, 172", "ecall", "sub a0, a0, t4", "mv sp, t6", "ret");
+extern "C" { fn astray(sp: usize, rounds: usize) -> isize; }
+pub fn odd_stack(o: &mut Line, sp: usize) { let r = unsafe { astray(sp, 12_000_000) }; o.s(b"odd stack ").d(r).end(); }
+pub fn hoard(o: &mut Line, k: usize, name: &[u8]) { o.s(b"hoard"); let mut p = [0isize; 8];
+    for i in 0..k { p[i] = fork(); if p[i] == 0 { for _ in 0..300 { if lab::open(0, name, 0x42) < 0 { break } } nap(0, 5_000_000); sys(93, 0, 0, 0); } }
+    for i in 0..k { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); }
+    let r = lab::open(8, name, 0x42); o.s(b", then ").d((r >= 0) as isize); if r >= 0 { shut(8); } o.end(); }
+
+// ---- several processors (ticket 19) ----
+#[cfg(not(twin))]
+fn board() -> &'static [AtomicUsize; 8] { if map_as(5, 4096, 3, 0x21) != 0 { sys(93, 90, 0, 0); } unsafe { &*(at(5, 0) as *const [AtomicUsize; 8]) } }
+/// What child `i` adds in round `r`.
+fn share(i: usize, r: usize, v: usize) -> usize { (v ^ i * 77 + r).wrapping_mul(0x9e3779b97f4a7c15) >> 40 }
+fn total(k: usize, rounds: usize, v: usize) -> usize { (0..k).map(|i| (0..rounds).map(|r| share(i, r, v)).sum::<usize>()).sum() }
+/// Nobody goes on before all are there, and nobody tells the kernel: with a
+/// processor for each this takes no time, otherwise a turn for each round.
+pub fn meet(o: &mut Line, k: usize, rounds: usize, v: usize) {
+    #[cfg(not(twin))]
+    let (bad, sum) = { let b = board(); let mut p = [0isize; 8];
+        for i in 0..k { p[i] = fork(); if p[i] == 0 { for r in 0..rounds { b[2].fetch_add(share(i, r, v), SeqCst);
+            if b[0].fetch_add(1, SeqCst) == k - 1 { b[0].store(0, SeqCst); b[1].store(r + 1, SeqCst); } else { while b[1].load(SeqCst) == r { core::hint::spin_loop() } } } sys(93, 0, 0, 0); } }
+        for i in 0..k { let (w, s) = wait(p[i], 0); if w != p[i] || s != 0 { b[3].fetch_add(1, SeqCst); } }
+        let s = (b[3].load(SeqCst) as isize, b[2].load(SeqCst)); unmap(5, 0, 4096); s };
+    #[cfg(twin)]
+    let (bad, sum) = (0, total(k, rounds, v));
+    o.s(b"met, wrong: ").d(bad).s(b", ").d((sum % 1_000_000) as isize).end(); }
+/// The numbers behind the lock are read and written in pieces.
+pub fn counter(o: &mut Line, k: usize, each: usize, v: usize) {
+    #[cfg(not(twin))]
+    let (bad, sum) = { let b = board(); let mut p = [0isize; 8];
+        for i in 0..k { p[i] = fork(); if p[i] == 0 { let n = unsafe { (at(5, 1024) as *mut [usize; 2]) }; let mut bad = 0;
+            for r in 0..each { let mut t = 0; while b[0].compare_exchange_weak(0, i + 1, SeqCst, SeqCst).is_err() { t += 1; if t % 200 == 0 { sys(124, 0, 0, 0); } }
+                let mut x = unsafe { n.read_volatile() }; if x[0] != x[1] { bad = 1 } x[0] += share(i, r, v); unsafe { (n as *mut usize).write_volatile(x[0]); for _ in 0..r % 40 { core::hint::spin_loop() } (n as *mut usize).add(1).write_volatile(x[0]); }
+                if b[0].swap(0, SeqCst) != i + 1 { bad = 1 } }
+            sys(93, bad, 0, 0); } }
+        let s = { let mut e = 0; for i in 0..k { let (w, s) = wait(p[i], 0); if w != p[i] || s != 0 { e += 1 } } (e, unsafe { (at(5, 1024) as *const usize).read_volatile() }) }; unmap(5, 0, 4096); s };
+    #[cfg(twin)]
+    let (bad, sum) = (0, total(k, each, v));
+    o.s(b"counted, wrong: ").d(bad).s(b", ").d((sum % 1_000_000) as isize).end(); }
+
+// ---- a disk (ticket 14). On Linux it is a file. ----
+const SECTOR: usize = 512;
+/// Read or write `n` sectors at `a`: what the driver answers.
+#[cfg(not(twin))]
+fn sectors(write: bool, sector: usize, n: usize, a: usize) -> isize { let len = n * SECTOR;
+    if write { bytes(32, len).copy_from_slice(unsafe { core::slice::from_raw_parts(a as *const u8, len) }) }
+    let r = driver([if write { 64 } else { 63 }, sector, n, 0], if write { len } else { 0 });
+    if !write && r > 0 { unsafe { core::ptr::copy_nonoverlapping(place(8192 + 16) as *const u8, a as *mut u8, r as usize * SECTOR) } } r }
+/// One message with `more` bytes after its four numbers; the first number of the answer.
+#[cfg(not(twin))]
+fn driver(ask: [usize; 4], more: usize) -> isize { unsafe { (place(0) as *mut [usize; 4]).write_volatile(ask) }
+    let r = call(sys(504, 3, 0, 0), place(0), 32 + more, place(8192), 4096); if r < 16 { return -1000 + r } unsafe { (place(8192) as *const isize).read_volatile() } }
+#[cfg(twin)]
+fn disk() -> usize { static mut D: usize = 0; unsafe { if D == 0 { D = sys6(56, [-100isize as usize, b"disk\0".as_ptr() as usize, 2, 0, 0, 0]) as usize } D } }
+#[cfg(twin)]
+fn sectors(write: bool, sector: usize, n: usize, a: usize) -> isize { sys6(if write { 68 } else { 67 }, [disk(), a, n * SECTOR, sector * SECTOR, 0, 0]) / SECTOR as isize }
+/// One program's requests: (write, sector, count, what to write).
+pub fn requested(o: &mut Line, list: &[(bool, usize, usize, usize)]) {
+    let a = place(12_300); o.s(b"sectors");
+    for (write, sector, n, v) in list { fill(a, n * SECTOR, if *write { *v } else { 77 }); let r = sectors(*write, *sector, *n, a);
+        o.s(if *write { b" w" } else { b" r" }).d(r); if !write { o.s(b":").d(small(a, (n * SECTOR) as isize)); } }
+    o.end();
+}
+/// Copy `n` sectors, up to `piece` at a time.
+pub fn copied(o: &mut Line, from: usize, to: usize, n: usize, piece: usize) {
+    let (a, mut bad, mut i) = (place(12_300), 0, 0);
+    while i < n { let m = piece.min(n - i); if sectors(false, from + i, m, a) != m as isize || sectors(true, to + i, m, a) != m as isize { bad += 1 } i += m }
+    o.s(b"copied, wrong: ").d(bad).end();
+}
+/// Several children at the same time, each in its own 16 sectors from `at` on.
+pub fn crowd(o: &mut Line, k: usize, each: usize, at: usize, v: usize) {
+    o.s(b"crowd"); let mut p = [0isize; 8];
+    for i in 0..k { p[i] = fork(); if p[i] == 0 { let (a, base, mut bad) = (place(12_300), at + i * 16, 0);
+        for j in 0..each { let x = v.wrapping_mul(i * 32 + j * 2 + 3); let n = 1 + (x >> 9) % 7; let s = base + (x >> 20) % (17 - n); fill(a, n * SECTOR, x | 1); let h = sum(a, n * SECTOR);
+            if sectors(true, s, n, a) != n as isize { bad += 1 } fill(a, n * SECTOR, 77); if sectors(false, s, n, a) != n as isize || sum(a, n * SECTOR) != h { bad += 1 } }
+        sys(93, bad, 0, 0); } }
+    for i in 0..k { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); }
+    o.end();
+}
+/// One child reads all the time; `k` others end, each at another moment.
+pub fn leavers(o: &mut Line, k: usize, reads: usize, at: usize) {
+    o.s(b"leavers"); let mut p = [0isize; 16];
+    for i in 0..k + 1 { p[i] = fork(); if p[i] == 0 { if i > 0 { nap(0, 1_000_000 * i as isize); sys(93, i, 0, 0); }
+        let (a, mut bad, mut h) = (place(12_300), 0, 0); for j in 0..reads { if sectors(false, at, 2, a) != 2 { bad += 1 } let s = sum(a, 1024); if j > 0 && s != h { bad += 1 } h = s }
+        sys(93, (bad > 0) as usize, 0, 0); } }
+    for i in 0..k + 1 { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); }
+    o.end();
+}
+/// Calls that must give an error, then a good read; `last`: the disk's last sector.
+pub fn bad_sectors(o: &mut Line, kinds: &[usize], last: usize) {
+    o.s(b"bad requests");
+    for k in kinds {
+        #[cfg(not(twin))]
+        let r = match k { 0 => driver([63, 0, 0, 0], 0), 1 => driver([63, 0, 8, 0], 0), 2 => driver([63, last, 2, 0], 0), 3 => driver([63, 1 << 63, 1, 0], 0), 4 => driver([99, 0, 1, 0], 0),
+            5 => driver([64, last + 1, 1, 0], 512), 6 => sys(504, 4, 0, 0), 7 => sys(504, 2, 0, 0), 8 => sys(505, 1, 0, 0), 9 => sys(506, 4096, place(0), 0), 10 => sys(507, 1, 0, 0), 11 => sys(503, 3, 0, 0), _ => driver([64, last - 1, 2, 0], 512) };
+        #[cfg(twin)]
+        let r = [-22, -22, -22, -22, -22, -22, -22, -3, -1, -1, -1, -16, -22][*k];
+        o.s(b" ").d(r);
+    }
+    #[cfg(not(twin))]
+    let all = driver([62, 0, 0, 0], 0);
+    #[cfg(twin)]
+    let all = last as isize + 1;
+    o.s(b", size ").d(all); let a = place(12_300); o.s(b", good ").d(sectors(false, last, 1, a)).s(b" ").d(small(a, 512)).end();
 }
 
 // ---- a console program (ticket 11) ----

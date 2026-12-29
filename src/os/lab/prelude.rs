@@ -182,6 +182,16 @@ pub fn holes(name: &[u8], times: usize, v: usize) -> usize {
     }
     bad
 }
+/// What is there under these names: the size and a hash of each, or the error.
+pub fn look(o: &mut Line, names: &[&[u8]]) {
+    o.s(b"there is");
+    for name in names { let r = open(9, name, 0); if r < 0 { o.s(b" ").d(r); continue } let (mut n, mut h) = (0, 7usize);
+        loop { let r = sys(63, fd(9), big(0), 20_000); if r <= 0 { if r < 0 { n = r } break } n += r; h = h.wrapping_mul(31) ^ sum(big(0), r as usize); }
+        shut(9); o.s(b" ").d(n).s(b":").d((h % 100_000) as isize); }
+}
+/// Write to every page between the program's data and the end of `BIG`: whoever
+/// has touched all it uses needs no new memory later.
+pub fn touched(a: usize, b: usize) -> isize { let end = b.max(big(80_000)); let mut p = a.min(b); while p < end { unsafe { let q = p as *mut u8; q.write_volatile(q.read_volatile()); } p = (p | 4095) + 1; } 0 }
 /// Several small files at once: `name` with two more digits each.
 pub fn few(o: &mut Line, name: &[u8], count: usize, v: usize) {
     let mut n = [0u8; 64]; let l = name.len() - 1; n[..l].copy_from_slice(&name[..l]); let (mut bad, mut h) = (0, 7usize);
