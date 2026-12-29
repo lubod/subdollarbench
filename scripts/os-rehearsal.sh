@@ -134,5 +134,7 @@ fi
     echo "[os-rehearsal] FATAL: uncommitted changes; commit first" >&2; exit 1; }
 SDB_RUNS_DIR="$(mktemp -d /var/tmp/sdb-os-rehearsal.XXXXXX)"
 export SDB_RUNS_DIR
+# Every finished run writes the local results page: keep this one out of portal/.
+export SDB_PORTAL_DIR="$SDB_RUNS_DIR/portal"
 rehearse "$SDB_RUNS_DIR" "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/sdb-gates"
 rm -rf "$SDB_RUNS_DIR"
