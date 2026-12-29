@@ -1424,3 +1424,19 @@ after the canary (PASS on `2bf85447b442`, 10 of 10 points, $0.12).
   does.
 - No round: two commits on `board-login`, fast gate PASS on `9669c63eb`, merged as
   `a658ee3`. Neither graded key moved.
+
+## 68. The sdb-os pilot: three models, one phase each (2026-12-28)
+
+Operator, 2026-12-28: "ano", to the three models and at most $2.97 in all; again
+"ano" the same evening, to fixing ticket 13 first (round 153) and starting only if the
+new long check and the rehearsal passed.
+
+- **Models, at high, phase 1 (tickets 0-4), at most $0.99 each:**
+  `deepseek-v4.1-flash-1214`, `gpt-6-luna`, `mistral-5-nano`.
+- **Both conditions met:** rehearsal PASS on `f3f291d` (tickets 0-13, $0); long check
+  PASS on grader key `a68c261890ad` (28 proofs, 20 times each, 560 of 560, no rerun,
+  2026-12-29 03:17 UTC). The model checks of 2026-12-28 passed ($0.0033).
+- **Order:** deepseek alone until its first ticket is read, since no model has worked in
+  the sdb-os image before; then the other two beside it.
+- **After it:** #53 stands. sdb-os goes on only if the three models separate and their
+  failures are their own; the operator decides.

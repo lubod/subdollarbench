@@ -102,4 +102,4 @@ yet: a disk, several cores.
 ## Decided
 
 - The product: a microkernel, with the 3D game as its last ticket (#53).
-- Still open: the pilot's three models, and its go-ahead (paid).
+- The pilot's three models and its go-ahead: DECISIONS #68 (2026-12-28).
