@@ -362,7 +362,7 @@ pub const BAD_SECTORS: [&str; 13] = [
     "a read of sector 2^63",
     "message 99 to the disk",
     "a write behind the last sector",
-    "find(4)",
+    "find(9)",
     "find(2)",
     "device(1)",
     "dma(4096, ...)",
