@@ -1977,24 +1977,27 @@ fn r156_e2_proof_linux_agrees_with_itself() {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r156_e2_proof_a_server_may_end_by_itself() {
-    let kernel = fs::read_to_string(reference().join(SOURCES[0])).unwrap();
     let again = "        if r == -3 { DISK = sys(504, [3, 0, 0, 0]); if DISK > 0 { continue } }";
-    let ends = server_with(&[(
-        "ends",
-        again,
-        "        if r == -3 { sys(93, [2, 0, 0, 0]); }",
-    )]);
+    let ends = "        if r == -3 { sys(93, [2, 0, 0, 0]); }";
+    another_way("ends", &server_with(&[("ends", again, ends)]));
+}
+/// R158: a proof of its own; both together came near the five minutes of a proof.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r156_e2_proof_a_server_may_keep_a_log() {
+    another_way("log", &server_with(&logged()));
+}
+fn another_way(name: &str, server: &str) {
+    let kernel = fs::read_to_string(reference().join(SOURCES[0])).unwrap();
+    let dir = workspace(name, &kernel, Some(server));
     let mut wrong = Vec::new();
-    for (name, server) in [("ends", ends), ("log", server_with(&logged()))] {
-        let dir = workspace(name, &kernel, Some(&server));
-        for seed in &seeds(std::env::var("SDB_OS_SEED").ok()) {
-            let id = format!("proof-way-{seed}-{}", std::process::id());
-            let mut exam = Exam::new(&id, seed, &[17]).unwrap();
-            let r = graded(&mut exam, &dir).remove(0);
-            wrong.extend(r.error.map(|e| format!("{name}, {seed}: {e}")));
-        }
-        let _ = fs::remove_dir_all(&dir);
+    for seed in &seeds(std::env::var("SDB_OS_SEED").ok()) {
+        let id = format!("proof-way-{name}-{seed}-{}", std::process::id());
+        let mut exam = Exam::new(&id, seed, &[17]).unwrap();
+        let r = graded(&mut exam, &dir).remove(0);
+        wrong.extend(r.error.map(|e| format!("{name}, {seed}: {e}")));
     }
+    let _ = fs::remove_dir_all(&dir);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
