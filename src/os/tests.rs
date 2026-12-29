@@ -1423,6 +1423,70 @@ fn r154_f3_proof_a_slow_start_is_no_fault() {
     dirs.iter().for_each(|d| drop(fs::remove_dir_all(d)));
 }
 
+/// R154 F1: the harness's file server says so when a kernel lost one of its
+/// registers. Three such kernels, each on both boots with that server, 20 seeds:
+/// starting a program loses the server's saved and temporary registers (the
+/// pilot's luna did that); a message or a turn that ends changes one. The
+/// reference loses none.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r154_f1_proof_a_server_keeps_its_registers() {
+    let lost = [
+        ("nothing", "", ""),
+        (
+            "a start loses the server's registers",
+            "fn start(name: &'static str, server: bool) {",
+            "fn start(name: &'static str, server: bool) { if !server { forget() }",
+        ),
+        (
+            "a message changes s7",
+            "PROCS[CUR].state = State::Receive(from); return None",
+            "PROCS[CUR].f[23] ^= 1; PROCS[CUR].state = State::Receive(from); return None",
+        ),
+        (
+            "a turn changes t4",
+            "=> { tick(); again = false }",
+            "=> { tick(); if p.server { p.f[29] += 1 } again = false }",
+        ),
+    ];
+    let forget = "\nfn forget() { unsafe { for p in PROCS.iter_mut().filter(|p| p.server) { for r in [5, 6, 7, 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] { p.f[r] = 0 } } } }\n";
+    let server = fs::read_to_string(reference().join(SOURCES[1])).unwrap();
+    let mut exam = Exam::new("proof-registers", "r1", &[12]).unwrap();
+    // Boots 2 and 7 have the harness's server.
+    let at = |s: usize, n: usize| Origin {
+        seed: format!("r{s}"),
+        ticket: 12,
+        boot: n,
+    };
+    exam.from = vec![(1..=20).flat_map(|s| [at(s, 1), at(s, 6)]).collect()];
+    let cases: Vec<Case> = exam.from[0]
+        .iter()
+        .map(|o| cases::case(12, &o.seed, o.boot))
+        .collect();
+    exam.work = vec![(12, cases)];
+    for (what, from, to) in lost {
+        let kernel = if from.is_empty() {
+            planted(&[])
+        } else {
+            planted(&[(what, from, to)]) + forget
+        };
+        let dir = workspace("registers", &kernel, Some(&server));
+        let r = graded(&mut exam, &dir).remove(0);
+        let bad = exam.failed.len();
+        println!(
+            "{what}: {bad} of 40 boots failed; {}",
+            r.error
+                .unwrap_or_default()
+                .lines()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(" / ")
+        );
+        assert_eq!(bad, if from.is_empty() { 0 } else { 40 }, "{what}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 /// R154 F2: boots of an earlier check come first in their own ticket, and the
 /// model is told which check a boot is from.
 #[test]
