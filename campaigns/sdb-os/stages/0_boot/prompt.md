@@ -37,7 +37,7 @@ run again, unchanged, in the later checks.
   | `link.ld` | the kernel's layout; it defines `_bss`, `_ebss`, `_stack`, `_end` |
   | `boot.rs` | the first instructions and the three firmware calls; copy it into `src/` |
   | `run.sh` | `./run.sh INIT [FILE...]` builds, packs and boots like the harness |
-  | `bundle.py` | packs files for the kernel |
+  | `bundle.py`, `screen.py` | pack files for the kernel; a screen and keys (ticket 20) |
   | `prog.ld`, `hello.rs` | the layout of a test program, and an example (ticket 1) |
 
 ## The bundle (fixed for the whole campaign)

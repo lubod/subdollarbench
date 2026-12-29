@@ -22,7 +22,7 @@ pub fn boots(ticket: u32) -> usize {
 pub const READY: &str = "sdb-os: ready";
 
 /// The tickets that exist so far.
-pub const TITLES: [&str; 20] = [
+pub const TITLES: [&str; 21] = [
     "Boot and list the bundle",
     "Run programs one after the other",
     "A wrong access stops only its program",
@@ -43,6 +43,7 @@ pub const TITLES: [&str; 20] = [
     "A server that is killed comes back",
     "Hostile programs",
     "Four processors",
+    "A 3D game",
 ];
 
 #[derive(Debug, Clone)]
@@ -58,6 +59,14 @@ pub struct Case {
     pub disk: Option<Disk>,
     /// Ticket 19: how many processors the machine has.
     pub cores: u32,
+    /// Ticket 20: the machine has a screen and keys.
+    pub screen: Option<Screen>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screen {
+    /// The harness's own `screen` program drives it, not the model's.
+    pub ours: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +106,9 @@ impl Case {
         }
         if self.server == Some(Server::Own) {
             all.push("files");
+        }
+        if self.screen.as_ref().is_some_and(|s| !s.ours) {
+            all.push("screen");
         }
         all
     }
@@ -1514,6 +1526,7 @@ fn side_by_side(ticket: u32, n: usize) -> bool {
         15 => matches!(n, 1 | 5 | 7),
         18 => n > 4,
         19 => n < 5,
+        20 => n == 5,
         _ => false,
     }
 }
@@ -1525,6 +1538,9 @@ pub fn cases(ticket: u32, seed: &str) -> Vec<Case> {
 pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
     let mut rng = Rng::new(seed, ticket, n);
     let rng = &mut rng;
+    if ticket == 20 {
+        return arcade(rng, seed, n);
+    }
     let mut names: Vec<String> = Vec::new();
     let mut name = |rng: &mut Rng| loop {
         let len = rng.range(1, 12);
@@ -1561,6 +1577,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
             server: None,
             disk: None,
             cores: 1,
+            screen: None,
         };
     }
     let mut server = None;
@@ -1832,7 +1849,148 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
         server,
         disk,
         cores: if ticket == 19 { 4 } else { 1 },
+        screen: None,
     }
+}
+
+/// Ticket 20: programs that use the screen, one at a time.
+fn arcade(rng: &mut Rng, seed: &str, n: usize) -> Case {
+    // The last boot plays the level that the one before left on the disk.
+    let row = &mut Rng::new(seed, 20, 1000 + n.min(6));
+    let mut names: Vec<String> = Vec::new();
+    let mut name = |rng: &mut Rng, first: char| loop {
+        let s: String = (0..rng.range(2, 9))
+            .map(|_| rng.pick(b"abcdefghijklmnopqrstuvwxyz") as char)
+            .collect();
+        let s = format!("{first}{s}");
+        if !names.contains(&s) {
+            names.push(s.clone());
+            return s;
+        }
+    };
+    let levels = [name(row, 'l'), name(row, 'l')];
+    let keys = |rng: &mut Rng, count: u64| -> String {
+        (0..count)
+            .map(|_| rng.pick(b"wwwwwwwwaaadddseee") as char)
+            .collect()
+    };
+    let patterns = |rng: &mut Rng| {
+        let frames = rng.range(7, 9);
+        Step::Patterns {
+            frames,
+            keys: keys(rng, frames + 1),
+            seed: rng.draw(),
+        }
+    };
+    let level = |rng: &mut Rng, k: usize| Step::Level {
+        name: levels[k].clone(),
+        seed: rng.draw(),
+    };
+    let game = |rng: &mut Rng, k: usize| {
+        let count = rng.range(12, 24);
+        Step::Game {
+            name: levels[k].clone(),
+            keys: keys(rng, count),
+            k: rng.range(0, 3),
+            seed: rng.draw() | 1,
+            timed: n != 5,
+        }
+    };
+    let mut all: Vec<Vec<Step>> = match n {
+        0 => vec![vec![patterns(rng)], vec![patterns(rng)]],
+        1 => vec![vec![patterns(rng)], vec![level(rng, 0)], vec![game(rng, 0)]],
+        4 => vec![
+            vec![level(rng, 0), level(rng, 1)],
+            vec![game(rng, 0)],
+            vec![game(rng, 1)],
+        ],
+        5 => {
+            // The others only compute, keep files and ask servers of their own.
+            let mut folder = Folder::new(rng, "", 1);
+            vec![
+                vec![level(rng, 0)],
+                vec![game(rng, 0)],
+                witness(rng, &mut folder),
+                parallel(rng, &mut folder, 1),
+            ]
+        }
+        6 => vec![vec![level(rng, 0), level(rng, 1)], vec![game(rng, 0)]],
+        7 => vec![vec![game(rng, 1)], vec![patterns(rng)]],
+        _ => vec![vec![level(rng, 0)], vec![game(rng, 0)]],
+    };
+    for steps in &mut all {
+        if !matches!(steps.last(), Some(Step::Reach { .. } | Step::Fall)) {
+            steps.push(exit(rng));
+        }
+    }
+    let programs: Vec<Program> = all
+        .into_iter()
+        .map(|steps| Program::new(name(rng, 'g'), steps, rng))
+        .collect();
+    let names: Vec<String> = programs.iter().map(|p| p.name.clone()).collect();
+    let ours = n == 1;
+    let (first, order) = if n == 5 {
+        let others = names[1..].join(" ");
+        (
+            format!("run {}\ntogether {others}\n", names[0]),
+            Order::Free,
+        )
+    } else {
+        (script("run", &names, rng), Order::Turn)
+    };
+    let disk = (n > 5).then_some(Disk {
+        sectors: 16_384,
+        base: 0,
+        ours: false,
+        kept: n == 7,
+        compared: false,
+        cut: None,
+    });
+    let servers = match n {
+        0 => "screen",
+        6 | 7 => "disk files screen",
+        _ => "files screen",
+    };
+    Case {
+        init: format!("server {servers}\n{first}"),
+        programs,
+        files: Vec::new(),
+        order,
+        server: match n {
+            0 => None,
+            1 => Some(Server::Ours(Vec::new())),
+            _ => Some(Server::Own),
+        },
+        disk,
+        cores: 1,
+        screen: Some(Screen { ours }),
+    }
+}
+
+/// What is wrong with a picture (`P6`, 320 x 200) beside Linux's.
+pub fn seen(want: &[u8], got: &[u8]) -> Option<String> {
+    const HEAD: &[u8] = b"P6\n320 200\n255\n";
+    let Some(got) = got
+        .strip_prefix(HEAD)
+        .filter(|g| g.len() == want.len() - HEAD.len())
+    else {
+        let size = got.split(|b| *b == b'\n').nth(1).unwrap_or(b"nothing");
+        return Some(format!(
+            "the screen shows no picture of 320 x 200, but {}",
+            String::from_utf8_lossy(size)
+        ));
+    };
+    let dots = || want[HEAD.len()..].chunks(3).zip(got.chunks(3)).enumerate();
+    let wrong = dots().filter(|(_, (a, b))| a != b).count();
+    let (i, (a, b)) = dots().find(|(_, (a, b))| a != b)?;
+    let light = |c: &[u8]| format!("red {}, green {}, blue {}", c[0], c[1], c[2]);
+    Some(format!(
+        "{wrong} of 64000 pixels differ, the first at x {}, y {}\n  expected: {}\n  got:      {}",
+        i % 320,
+        i / 320,
+        light(a),
+        light(b)
+    ))
 }
 
 /// The checksum of ticket 0: FNV-1a, 64 bits.
@@ -2097,7 +2255,7 @@ fn in_order(case: &Case, want: &[&str], got: &[&str]) -> Result<(), String> {
 }
 
 /// The init script, and the program the line belongs to.
-fn blame(case: &Case, line: &str) -> String {
+pub fn blame(case: &Case, line: &str) -> String {
     let mut out = format!("  init:     {}", case.init.trim_end().replace('\n', " | "));
     match &case.server {
         Some(Server::Own) => out.push_str("\n  files:    your servers/files.rs"),
@@ -2128,6 +2286,14 @@ fn blame(case: &Case, line: &str) -> String {
             "\n  disk:     {} sectors, {what}; its driver: {who}",
             disk.sectors
         ));
+    }
+    if let Some(screen) = &case.screen {
+        out.push_str("\n  screen:   its driver: ");
+        out.push_str(if screen.ours {
+            "the harness's own"
+        } else {
+            "your servers/screen.rs"
+        });
     }
     if case.cores > 1 {
         out.push_str(&format!(

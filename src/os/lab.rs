@@ -23,6 +23,8 @@ const SERVER_MAX: u64 = 4 << 20;
 const SERVER: &str = include_str!("../../campaigns/sdb-os/reference/servers/files.rs");
 /// The harness's own disk driver: the reference's.
 const DRIVER: &str = include_str!("../../campaigns/sdb-os/reference/servers/disk.rs");
+/// And its screen driver.
+const SCREEN: &str = include_str!("../../campaigns/sdb-os/reference/servers/screen.rs");
 /// Ticket 18 brings the call that does not wait; before it a server uses `send`.
 const ANSWERS: [&str; 2] = ["const ANSWER: usize = 508;", "const ANSWER: usize = 500;"];
 const HOLDS_NOTHING: &str = "const FIRST: &[(&str, usize, usize)] = &[];";
@@ -63,6 +65,8 @@ pub struct Boot {
     pub ended: String,
     /// Where the disk is not what Linux made of its file.
     pub disk: Option<String>,
+    /// The first picture that is not Linux's: whose, and what is wrong.
+    pub screen: Option<(String, String)>,
 }
 
 impl Lab {
@@ -80,6 +84,7 @@ impl Lab {
             jobs: jobs(cfg!(test)),
         };
         lab.put("drive.py", include_str!("lab/drive.py").as_bytes())?;
+        lab.put("screen.py", super::given::SCREEN_PY.as_bytes())?;
         lab.put("lib/lab.rs", super::programs::LAB.as_bytes())?;
         lab.put("lib/talk.rs", super::programs::TALK.as_bytes())?;
         lab.put("prog.ld", super::given::PROG_LD.as_bytes())?;
@@ -244,6 +249,9 @@ impl Lab {
     pub fn linux(&self, cases: &[(u32, Vec<Case>)]) -> Result<Vec<Vec<Vec<Answer>>>, InfraError> {
         for (id, _, p) in programs(cases) {
             self.put(&format!("programs/{id}.rs"), p.source.as_bytes())?;
+            if let Some(keys) = p.keys() {
+                self.put(&format!("programs/{id}.keys"), keys.as_bytes())?;
+            }
         }
         // What runs one after the other in one folder; `-`: no files.
         let mut groups = String::new();
@@ -263,7 +271,11 @@ impl Lab {
                     let name = format!("programs/disk.{ticket}-{c}.rs");
                     self.put(&name, DRIVER.as_bytes())?;
                 }
-                if case.server.is_none() && case.disk.is_none() {
+                if case.screen.as_ref().is_some_and(|s| s.ours) {
+                    let name = format!("programs/screen.{ticket}-{c}.rs");
+                    self.put(&name, SCREEN.as_bytes())?;
+                }
+                if case.server.is_none() && case.disk.is_none() && case.screen.is_none() {
                     ids.for_each(|id| groups.push_str(&format!("- {id}\n")));
                     continue;
                 }
@@ -319,7 +331,7 @@ impl Lab {
         served: &dyn Fn(&Case) -> bool,
     ) -> Result<Vec<Vec<Option<Boot>>>, InfraError> {
         // Boots that follow each other on one disk are one line.
-        let [mut rows, mut cuts, mut cores] = [const { String::new() }; 3];
+        let [mut rows, mut cuts, mut cores, mut keys] = [const { String::new() }; 4];
         for (t, (ticket, cs)) in cases.iter().enumerate() {
             for (c, case) in cs.iter().enumerate() {
                 if !served(case) {
@@ -331,6 +343,16 @@ impl Lab {
                 rows.push_str(&format!("{ticket}-{c}"));
                 if case.cores > 1 {
                     cores.push_str(&format!("{ticket}-{c} {}\n", case.cores));
+                }
+                for p in &case.programs {
+                    if let Some(pressed) = p.keys() {
+                        // Side by side one key waits until all others have ended.
+                        let ends = match case.order {
+                            super::cases::Order::Free => case.programs.len() - 1,
+                            _ => 0,
+                        };
+                        keys.push_str(&format!("{ticket}-{c} {} {pressed} 3 {ends}\n", p.name));
+                    }
                 }
                 if let Some(cut) = case.disk.as_ref().and_then(|d| d.cut.as_ref()) {
                     cuts.push_str(&format!(
@@ -352,7 +374,8 @@ impl Lab {
                 files.extend(case.files.iter().cloned());
                 let server = case.server.as_ref().map(|s| (*s != Server::Own, "files"));
                 let driver = case.disk.as_ref().map(|d| (d.ours, "disk"));
-                for (ours, name) in driver.into_iter().chain(server) {
+                let screen = case.screen.as_ref().map(|s| (s.ours, "screen"));
+                for (ours, name) in driver.into_iter().chain(server).chain(screen) {
                     let path = if ours {
                         format!("programs/{name}.{ticket}-{c}.elf")
                     } else {
@@ -378,6 +401,7 @@ impl Lab {
         self.put("rows", rows.trim_start().as_bytes())?;
         self.put("cuts", cuts.as_bytes())?;
         self.put("cores", cores.as_bytes())?;
+        self.put("keys", keys.as_bytes())?;
         let results = self.drive("boot", 900)?;
         let mut all = Vec::new();
         for (ticket, cs) in cases {
@@ -400,12 +424,44 @@ impl Lab {
                             Some(d) if d.compared => self.compare(&id)?,
                             _ => None,
                         },
+                        screen: self.pictures(&id, case)?,
                     })
                 });
             }
             all.push(one);
         }
         Ok(all)
+    }
+
+    /// The first picture in which the machine's screen is not what the program made
+    /// on Linux.
+    fn pictures(&self, id: &str, case: &Case) -> Result<Option<(String, String)>, InfraError> {
+        // The folder of the first boot on this disk.
+        let folder = match case.disk.as_ref().is_some_and(|d| d.kept) {
+            true => {
+                let (ticket, n) = id.split_once('-').expect("<ticket>-<case>");
+                let n: usize = n.parse().expect("a number");
+                format!("{ticket}-{}", n - 1)
+            }
+            false => id.to_string(),
+        };
+        for p in &case.programs {
+            for n in 0..p.keys().map_or(0, str::len) {
+                let want = self
+                    .dir
+                    .join(format!("folders/{folder}/{}.{n}.ppm", p.name));
+                let want = fs::read(want).map_err(|e| fault("read Linux's picture", e))?;
+                let got = self.dir.join(format!("bundles/{id}.{}.{n}.ppm", p.name));
+                let got = fs::read(got).unwrap_or_default();
+                if let Some(why) = super::cases::seen(&want, &got) {
+                    return Ok(Some((
+                        p.name.clone(),
+                        format!("frame {n} of {}: {why}", p.name),
+                    )));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// The first sector in which the machine's disk is not Linux's file.

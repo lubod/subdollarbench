@@ -362,7 +362,7 @@ pub const BAD_SECTORS: [&str; 13] = [
     "a read of sector 2^63",
     "message 99 to the disk",
     "a write behind the last sector",
-    "find(4)",
+    "find(9)",
     "find(2)",
     "device(1)",
     "dma(4096, ...)",
@@ -604,6 +604,25 @@ pub enum Step {
         k: u64,
         rounds: u64,
         seed: u64,
+    },
+    /// Ticket 20: parts of pictures, wrong requests and what must not be seen yet.
+    Patterns {
+        frames: u64,
+        keys: String,
+        seed: u64,
+    },
+    /// A new level for the game, in a file.
+    Level {
+        name: String,
+        seed: u64,
+    },
+    /// The 3D game: one picture before each key; `k` children help to draw.
+    Game {
+        name: String,
+        keys: String,
+        k: u64,
+        seed: u64,
+        timed: bool,
     },
     /// `k` children count together under a lock of their own.
     Counter {
@@ -943,6 +962,14 @@ impl Program {
         }
     }
 
+    /// The keys to press, one after each picture that it shows.
+    pub fn keys(&self) -> Option<&str> {
+        self.steps.iter().find_map(|s| match s {
+            Step::Patterns { keys, .. } | Step::Game { keys, .. } => Some(keys.as_str()),
+            _ => None,
+        })
+    }
+
     /// What the program does, in words the model can act on.
     pub fn story(&self) -> String {
         let told = self.steps.iter().filter(|s| !matches!(s, Step::State(_)));
@@ -1038,6 +1065,9 @@ impl Step {
             Step::State(_) => String::new(),
             Step::Hostile(h) => h.story(),
             Step::Meet { k, rounds, .. } => format!("{k} children meet {rounds} times in shared memory: each waits for all others in a loop, without a call"),
+            Step::Patterns { frames, .. } => format!("finds the screen (504 with 4), sets all colours and pixels, then {frames} times: changes some of both, waits for a key before it asks to show them, and sends a request that is wrong"),
+            Step::Level { name, .. } => format!("writes a level of 7,496 bytes to the file {name}"),
+            Step::Game { name, keys, k, .. } => format!("plays the 3D game with the level in the file {name}: {k} children help to draw into shared memory and hear of each picture through a pipe; it shows {} pictures and reads a key after each (the keys: {keys})", keys.len()),
             Step::Counter { k, each, .. } => format!("{k} children each add {each} times to numbers in shared memory, behind a lock made of lr.d and sc.d"),
             Step::Touch => "uses every page of its data and 180 KiB of its stack".into(),
             Step::Strikes(list) => format!("ends {}", strikes_say(list)),
@@ -1199,6 +1229,9 @@ impl Step {
             Step::State(names) => format!("state(&mut o, &[{}]);", strings(names)),
             Step::Hostile(h) => h.code(),
             Step::Meet { k, rounds, seed } => format!("meet(&mut o, {k}, {rounds}, {seed});"),
+            Step::Patterns { frames, seed, .. } => format!("patterns(&mut o, me, {frames}, {seed});"),
+            Step::Level { name, seed } => format!("make_level(&mut o, b\"{name}\\0\", {seed});"),
+            Step::Game { name, keys, k, seed, timed } => format!("game(&mut o, me, b\"{name}\\0\", {}, {k}, {seed}, {timed});", keys.len()),
             Step::Counter { k, each, seed } => format!("counter(&mut o, {k}, {each}, {seed});"),
             Step::Touch => "let a = addr_of_mut!(WORDS) as usize; let b = data(); deep(600, 1); o.s(b\"touched \").d(touched(a, b + ZEROS)).end();".into(),
             Step::Strikes(list) => format!("strikes(&mut o, &{list:?});"),
@@ -1237,7 +1270,7 @@ impl Step {
 
 /// The libraries of the test programs (`lab/drive.py` compiles them).
 pub const LAB: &str = include_str!("lab/prelude.rs");
-pub const TALK: &str = include_str!("lab/messages.rs");
+pub const TALK: &str = concat!(include_str!("lab/messages.rs"), include_str!("lab/game.rs"));
 const HEAD: &str = "#![no_std]\n#![no_main]\n#![allow(unused, static_mut_refs)]\nuse core::arch::asm;\nuse core::hint::black_box;\nuse core::ptr::addr_of_mut;\nuse lab::*;\n";
 /// A program with this line has a twin for Linux, which has no such calls.
 pub const TALKS: &str = "use talk::*;\n";
@@ -1301,6 +1334,9 @@ fn source(steps: &[Step], rng: &mut Rng) -> String {
                 | Step::Cull { .. }
                 | Step::Hostile(_)
                 | Step::Meet { .. }
+                | Step::Patterns { .. }
+                | Step::Level { .. }
+                | Step::Game { .. }
                 | Step::Counter { .. }
         )
     };
