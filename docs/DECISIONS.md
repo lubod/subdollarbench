@@ -1479,3 +1479,26 @@ Operator, 2026-12-29: "ano", after 11, 11 and 9 of 11 points in phases 1-2 (#69)
   each, $2.97 in all, all three at once (deepseek is off-peak until 01:00 UTC).
 - **Why:** it is built and checked, and it shows whether the ladder gets harder before
   tickets 14-20 are built. Those still wait for the operator's word (#53).
+- **Result, 2026-12-29 10:59 UTC** (points of phase 3; all three phases): deepseek 3 of 3
+  (14 of 14), mistral 3 of 3 (14 of 14), luna 3 of 3 (12 of 14). No harness fault.
+  Billed in phase 3: $0.23, $0.38 and $0.19; the whole pilot $1.94. Each model needed one
+  repair round, on ticket 12.
+- **No score is changed.** Every failed check of the nine runs was read, and each is the
+  model's own. The two test weaknesses below took no point from anybody.
+- **Luna's point for ticket 12 was luck.** Its kernel starts a group of programs with only
+  the program counter and the stack pointer restored (`enter_user`), so a file server that
+  was interrupted goes on with wrong registers and returns wrong bytes. The first check
+  caught it. The repair changed something else, and the second check, on a new seed, did
+  not hit it. On 16 new seeds the ticket catches it 3 times.
+- **Ticket 13 can fail a right kernel.** Mistral's kernel failed one of six new seeds
+  (`g6`, boot 8): the test takes 40 ms between two sleeping children as a certain order
+  (`src/os/cases.rs:986`), but each child's sleep starts when the child starts. There a
+  start took about 12 ms, which no ticket forbids, and every child woke at most 7 ms late,
+  within ticket 5's limit. Ticket 8 has the same assumption (`src/os/cases.rs:512`).
+- **Free regrade of the finished kernels**, six new seeds, tickets 0-13: deepseek 84 of
+  84; mistral 83 of 84 (the case above); luna loses 7 and 9 every time and 12 twice.
+- **#53's condition is met in part:** the failures are the models' own, and luna is
+  behind, but deepseek and mistral both have every point, so the ladder has no room left
+  to rank them.
+- **No paid sdb-os run until both weaknesses are fixed** (draft round 154). That changes
+  the grading, so sdb-os goes to `os.2` and these three careers can't be continued.
