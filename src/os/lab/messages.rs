@@ -203,6 +203,15 @@ pub fn later(o: &mut Line, v: usize, how: usize) {
     o.end();
 }
 
+// ---- a power cut (ticket 16) ----
+/// Remove these files, those that are there.
+pub fn cleared(o: &mut Line, names: &[&[u8]]) { for name in names { remove(name); } o.s(b"cleared").end(); }
+/// Linux says after each call how the files are; the kernel's programs don't.
+#[cfg(twin)]
+pub fn state(o: &mut Line, names: &[&[u8]]) { o.s(b"= "); look(o, names); o.end(); }
+#[cfg(not(twin))]
+pub fn state(_: &mut Line, _: &[&[u8]]) {}
+
 // ---- a disk (ticket 14). On Linux it is a file. ----
 const SECTOR: usize = 512;
 /// Read or write `n` sectors at `a`: what the driver answers.

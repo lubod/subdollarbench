@@ -340,10 +340,11 @@ fn r143_o3_ticket_4_is_fair_to_a_fair_kernel() {
 fn r143_o1_the_campaign_loads() {
     let lc = crate::campaign::load_campaign("sdb-os").unwrap();
     assert_eq!(lc.spec.stages.len(), cases::TITLES.len());
-    let mut total = [0.0; 3];
+    let mut total = [0.0; 4];
     for (s, title) in lc.spec.stages.iter().zip(cases::TITLES) {
         assert_eq!(s.title, title);
-        total[usize::from(s.id > 4) + usize::from(s.id > 10)] += s.budget_usd;
+        let phase = lc.spec.phases.iter().position(|p| p.stages.contains(&s.id));
+        total[phase.unwrap()] += s.budget_usd;
         let prompt = fs::read_to_string(lc.root.join(&s.prompt)).unwrap();
         assert!(prompt.contains("/workspace/READY"), "{}", s.prompt);
     }
@@ -541,6 +542,7 @@ fn r143_o4_the_planted_bugs_apply() {
         .chain(&PIPING)
         .chain(&DRIVING)
         .chain(&KEEPING)
+        .chain(&POWER)
         .copied()
     {
         if source.matches(good).count() != 1 {
@@ -886,7 +888,11 @@ fn r145_m1_messages_have_a_twin_and_wrong_calls_an_answer() {
     for ticket in 1..cases::TITLES.len() as u32 {
         for p in cases(ticket, "twin").into_iter().flat_map(|c| c.programs) {
             let twin = p.source.contains(programs::TALKS);
-            assert_eq!(twin, matches!(ticket, 8 | 10 | 11 | 14), "ticket {ticket}");
+            assert_eq!(
+                twin,
+                matches!(ticket, 8 | 10 | 11 | 14 | 16),
+                "ticket {ticket}"
+            );
         }
     }
 }
@@ -1210,8 +1216,8 @@ fn r146_s5_proof_the_files_must_come_from_the_server() {
         .replace("\nfn ", "\npub fn ")
         .replace("static mut TABLE", "pub static mut TABLE")
         .replace(
-            "struct File { check: u64, turn: u64, name: [u8; 64], long: usize, size: usize,",
-            "pub struct File { check: u64, turn: u64, name: [u8; 64], pub long: usize, pub size: usize,",
+            "struct File { turn: u64, name: [u8; 64], long: usize, size: usize,",
+            "pub struct File { turn: u64, name: [u8; 64], pub long: usize, pub size: usize,",
         );
     let kernel_with_files = format!(
         "{}\nmod store {{ use core::arch::asm; fn sys(_: usize, _: [usize; 4]) -> isize {{ 0 }}\n{public} }}\n",
@@ -1785,4 +1791,106 @@ fn r155_d2_proof_a_missing_driver_costs_its_tickets() {
         assert!(error.contains("there is no servers/disk.rs"), "{error}");
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// R156 E1: file servers that ticket 16 must catch. All of them pass ticket 15.
+const POWER: [Bug; 4] = [
+    ("new bytes go over the old ones", "let Some(q) = USED.iter().position(|u| !u) else {", "let Some(q) = Some(f.pages[k] as usize).filter(|p| *p != NONE as usize).or(USED.iter().position(|u| !u)) else {", 16),
+    ("each file has one record", "n * 4 + (f.turn & 1) as usize * 2", "n * 4", 16),
+    ("the record is written before the bytes", "        move_all(true, PAGES_AT + q * 8, DATA[q].as_mut_ptr(), PAGE) }\n    for k in first..=last { core::mem::swap(&mut f.pages[k], &mut new[k - first]) } f.size = f.size.max(at + from.len()); commit(n);",
+        " }\n    for k in first..=last { core::mem::swap(&mut f.pages[k], &mut new[k - first]) } f.size = f.size.max(at + from.len()); commit(n);\n    for k in first..=last { let q = f.pages[k] as usize; move_all(true, PAGES_AT + q * 8, DATA[q].as_mut_ptr(), PAGE) }", 16),
+    ("the record is written after the answer", "fn commit(n: usize) { unsafe { let f = &mut TABLE[n];", "static mut LATE: usize = FILES;\nfn commit(n: usize) { unsafe { LATE = n } }\nfn late() { unsafe { if LATE == FILES { return } let n = LATE; LATE = FILES; let f = &mut TABLE[n];", 16),
+];
+
+/// R156 E1: another right way: bytes go over the old ones, but first a log says
+/// all that one call changes. A start with a full log does it again.
+fn logged() -> [(&'static str, &'static str, &'static str); 4] {
+    [
+        (
+            "new bytes go over the old ones",
+            "let Some(q) = USED.iter().position(|u| !u) else {",
+            "let Some(q) = Some(f.pages[k] as usize).filter(|p| *p != NONE as usize).or(USED.iter().position(|u| !u)) else {",
+        ),
+        (
+            "writes wait for the record",
+            "fn move_all(write: bool, mut sector: usize, mut at: *mut u8, mut len: usize) { unsafe { if DISK < 0 { return }",
+            "static mut LOG: [u8; 20 * 512] = [0; 20 * 512]; const LOG_AT: usize = 16_320;
+/// Sector 0 of the log: how many sectors, a checksum, where each one belongs.
+unsafe fn head() -> &'static mut [u64; 64] { &mut *(LOG.as_mut_ptr() as *mut [u64; 64]) }
+unsafe fn sum_of_log() -> u64 { let n = head()[0].min(19) as usize; LOG[16..512 + n * 512].iter().fold(7, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3)) }
+unsafe fn done_again() { for i in 0..head()[0] as usize { moved(true, head()[2 + i] as usize, LOG.as_mut_ptr().add(512 + i * 512), 512) } head()[0] = 0; moved(true, LOG_AT, LOG.as_mut_ptr(), 512) }
+unsafe fn finish() { if DISK < 0 { return } let n = head()[0] as usize; head()[1] = sum_of_log(); moved(true, LOG_AT + 1, LOG.as_mut_ptr().add(512), n * 512); moved(true, LOG_AT, LOG.as_mut_ptr(), 512); done_again() }
+unsafe fn again() { if DISK < 0 { return } moved(false, LOG_AT, LOG.as_mut_ptr(), 20 * 512); if head()[0] > 0 && head()[0] < 20 && head()[1] == sum_of_log() { done_again() } head()[0] = 0 }
+fn move_all(write: bool, sector: usize, at: *mut u8, len: usize) { unsafe { if DISK < 0 { return } if !write { return moved(write, sector, at, len) }
+    for i in 0..len / 512 { let n = head()[0] as usize; head()[2 + n] = (sector + i) as u64; core::ptr::copy_nonoverlapping(at.add(i * 512), LOG.as_mut_ptr().add(512 + n * 512), 512); head()[0] += 1 } } }
+fn moved(write: bool, mut sector: usize, mut at: *mut u8, mut len: usize) { unsafe {",
+        ),
+        (
+            "the record ends the call",
+            "move_all(true, n * 4 + (f.turn & 1) as usize * 2, room.0.as_mut_ptr(), RECORD) } }",
+            "move_all(true, n * 4, room.0.as_mut_ptr(), RECORD); finish() } }",
+        ),
+        (
+            "a start looks into the log",
+            "DISK = sys(504, [3, 0, 0, 0]); load();",
+            "DISK = sys(504, [3, 0, 0, 0]); again(); load();",
+        ),
+    ]
+}
+
+/// The reference's file server with these places changed.
+fn server_with(changes: &[(&str, &str, &str)]) -> String {
+    let mut server = fs::read_to_string(reference().join(SOURCES[1])).unwrap();
+    for (what, from, to) in changes {
+        assert_eq!(server.matches(from).count(), 1, "{what}");
+        server = server.replacen(from, to, 1);
+    }
+    server
+}
+
+/// R156 E1: a server with a log passes tickets 12, 15 and 16. One that is wrong
+/// only while it repairs its files after a start (it forgets the log before all
+/// of it is done again) is caught, by a power cut in that moment.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r156_e1_proof_a_log_is_right_too() {
+    let kernel = fs::read_to_string(reference().join(SOURCES[0])).unwrap();
+    let right = server_with(&logged());
+    let repair = "head()[1] == sum_of_log() { done_again() }";
+    assert_eq!(right.matches(repair).count(), 1);
+    let wrong = right.replace(
+        repair,
+        "head()[1] == sum_of_log() { let n = head()[0]; head()[0] = 0; moved(true, LOG_AT, LOG.as_mut_ptr(), 512); head()[0] = n; done_again() }",
+    );
+    let [right, wrong] =
+        [("log", right), ("badlog", wrong)].map(|(n, s)| workspace(n, &kernel, Some(&s)));
+    let mut caught = 0;
+    for seed in &seeds(std::env::var("SDB_OS_SEED").ok()) {
+        let id = format!("proof-log-{seed}-{}", std::process::id());
+        let mut exam = Exam::new(&id, seed, &[12, 15, 16]).unwrap();
+        for r in graded(&mut exam, &right) {
+            assert!(r.passed, "{seed}, ticket {}: {}", r.stage, r.error.unwrap());
+        }
+        let r = graded(&mut exam, &wrong).remove(2);
+        println!("{seed}: {:?}", r.error);
+        caught += usize::from(!r.passed);
+    }
+    assert!(
+        caught > 0,
+        "a log that is forgotten too early was never caught"
+    );
+    for dir in [right, wrong] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r156_e1_proof_the_reference_passes_16() {
+    passes(&[16]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r156_e1_proof_bugs_of_ticket_16() {
+    none_missed(16, &POWER);
 }

@@ -479,6 +479,10 @@ pub enum Step {
     Blocks(Blocks),
     /// Ticket 15: opens each of these files, and says what is in it.
     Look(Vec<String>),
+    /// Ticket 16: removes these files, whatever is there.
+    Clear(Vec<String>),
+    /// Linux's program says how these files are now; the kernel's says nothing.
+    State(Vec<String>),
     /// Ticket 12: one call on the open file in `slot`.
     Open {
         slot: u64,
@@ -733,6 +737,12 @@ impl Flow {
     }
 }
 
+/// Names as a program's C strings.
+fn strings(names: &[String]) -> String {
+    let all: Vec<String> = names.iter().map(|n| format!("b\"{n}\\0\"")).collect();
+    all.join(", ")
+}
+
 /// `openat`'s flags in words.
 fn flags_say(flags: u64) -> String {
     let mut out = ["for reading", "for writing", "for both"][(flags & 3) as usize].to_string();
@@ -768,7 +778,8 @@ impl Program {
 
     /// What the program does, in words the model can act on.
     pub fn story(&self) -> String {
-        let parts: Vec<String> = self.steps.iter().map(Step::story).collect();
+        let told = self.steps.iter().filter(|s| !matches!(s, Step::State(_)));
+        let parts: Vec<String> = told.map(Step::story).collect();
         format!("{}: {}", self.name, parts.join("; "))
     }
 }
@@ -856,6 +867,8 @@ impl Step {
             Step::ChurnShared { len, times } => format!("{times} times: shares {len} bytes with a child that writes every page, reads them, gives them back"),
             Step::Message(m) => m.story(),
             Step::Blocks(b) => b.story(),
+            Step::Clear(names) => format!("removes {}, those that are there", names.join(", ")),
+            Step::State(_) => String::new(),
             Step::Look(names) => format!("opens {} and prints the size and a hash of each, or the error", names.join(", ")),
             Step::Open { slot, name, flags } => format!("opens {name} as file {slot} ({})", flags_say(*flags)),
             Step::Shut(slot) => format!("closes file {slot}"),
@@ -994,10 +1007,9 @@ impl Step {
             Step::ChurnShared { len, times } => format!("o.s(b\"shared churn \").d(churn_shared({len}, {times}) as isize).end();"),
             Step::Message(m) => m.code(),
             Step::Blocks(b) => b.code(),
-            Step::Look(names) => {
-                let names: Vec<String> = names.iter().map(|n| format!("b\"{n}\\0\"")).collect();
-                format!("look(&mut o, &[{}]); o.end();", names.join(", "))
-            }
+            Step::Look(names) => format!("look(&mut o, &[{}]); o.end();", strings(names)),
+            Step::Clear(names) => format!("cleared(&mut o, &[{}]);", strings(names)),
+            Step::State(names) => format!("state(&mut o, &[{}]);", strings(names)),
             Step::Open { slot, name, flags } => format!("let r = open({slot}, b\"{name}\\0\", {flags}); o.s(b\"open \").d(r).end();"),
             Step::Shut(slot) => format!("let r = shut({slot}); o.s(b\"close \").d(r).end();"),
             Step::Put { slot, at, len, seed } => format!("let r = put({slot}, {at}, {len}, {seed}); o.s(b\"put \").d(r).end();"),
@@ -1079,7 +1091,7 @@ fn source(steps: &[Step], rng: &mut Rng) -> String {
     let main: String = steps.iter().map(Step::code).collect();
     let messages = if steps
         .iter()
-        .any(|s| matches!(s, Step::Message(_) | Step::Blocks(_)))
+        .any(|s| matches!(s, Step::Message(_) | Step::Blocks(_) | Step::Clear(_)))
     {
         format!("{TALKS}{}", serve(rng))
     } else {
