@@ -1470,3 +1470,12 @@ Operator, 2026-12-29: "ano", after three times 5 of 5 in phase 1 (#68).
 - **What it does not show yet:** two of three models lost nothing, on 18-57 % of the
   phase's money (list price), so tickets 0-10 may be too easy to rank strong models. One
   career per model says little about the order.
+
+## 70. The sdb-os pilot goes on with phase 3 (2026-12-29)
+
+Operator, 2026-12-29: "ano", after 11, 11 and 9 of 11 points in phases 1-2 (#69).
+
+- **The same three models at high, on their own kernels:** tickets 11-13, at most $0.99
+  each, $2.97 in all, all three at once (deepseek is off-peak until 01:00 UTC).
+- **Why:** it is built and checked, and it shows whether the ladder gets harder before
+  tickets 14-20 are built. Those still wait for the operator's word (#53).
