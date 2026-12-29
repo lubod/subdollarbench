@@ -23,9 +23,9 @@ lanes=1
 results=""
 work=""
 
-# The processes of running cells. In brackets, or two of these searches at once
-# would each take the other for a cell.
-CELL='[s]ubdollarbench campaign run'
+# The processes of running cells: the program itself, not a command line that only
+# names it. Two of these searches at once would take each other for a cell.
+CELL='^([^ ]*/)?subdollarbench campaign run'
 cells() { pgrep -f "$CELL" || true; }
 
 fatal() {
@@ -218,11 +218,12 @@ self_test() {
     local record
     record="$dir/gates/$(git rev-parse --short=12 HEAD).os.txt"
 
-    (exec -a "pgrep -f $CELL" sleep 5) &
-    local search=$!
-    (exec -a "subdollarbench campaign run x" sleep 5) &
-    local cell=$!
+    (exec -a "pgrep -f subdollarbench campaign run" sleep 5) &
+    search=$!
+    (exec -a "/some/where/subdollarbench campaign run x" sleep 5) &
+    cell=$!
     sleep 0.2
+    trap 'kill "$search" "$cell" 2>/dev/null || true; rm -rf "$dir"' EXIT
     ! cells | grep -qx "$search" || { echo "[self-test] a search for cells is taken for a cell" >&2; exit 1; }
     cells | grep -qx "$cell" || { echo "[self-test] a running cell is not seen" >&2; exit 1; }
     kill "$search" "$cell"
