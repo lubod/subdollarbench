@@ -47,8 +47,9 @@ known_proofs() {
     "$work/proofs" os::tests::r --ignored --list 2>/dev/null \
         | sed -n 's/^os::tests::\(r[0-9]*_[a-z0-9]*_proof_.*\): test$/\1/p'
 }
+# TMPDIR: a proof that is stopped leaves up to 250 MB there, and /tmp is memory.
 program() {
-    CARGO_MANIFEST_DIR="$PWD" SDB_RUNS_DIR="$work/runs" exec timeout 300 nice -n 19 \
+    CARGO_MANIFEST_DIR="$PWD" SDB_RUNS_DIR="$work/runs" TMPDIR="$work/tmp" exec timeout 300 nice -n 19 \
         "$work/proofs" "os::tests::$1" --exact --ignored --nocapture
 }
 cell_runs() {
@@ -111,6 +112,8 @@ one() {
     echo "$pid" >"$work/pids/$proof"
     wait "$pid" || rc=$?
     rm -f "$work/pids/$proof"
+    # Stopped from outside: that says nothing about the proof.
+    [[ "$rc" -ne 143 ]] || return 0
     echo "$rc $((SECONDS - started))" >"$work/$proof.rc"
     {
         flock 7
@@ -144,7 +147,7 @@ run() {
     work="$(mktemp -d)"
     trap cleanup EXIT
     trap 'exit 143' INT TERM
-    mkdir "$work/pids" "$work/runs" "$work/results"
+    mkdir "$work/pids" "$work/runs" "$work/tmp" "$work/results"
     [[ -n "$results" ]] || results="$work/results"
     prepare
     proofs="$(chosen "$@")"
@@ -199,6 +202,7 @@ self_test() {
         sleep 0.2
         echo "- $1" >>"$dir/events"
         echo "output of $1"
+        [[ "$1" != "${stopped:-}" ]] || return 143
         [[ "$1" != "${fails:-}" ]]
     }
     most() { awk '$1 == "+" { n++; if (n > m) m = n } $1 == "-" { n-- } END { print m + 0 }' "$dir/events"; }
@@ -256,6 +260,11 @@ self_test() {
     try proof_a || die "a run with --results failed"
     [[ "$(cut -d' ' -f1 "$dir/kept/r1_a_proof_a.rc")" == 0 && -s "$dir/kept/r1_a_proof_a.log" ]] \
         || die "--results kept nothing"
+    stopped=r1_a_proof_b
+    if try proof_a proof_b; then die "a stopped proof passed"; fi
+    [[ ! -f "$dir/kept/r1_a_proof_b.rc" && -f "$dir/kept/r1_a_proof_a.rc" ]] \
+        || die "a stopped proof has a result"
+    echo "[self-test] a stopped proof has no result"
     echo "RESULT: PASS (os-proofs self-test)"
 }
 
