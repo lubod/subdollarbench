@@ -2,8 +2,8 @@
 //! containers are in `lab.rs`.
 
 use super::programs::{
-    Flow, Message, Needs, Program, Ptr, Rng, Step, Wrong, BAD_FILES, BAD_MAPS, BAD_PIPES,
-    BAD_WRITES, WRONG_CALLS,
+    Blocks, Flow, Message, Needs, Program, Ptr, Rng, Step, Wrong, BAD_FILES, BAD_MAPS, BAD_PIPES,
+    BAD_SECTORS, BAD_WRITES, WRONG_CALLS,
 };
 
 /// Boots per ticket in one verification.
@@ -12,7 +12,7 @@ pub const CASES: usize = 8;
 pub const READY: &str = "sdb-os: ready";
 
 /// The tickets that exist so far.
-pub const TITLES: [&str; 14] = [
+pub const TITLES: [&str; 16] = [
     "Boot and list the bundle",
     "Run programs one after the other",
     "A wrong access stops only its program",
@@ -27,6 +27,8 @@ pub const TITLES: [&str; 14] = [
     "A console program",
     "A file server",
     "Pipes",
+    "A disk driver",
+    "Files that stay",
 ];
 
 #[derive(Debug, Clone)]
@@ -38,6 +40,35 @@ pub struct Case {
     pub order: Order,
     /// Ticket 12: the file server this boot starts, and what its folder holds.
     pub server: Option<Server>,
+    /// Ticket 14: the machine's disk.
+    pub disk: Option<Disk>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Disk {
+    pub sectors: u64,
+    /// What `fill` makes of this number is on it at first; 0: zeros.
+    pub base: u64,
+    /// The harness's own `disk` program drives it, not the model's.
+    pub ours: bool,
+    /// It is the disk of the boot before, as that one left it (ticket 15).
+    pub kept: bool,
+    /// Afterwards it must hold what Linux's file does (ticket 14).
+    pub compared: bool,
+}
+
+impl Case {
+    /// The programs of the model's that this boot needs.
+    pub fn own_servers(&self) -> Vec<&'static str> {
+        let mut all = Vec::new();
+        if self.disk.as_ref().is_some_and(|d| !d.ours) {
+            all.push("disk");
+        }
+        if self.server == Some(Server::Own) {
+            all.push("files");
+        }
+        all
+    }
 }
 
 /// Who answers for files in a boot.
@@ -642,6 +673,52 @@ impl Folder {
     }
 }
 
+/// Ticket 14: a program that uses the sectors `at..at + n` of a disk with `all`.
+fn blocks(rng: &mut Rng, at: u64, n: u64, all: u64) -> Vec<Step> {
+    (0..rng.range(2, 4))
+        .map(|_| {
+            Step::Blocks(match rng.range(0, 7) {
+                0..=2 => Blocks::Requests(
+                    (0..rng.range(2, 9))
+                        .map(|_| {
+                            let count = rng.range(1, 7);
+                            let sector = at + rng.range(0, n - count);
+                            (rng.range(0, 1) == 0, sector, count, rng.draw() | 1)
+                        })
+                        .collect(),
+                ),
+                3 | 4 => {
+                    let count = rng.range(1, (n / 2).min(60));
+                    Blocks::Copy {
+                        from: at + rng.range(0, n / 2 - count),
+                        to: at + n / 2 + rng.range(0, n / 2 - count),
+                        n: count,
+                        piece: rng.range(1, 7),
+                    }
+                }
+                5 | 6 => {
+                    let k = rng.range(2, 4).min(n / 16);
+                    Blocks::Crowd {
+                        k,
+                        each: rng.range(2, 8),
+                        at: at + rng.range(0, n - k * 16),
+                        v: rng.draw() | 1,
+                    }
+                }
+                _ => {
+                    let mut kinds: Vec<u64> = (0..BAD_SECTORS.len() as u64).collect();
+                    rng.shuffle(&mut kinds);
+                    kinds.truncate(rng.range(3, 6) as usize);
+                    Blocks::Bad {
+                        kinds,
+                        last: all - 1,
+                    }
+                }
+            })
+        })
+        .collect()
+}
+
 /// Which name each of a program's files has.
 type Slots = [Option<String>; 6];
 
@@ -1078,6 +1155,15 @@ fn script(verb: &str, names: &[String], rng: &mut Rng) -> String {
     out
 }
 
+/// Boots that start their programs `together`, but compare only each one's own lines.
+fn side_by_side(ticket: u32, n: usize) -> bool {
+    match ticket {
+        6 | 8..=10 | 12..=14 => n > 4,
+        15 => matches!(n, 1 | 5 | 7),
+        _ => false,
+    }
+}
+
 pub fn cases(ticket: u32, seed: &str) -> Vec<Case> {
     (0..CASES).map(|n| case(ticket, seed, n)).collect()
 }
@@ -1119,9 +1205,27 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
             files,
             order: Order::Turn,
             server: None,
+            disk: None,
         };
     }
     let mut server = None;
+    let disk = match ticket {
+        14 => Some(Disk {
+            sectors: rng.range(8, 512) * 8,
+            base: rng.draw() | 1,
+            ours: matches!(n, 1 | 6),
+            kept: false,
+            compared: true,
+        }),
+        15 => Some(Disk {
+            sectors: 16_384,
+            base: 0,
+            ours: matches!(n, 3..=5),
+            kept: !matches!(n, 0 | 3 | 6),
+            compared: false,
+        }),
+        _ => None,
+    };
     let sweeping = ticket == 2 && n < 2;
     let mut all: Vec<Vec<Step>> = Vec::new();
     if sweeping {
@@ -1141,7 +1245,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
     } else {
         // Tickets 6 and 8-10 side by side: fewer programs, each with fewer children, so
         // that a boot stays within the memory its prompt promises.
-        let side_by_side = matches!(ticket, 6 | 8..=10 | 12 | 13) && n > 4;
+        let side_by_side = side_by_side(ticket, n);
         let count = rng.range(2, if side_by_side { 3 } else { 5 });
         // Ticket 12: programs that run one after the other share the folder; side
         // by side each has names of its own.
@@ -1149,6 +1253,13 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
             (12, false) => vec![Folder::new(rng, "", 1)],
             (12, true) => (0..count as usize)
                 .map(|i| Folder::new(rng, ["p", "q", "r"][i], count))
+                .collect(),
+            // Ticket 15: the boots on one disk know each other's names.
+            (15, _) => (0..3)
+                .map(|i| {
+                    let row = &mut Rng::new(seed, ticket, 1000 + n / 3 * 10 + i);
+                    Folder::new(row, ["p", "q", "r"][i], 9)
+                })
                 .collect(),
             _ => Vec::new(),
         };
@@ -1160,7 +1271,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
                 (f.0.clone(), size, rng.draw() | 1)
             });
             server = Some(Server::Ours(files.collect()));
-        } else if ticket == 12 {
+        } else if matches!(ticket, 12 | 15) {
             server = Some(Server::Own);
         }
         for _ in 0..count {
@@ -1179,6 +1290,51 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
                 steps = writer(rng);
             } else if ticket == 13 {
                 steps = piper(rng, side_by_side);
+            } else if ticket == 14 {
+                let all_of = disk.as_ref().map_or(0, |d| d.sectors);
+                // Side by side nobody writes the last sectors: one may read them.
+                let part = if side_by_side {
+                    (all_of - 8) / count
+                } else {
+                    all_of
+                };
+                let at = if side_by_side {
+                    all.len() as u64 * part
+                } else {
+                    0
+                };
+                steps = blocks(rng, at, part, all_of);
+                if matches!(n, 2 | 3) && all.is_empty() {
+                    // Each of these calls once in a check at the least.
+                    let kinds = (0..BAD_SECTORS.len() as u64).filter(|k| k % 2 == n as u64 % 2);
+                    steps.push(Step::Blocks(Blocks::Bad {
+                        kinds: kinds.collect(),
+                        last: all_of - 1,
+                    }));
+                }
+                if matches!(n, 0 | 1 | 4 | 6) && all.is_empty() {
+                    steps.push(Step::Blocks(Blocks::Leavers {
+                        k: rng.range(6, 10),
+                        reads: rng.range(250, 400),
+                        at: at + rng.range(0, part - 2),
+                    }));
+                }
+            } else if ticket == 15 {
+                let mine = if side_by_side {
+                    all.len()
+                } else {
+                    rng.range(0, 2) as usize
+                };
+                let names = |f: &Folder| f.names.iter().map(|n| n.0.clone()).collect();
+                steps.push(Step::Look(if side_by_side {
+                    names(&folders[mine])
+                } else {
+                    folders
+                        .iter()
+                        .flat_map(|f| names(f) as Vec<String>)
+                        .collect()
+                }));
+                steps.extend(filer(rng, &mut folders[mine], &[]));
             } else if ticket == 12 {
                 let held = match &server {
                     Some(Server::Ours(files)) if all.is_empty() => files.as_slice(),
@@ -1229,7 +1385,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
     let order = match (ticket, n) {
         (4, _) => Order::Share,
         (5, 1..) => Order::Wake,
-        (6 | 8..=10 | 12 | 13, 5..) => Order::Free,
+        _ if side_by_side(ticket, n) => Order::Free,
         _ => Order::Turn,
     };
     let mut init = if order != Order::Turn {
@@ -1237,8 +1393,11 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
     } else {
         script("run", &names, rng)
     };
-    if server.is_some() {
-        init.insert_str(0, "server files\n");
+    match (&disk, &server) {
+        (Some(_), Some(_)) => init.insert_str(0, "server disk files\n"),
+        (Some(_), None) => init.insert_str(0, "server disk\n"),
+        (None, Some(_)) => init.insert_str(0, "server files\n"),
+        (None, None) => {}
     }
     Case {
         init,
@@ -1246,6 +1405,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
         files: Vec::new(),
         order,
         server,
+        disk,
     }
 }
 
@@ -1395,6 +1555,22 @@ fn blame(case: &Case, line: &str) -> String {
             ));
         }
         None => {}
+    }
+    if let Some(disk) = &case.disk {
+        let who = if disk.ours {
+            "the harness's own"
+        } else {
+            "your servers/disk.rs"
+        };
+        let what = match (disk.kept, disk.base) {
+            (true, _) => "as the boot before left it",
+            (_, 0) => "full of zeros",
+            _ => "full of bytes",
+        };
+        out.push_str(&format!(
+            "\n  disk:     {} sectors, {what}; its driver: {who}",
+            disk.sectors
+        ));
     }
     let owner = case.programs.iter().find(|p| {
         line.starts_with(&format!("{}: ", p.name)) || line.starts_with(&format!("[{}] ", p.name))

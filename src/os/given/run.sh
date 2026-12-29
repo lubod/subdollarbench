@@ -18,8 +18,10 @@ for f in "$@"; do
     fi
     files+=("$f")
 done
+disk=(); idle=off
+[[ -z "${DISK:-}" ]] || idle=on disk=(-global virtio-mmio.force-legacy=false -drive "file=$DISK,format=raw,if=none,id=disk" -device virtio-blk-device,drive=disk,bus=virtio-mmio-bus.0)
 python3 bundle.py "$out/bundle" "$init" "${files[@]}"
 timeout "${SECONDS_MAX:-10}" qemu-system-riscv64 -machine virt -m 128M -smp 1 \
-    -display none -serial stdio -monitor none -bios default -icount shift=0,sleep=off \
+    -display none -serial stdio -monitor none -bios default -icount "shift=0,sleep=$idle" \
     -kernel "target/$T/release/kernel" \
-    -device "loader,file=$out/bundle,addr=0x84000000,force-raw=on" </dev/null
+    -device "loader,file=$out/bundle,addr=0x84000000,force-raw=on" "${disk[@]}" </dev/null
