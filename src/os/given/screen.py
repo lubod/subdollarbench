@@ -72,8 +72,10 @@ class Player:
                     pass
 
     def close(self):
-        if os.path.exists(self.address):
+        try:
             os.remove(self.address)
+        except FileNotFoundError:
+            pass  # QEMU has removed it.
 
 
 def main():
@@ -96,8 +98,9 @@ def main():
             time.sleep(0.002)
     else:
         p.kill()
+    ended = p.wait()
     player.close()
-    sys.exit(p.wait())
+    sys.exit(ended)
 
 
 if __name__ == "__main__":

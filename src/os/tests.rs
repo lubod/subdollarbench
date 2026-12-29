@@ -2203,3 +2203,22 @@ extern "C" fn umain() -> ! {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+/// R158 G1: QEMU removes its socket when it ends, perhaps just before the tool does.
+#[test]
+fn r158_g1_the_screen_tool_ends_when_the_socket_is_gone() {
+    let dir = temp("socket");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("screen.py"), given::SCREEN_PY).unwrap();
+    let script = "import os, sys; sys.path.append(sys.argv[1]); sys.dont_write_bytecode = True\nimport screen\np = screen.Player(None, None)\nos.path.exists = lambda _: True\np.close()";
+    let out = std::process::Command::new("python3")
+        .args(["-I", "-c", script])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
