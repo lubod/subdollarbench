@@ -156,3 +156,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [154](154.md) | sdb-os: a lost register is always caught, a slow start never fails | merged |
 | [155](155.md) | sdb-os, tickets 14 and 15: the disk | open |
 | [156](156.md) | sdb-os, tickets 16 and 17: power cuts, and servers that come back | open |
+| [157](157.md) | sdb-os, tickets 18 and 19: hostile programs, and four processors | open |
