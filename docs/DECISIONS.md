@@ -1459,3 +1459,14 @@ Operator, 2026-12-29: "ano", after three times 5 of 5 in phase 1 (#68).
   its peak price ends (#30).
 - **Why:** sdb-sql's phase 1 did not separate these models either; its phase 2 did.
 - **Tickets 14-20 wait** for this result and the operator's word (#53).
+- **Result, 2026-12-29 10:20 UTC** (points of phase 2; both phases): deepseek 6 of 6 (11
+  of 11), mistral 6 of 6 (11 of 11), luna 4 of 6 (Luna 9 of 11). No harness fault.
+  Billed in phase 2: $0.18, $0.28 and $0.25; the whole pilot $1.14. Deepseek passed all
+  eleven tickets on the first try; mistral needed one repair round, on ticket 7.
+- **Luna's failure is its own:** ticket 7 says a program may ask for 8 MiB 14 times, and
+  its kernel holds at most 1,024 pages (4 MiB) for a program (`MAX_ALLOCATIONS`). The
+  second try raised the limit and broke tickets 6, 8 and 10. Ticket 9 needs ticket 7.
+- **Not luck:** the two full-score kernels passed tickets 0-10 again on new seeds, $0.
+- **What it does not show yet:** two of three models lost nothing, on 18-57 % of the
+  phase's money (list price), so tickets 0-10 may be too easy to rank strong models. One
+  career per model says little about the order.
