@@ -53,9 +53,9 @@ class Output:
             return True
 
 
-def limited(cmd, seconds, folder=None, disk=None):
+def limited(cmd, seconds, folder=None, disk=None, keys=None, player=None):
     """Output (stdout only, at most FLOOD bytes) and how it ended."""
-    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE if player else keys or subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.DEVNULL, cwd=folder)
     out, end, why = Output(p), time.monotonic() + seconds, None
     if disk:
@@ -69,6 +69,8 @@ def limited(cmd, seconds, folder=None, disk=None):
                 break
             if len(out.text) > FLOOD:
                 why = "flood"
+            elif player:
+                player.look(out.text, p.stdin)
     if why is None:
         try:
             p.wait(max(0.1, end - time.monotonic()))
@@ -123,8 +125,9 @@ def linux(group):
         base = f"{LAB}/programs/{name}"
         elf = base + (".twin" if os.path.exists(base + ".twin") else ".elf")
         # argv[0] is the name before the first dot; the rest numbers the case.
+        pressed = open(base + ".keys", "rb") if os.path.exists(base + ".keys") else None
         out, how = limited(["qemu-riscv64", "-0", name.split(".")[0], elf], 30,
-                           None if folder == "-" else f"{LAB}/{folder}")
+                           None if folder == "-" else f"{LAB}/{folder}", keys=pressed)
         open(base + ".out", "wb").write(out)
         lines.append(f"{name} {how}")
     return "\n".join(lines)
@@ -240,6 +243,16 @@ stopped = set()
 CUTS = {}
 # How many processors a boot has, when it is more than one.
 CORES = {}
+# The keys of a boot that has a screen: for each program one after each picture.
+# HOLD: after this one the next key comes only when so many programs have ended.
+KEYS, HOLD = {}, {}
+
+
+def held(name, n, text):
+    """Whether key n has to wait for the other programs: who waits for a key must
+    not hold them up."""
+    after, ends = HOLD.get(name, (0, 0))
+    return ends > 0 and n == after and sum(l.startswith(b"[") for l in text[text.find(READY):].split(b"\n")) < ends
 
 
 def boot(name, disk, seconds=SECONDS):
@@ -248,11 +261,20 @@ def boot(name, disk, seconds=SECONDS):
     if ticket in stopped:
         return "skipped"
     # Idle time is skipped, but not while the disk may still answer.
-    has, idle, served = [], "off", None
+    has, idle, served, player = [], "off", None, None
+    if name in KEYS:
+        for old in [f for f in os.listdir(f"{LAB}/bundles") if f.startswith(name + ".") and f.endswith(".ppm")]:
+            os.remove(f"{LAB}/bundles/{old}")
+        from screen import Player  # given/screen.py
+        keys = KEYS[name]
+        idle, player = "on", Player(
+            lambda who, n, text: None if held(name, n, text) else keys.get(who, "")[n:n + 1].encode(),
+            lambda who, n: f"{LAB}/bundles/{name}.{who}.{n}.ppm" if n < len(keys.get(who, "")) else None)
+        has = player.options
     if os.path.exists(disk):
         shutil.copyfile(disk, disk + ".before")
         idle, served = "on", Disk(disk, name in CUTS)
-        has = ["-global", "virtio-mmio.force-legacy=false", "-drive",
+        has = [*has, "-global", "virtio-mmio.force-legacy=false", "-drive",
                f"file=nbd+unix:///?socket={served.address},format=raw,if=none,id=disk",
                "-device", "virtio-blk-device,drive=disk,bus=virtio-mmio-bus.0"]
     # Counted instructions make a boot repeat itself, but only one processor runs at
@@ -264,7 +286,9 @@ def boot(name, disk, seconds=SECONDS):
         ["qemu-system-riscv64", "-machine", "virt", "-m", "128M", *cores, "-display", "none",
          "-serial", "stdio", "-monitor", "none", "-bios", "default",
          "-kernel", f"{LAB}/kernel",
-         "-device", f"loader,file={LAB}/bundles/{name},addr=0x84000000,force-raw=on", *has], seconds, disk=served)
+         "-device", f"loader,file={LAB}/bundles/{name},addr=0x84000000,force-raw=on", *has], seconds, disk=served, player=player)
+    if player:
+        player.close()
     if served:
         served.join(5)
         served.close()
@@ -322,6 +346,13 @@ def main():
                 CUTS[line.split()[0]] = [int(n) for n in line.split()[1:]]
         if os.path.exists(f"{LAB}/cores"):
             CORES.update(line.split() for line in open(f"{LAB}/cores").read().splitlines())
+        sys.path.append(LAB)
+        sys.dont_write_bytecode = True
+        if os.path.exists(f"{LAB}/keys"):
+            for line in open(f"{LAB}/keys").read().splitlines():
+                boots, who, keys, after, ends = line.split(" ")
+                KEYS.setdefault(boots, {})[who] = keys
+                HOLD[boots] = (int(after), int(ends))
         results = {}
         # Each processor is a thread that never waits: those boots come after the
         # others, and only as many at a time as there is room for.

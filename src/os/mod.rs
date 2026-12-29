@@ -23,12 +23,14 @@ use std::time::Instant;
 pub mod given {
     pub const LINK_LD: &str = include_str!("given/link.ld");
     pub const PROG_LD: &str = include_str!("given/prog.ld");
-    pub const FILES: [(&str, &str, Option<u32>); 6] = [
+    pub const SCREEN_PY: &str = include_str!("given/screen.py");
+    pub const FILES: [(&str, &str, Option<u32>); 7] = [
         ("link.ld", LINK_LD, None),
         ("prog.ld", PROG_LD, None),
         ("boot.rs", include_str!("given/boot.rs"), None),
         ("bundle.py", include_str!("given/bundle.py"), Some(0o755)),
         ("run.sh", include_str!("given/run.sh"), Some(0o755)),
+        ("screen.py", SCREEN_PY, None),
         ("hello.rs", include_str!("given/hello.rs"), None),
     ];
 }
@@ -226,9 +228,9 @@ impl Exam {
         if let lab::Built::Failed(why) = self.lab.build(workdir)? {
             return Ok(all(&format!("[BUILD] {why}")));
         }
-        // Tickets 12, 14 and 15 also need programs of the model's.
+        // Tickets 12, 14 to 20 also need programs of the model's.
         let mut missing: Vec<(&str, String)> = Vec::new();
-        for name in ["disk", "files"] {
+        for name in ["disk", "files", "screen"] {
             let needs = |c: &cases::Case| c.own_servers().contains(&name);
             if self.work.iter().any(|w| w.1.iter().any(needs)) {
                 if let Some(why) = self.lab.server(workdir, name)? {
@@ -279,6 +281,13 @@ impl Exam {
                 };
                 let verdict = verdict.and_then(|()| match &boot.disk {
                     Some(e) => Err(e.clone()),
+                    None => Ok(()),
+                });
+                let verdict = verdict.and_then(|()| match &boot.screen {
+                    Some((who, e)) => Err(format!(
+                        "every line is right, but not {e}\n{}",
+                        cases::blame(case, &format!("{who}: "))
+                    )),
                     None => Ok(()),
                 });
                 let Err(e) = verdict else { continue };

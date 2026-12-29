@@ -3,7 +3,7 @@
   "version": 1,
   "task": "os",
   "title": "sdb-os: a microkernel, checked against Linux",
-  "description": "Tickets on one living workspace: a microkernel in Rust, without the standard library or crates, for a 64-bit RISC-V machine in QEMU. Fresh test programs run on Linux and on the kernel, and both must print the same and end the same. This definition holds tickets 0-19.",
+  "description": "Tickets on one living workspace: a microkernel in Rust, without the standard library or crates, for a 64-bit RISC-V machine in QEMU. Fresh test programs run on Linux and on the kernel, and both must print the same and end the same. This definition holds tickets 0-20.",
   "ladder": "continue",
   "leftover_retry": true,
   "stages": [
@@ -521,6 +521,44 @@
         9,
         12
       ]
+    },
+    {
+      "id": 20,
+      "type": "feature",
+      "title": "A 3D game",
+      "prompt": "stages/20_game/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20
+        ]
+      },
+      "budget_usd": 0.22,
+      "max_turns": 200,
+      "needs": [
+        9,
+        13,
+        15
+      ]
     }
   ],
   "phases": [
@@ -565,7 +603,8 @@
         16,
         17,
         18,
-        19
+        19,
+        20
       ]
     }
   ]

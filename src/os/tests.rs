@@ -370,6 +370,26 @@ fn r143_o4_proof_the_reference_passes() {
     passes(&[0, 1, 2, 3, 4]);
 }
 
+/// A script in the model's image, on this workspace; what it printed.
+fn in_the_image(dir: &Path, script: &str) -> String {
+    let out = std::process::Command::new("docker")
+        .args(["run", "--rm", "--pull=never", "--network", "none"])
+        .args(["--cpus=2.0", "--memory=2g", "--name"])
+        .arg(format!("sdb-os-boot-proof-tools-{}", std::process::id()))
+        .arg("-v")
+        .arg(format!("{}:/workspace", dir.display()))
+        .args(["-w", "/workspace", IMAGE, "bash", "-c", script])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    assert!(
+        out.status.success(),
+        "{script}: {text}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    text
+}
+
 /// R143 O1: the tools a model gets work as the prompts say, in its own image
 /// and without a network: a kernel made of `boot.rs` boots with `run.sh`, and
 /// the example program does the same on Linux and on the reference.
@@ -377,29 +397,7 @@ fn r143_o4_proof_the_reference_passes() {
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r143_o4_proof_the_given_tools_work() {
     use std::os::unix::fs::PermissionsExt;
-    let run = |dir: &Path, script: &str| -> String {
-        let out = std::process::Command::new("docker")
-            .args([
-                "run",
-                "--rm",
-                "--pull=never",
-                "--network",
-                "none",
-                "--cpus=2.0",
-            ])
-            .args(["--memory=2g", "--name", "sdb-os-boot-proof-tools", "-v"])
-            .arg(format!("{}:/workspace", dir.display()))
-            .args(["-w", "/workspace", IMAGE, "bash", "-c", script])
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
-        assert!(
-            out.status.success(),
-            "{script}: {text}\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        text
-    };
+    let run = in_the_image;
     let dir = temp("tools");
     fs::create_dir_all(dir.join("src")).unwrap();
     for d in [dir.clone(), dir.join("src")] {
@@ -477,7 +475,12 @@ fn r143_o4_proof_planted_bugs_are_caught() {
     assert!(missed.is_empty(), "missed: {missed:?}");
 }
 
-const SOURCES: [&str; 3] = ["src/main.rs", "servers/files.rs", "servers/disk.rs"];
+const SOURCES: [&str; 4] = [
+    "src/main.rs",
+    "servers/files.rs",
+    "servers/disk.rs",
+    "servers/screen.rs",
+];
 
 /// The bugs of one ticket that its grader does not notice. A bug is planted in
 /// the source that has its text: the kernel or the file server.
@@ -546,6 +549,7 @@ fn r143_o4_the_planted_bugs_apply() {
         .chain(&BACK)
         .chain(&HOSTILE)
         .chain(&CORES)
+        .chain(&PLAYING)
         .copied()
     {
         if source.matches(good).count() != 1 {
@@ -798,7 +802,10 @@ fn r144_p6_a_boot_never_has_too_many_programs() {
             },
             Step::Blocks(programs::Blocks::Crowd { k, .. }) => *k,
             Step::Blocks(programs::Blocks::Leavers { k, .. }) => k + 1,
-            Step::Appenders { k, .. } | Step::Meet { k, .. } | Step::Counter { k, .. } => *k,
+            Step::Appenders { k, .. }
+            | Step::Meet { k, .. }
+            | Step::Counter { k, .. }
+            | Step::Game { k, .. } => *k,
             Step::Storm { names, .. } => names.len() as u64,
             Step::Flow(f) => match f {
                 Flow::Records { k, .. } => *k,
@@ -812,7 +819,7 @@ fn r144_p6_a_boot_never_has_too_many_programs() {
         });
         1 + children.max().unwrap_or(0)
     }
-    for ticket in [6, 8, 9, 10, 11, 12, 13, 19] {
+    for ticket in [6, 8, 9, 10, 11, 12, 13, 19, 20] {
         let mut largest = 0;
         for seed in 0..300 {
             for case in cases(ticket, &format!("many{seed}")) {
@@ -983,7 +990,7 @@ fn r146_s1_proof_how_long_a_verification_takes() {
         }
         let cores = exam.lab.jobs;
         exam.lab.build(&reference()).unwrap();
-        for name in ["disk", "files"] {
+        for name in ["disk", "files", "screen"] {
             assert_eq!(exam.lab.server(&reference(), name).unwrap(), None);
         }
         let built = started.elapsed().as_secs_f64();
@@ -997,7 +1004,7 @@ fn r146_s1_proof_how_long_a_verification_takes() {
             linux - built,
             all - linux
         );
-        // On two cores; a cell has eight (R157: 20 tickets, 176 boots).
+        // On two cores; a cell has eight (R158: 21 tickets, 184 boots).
         assert!(all < 150.0);
     }
 }
@@ -1194,7 +1201,9 @@ fn workspace(name: &str, kernel: &str, server: Option<&str>) -> PathBuf {
     fs::write(dir.join(SOURCES[0]), kernel).unwrap();
     if let Some(s) = server {
         fs::write(dir.join(SOURCES[1]), s).unwrap();
-        fs::copy(reference().join(SOURCES[2]), dir.join(SOURCES[2])).unwrap();
+        for f in &SOURCES[2..] {
+            fs::copy(reference().join(f), dir.join(f)).unwrap();
+        }
     }
     dir
 }
@@ -1205,7 +1214,7 @@ fn workspace(name: &str, kernel: &str, server: Option<&str>) -> PathBuf {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r146_s5_proof_the_files_must_come_from_the_server() {
-    let [kernel, server, _] = SOURCES.map(|f| fs::read_to_string(reference().join(f)).unwrap());
+    let [kernel, server, ..] = SOURCES.map(|f| fs::read_to_string(reference().join(f)).unwrap());
     let from = server.find("/// Files that are there").unwrap();
     let to = server.find("#[no_mangle]").unwrap();
     let asking = "let Some(s) = server(service) else { if COMING[service] { p.state = State::Held(service); return } return done(i, -5) };";
@@ -1607,7 +1616,7 @@ fn r154_f2_proof_a_repair_is_checked_on_the_failed_boot() {
 /// R155 D1: kernels and drivers that ticket 14 must catch.
 const DRIVING: [Bug; 12] = [
     ("the devices are out of sight while no program is chosen", "in(reg) 8usize << 60 | KERNEL >> 12);\n    'scan", "in(reg) 0usize);\n    'scan", 14),
-    ("the controller sends one interrupt and no more", "p.state = State::Interrupt; again(); None", "p.state = State::Interrupt; None", 14),
+    ("the controller sends one interrupt and no more", "p.state = State::Interrupt(n); again(n); None", "p.state = State::Interrupt(n); None", 14),
     ("every program may drive", "if !p.server { return Some(-1) }", "", 14),
     ("the device's memory is not side by side", "*slot(p.root, at + (i << 12), false)", "*slot(p.root, at + ((n - 1 - i) << 12), false)", 14),
     ("a service that nobody is has the number 0", "PROCS[s].pid as isize }, None if unsafe { COMING[a0] } => { p.state = State::Held(a0); return true } None => -3 }", "PROCS[s].pid as isize }, None => 0 }", 14),
@@ -1792,7 +1801,7 @@ fn r155_d2_a_kept_disk_brings_its_first_boots() {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r155_d2_proof_a_missing_driver_costs_its_tickets() {
-    let [kernel, server, _] = SOURCES.map(|f| fs::read_to_string(reference().join(f)).unwrap());
+    let [kernel, server, ..] = SOURCES.map(|f| fs::read_to_string(reference().join(f)).unwrap());
     let dir = workspace("nodriver", &kernel, Some(&server));
     fs::remove_file(dir.join(SOURCES[2])).unwrap();
     let mut exam = Exam::new("proof-no-driver", "one", &[12, 14, 15]).unwrap();
@@ -1914,7 +1923,7 @@ const BACK: [Bug; 16] = [
     ("find does not wait", "None if unsafe { COMING[a0] }", "None if false", 17),
     ("a long call starts at its beginning again", "p.state = State::Held(was); continue", "p.ask.done = 0; p.state = State::Held(was); continue", 17),
     ("a server comes back once", "if me.keep { start(me.name, true, true) }", "if me.keep { start(me.name, true, false) }", 17),
-    ("the disk stays with the killed driver", "if DRIVER == me.pid { let_go() }", "if DRIVER == me.pid && n != 9 { let_go() }", 17),
+    ("the disk stays with the killed driver", "if DRIVER[u] == me.pid { let_go(u) }", "if DRIVER[u] == me.pid && n != 9 { let_go(u) }", 17),
     ("the memory of a killed program is lost", "drop_space(me.root, 2);\n    for e", "if n != 9 { drop_space(me.root, 2) }\n    for e", 17),
     ("the files of a killed program stay open", "for e in me.fds { release(e as usize) }", "if n != 9 { for e in me.fds { release(e as usize) } }", 17),
     ("nothing is said of a killed server", "if me.parent == INIT { say!", "if me.parent == INIT && !(me.keep && n == 9) { say!", 17),
@@ -1984,7 +1993,7 @@ const HOSTILE: [Bug; 13] = [
     ("page tables are never free again", "else { free(p) } } } free(t) }", "else { free(p) } } } if level == 2 { free(t) } }", 18),
     ("an answer waits", "        _ if p.f[17] == 508 => Some(-11),\n", "", 18),
     ("the kernel uses the program's stack", "let mut again = true; let at: usize;", "if user(p.root, p.f[2].wrapping_sub(8), W).is_none() { panic!(\"no stack\") } let mut again = true; let at: usize;", 18),
-    ("find believes any number", "504 => if a0 < 1 || a0 > 3 { -22 }", "504 => if a0 < 1 { -22 }", 18),
+    ("find believes any number", "504 => if a0 < 1 || a0 > 4 { -22 }", "504 => if a0 < 1 { -22 }", 18),
     ("munmap believes any length", "{ if at & 4095 != 0 || len >= 1 << 38 || at >= 1 << 38 { None }", "{ if at & 4095 != 0 { None }", 18),
     ("the file server waits for the deaf", "const ANSWER: usize = 508;", "const ANSWER: usize = 500;", 18),
     ("the file server ends at a short message", "if got < 32 { continue }\n        let [op, a, b, c]", "if got < 32 { sys(93, [3, 0, 0, 0]); }\n        let [op, a, b, c]", 18),
@@ -2053,4 +2062,129 @@ fn r157_h2_proof_any_processor_can_be_the_first() {
     });
     let _ = fs::remove_dir_all(&dir);
     assert!(caught);
+}
+
+/// R158 G1: kernels and screen drivers that ticket 20 must catch.
+const PLAYING: [Bug; 14] = [
+    ("a key is never waited for", "p.state = State::Key; return None }", "return Some(0) }", 20),
+    ("the kernel itself waits for the key", "p.state = State::Key; return None }", "let c = loop { if let Some(c) = key() { break c } }; to_user(p.root, ptr, &[c]); return Some(1) }", 20),
+    ("a key fills two bytes", "&[c]); PROCS[i].f[10] = 1 }", "&[c, c]); PROCS[i].f[10] = 1 }", 20),
+    ("the screen's interrupt is off", "(0x2080, 6)", "(0x2080, 2)", 20),
+    ("the screen interrupts once", "poke(PLIC + 0x20_1004, n as u32 + 1) }", "poke(PLIC + 0x20_1004, 1) }", 20),
+    ("a picture is seen while it is written", "copy_from_slice(data); count as isize }", "copy_from_slice(data); show(); count as isize }", 20),
+    ("colours are seen at once", "c[2] as u32 } count as isize }", "c[2] as u32 } show(); count as isize }", 20),
+    ("red is blue", "(c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32", "(c[2] as u32) << 16 | (c[1] as u32) << 8 | c[0] as u32", 20),
+    ("the lowest line stays behind", "command(0x105, &[0, 0, w, h, 0, 0, 1, 0])", "command(0x105, &[0, 0, w, h - 1, 0, 0, 1, 0])", 20),
+    ("the last pixels cannot be reached", "first < all && count <= all - first", "first < all && count < all - first", 20),
+    ("pixels past the end are cut", "64 if fits(ALL, 1) => { DOTS[first..first + count].copy_from_slice(data);", "64 if fits(ALL, 1) || count == 11 => { let n = data.len().min(ALL - first); DOTS[first..first + n].copy_from_slice(&data[..n]);", 20),
+    ("the length is not checked", " && data.len() == count * size;", " && data.len() + 1 >= count * size;", 20),
+    ("an unknown request is fine", "            _ => -22 };\n        let said", "            _ => 0 };\n        let said", 20),
+    ("each request takes 10 ms", "let r = match op {\n            64", "let ms = [0usize, 10_000_000]; sys(115, [1, 0, ms.as_ptr() as usize, 0]); let r = match op {\n            64", 20),
+];
+
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r158_g1_proof_the_reference_passes_20() {
+    passes(&[20]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r158_g1_proof_bugs_of_ticket_20_first() {
+    none_missed(20, &PLAYING[..7]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r158_g1_proof_bugs_of_ticket_20_second() {
+    none_missed(20, &PLAYING[7..]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r158_g1_proof_linux_agrees_with_itself() {
+    agrees(&[20]);
+}
+/// R158 G1: keys from the chip itself instead of the firmware, and a driver that
+/// looks until the screen has answered instead of waiting for the interrupt.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r158_g1_proof_other_right_ways_pass() {
+    let firmware = "let c: isize; unsafe { asm!(\"ecall\", in(\"a7\") 2, lateout(\"a0\") c, lateout(\"a1\") _) } u8::try_from(c).ok() }";
+    let chip = "unsafe { let at = (DEVICES + 0x1000_0000) as *const u8; if at.add(5).read_volatile() & 1 == 0 { None } else { Some(at.read_volatile()) } } }";
+    let dir = changed(firmware, chip);
+    let path = dir.join(SOURCES[3]);
+    let driver = fs::read_to_string(&path).unwrap();
+    let waits = "if sys(507, [2, 0, 0, 0]) != 0 { return false } set(0x64,";
+    assert_eq!(driver.matches(waits).count(), 1);
+    let looks = "sys(124, [0; 4]); set(0x64,";
+    fs::write(&path, driver.replacen(waits, looks, 1)).unwrap();
+    let mut exam = Exam::new("proof-other-screens", "one", &[20]).unwrap();
+    let r = graded(&mut exam, &dir).remove(0);
+    assert!(r.passed, "{:?}", r.error);
+    let _ = fs::remove_dir_all(&dir);
+}
+/// R158 G1: what the grader says of a picture.
+#[test]
+fn r158_g1_a_wrong_pixel_is_named() {
+    let mut want = b"P6\n320 200\n255\n".to_vec();
+    want.resize(15 + 64_000 * 3, 7);
+    assert_eq!(cases::seen(&want, &want), None);
+    let mut got = want.clone();
+    got[15 + (320 * 2 + 5) * 3 + 1] = 9;
+    let said = cases::seen(&want, &got).unwrap();
+    assert!(said.starts_with("1 of 64000 pixels differ, the first at x 5, y 2\n"));
+    assert!(said.contains("got:      red 7, green 9, blue 7"), "{said}");
+    let small = cases::seen(&want, b"P6\n640 480\n255\n").unwrap();
+    assert!(small.ends_with("but 640 480"), "{small}");
+    assert!(cases::seen(&want, b"").unwrap().ends_with("but nothing"));
+}
+/// R157 H2, R158 G1: `SMP=4` and `SCREEN=... KEYS=...` of the given `run.sh`: the
+/// picture is saved, and the key reaches the program after it.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r158_g1_proof_the_given_screen_works() {
+    use std::os::unix::fs::PermissionsExt;
+    let kernel = fs::read_to_string(reference().join(SOURCES[0])).unwrap();
+    let dir = workspace("screen-tools", &kernel, None);
+    fs::copy(reference().join(SOURCES[3]), dir.join("screen.rs")).unwrap();
+    for d in ["", "src", "servers"] {
+        fs::set_permissions(dir.join(d), fs::Permissions::from_mode(0o777)).unwrap();
+    }
+    give_files(&dir).unwrap();
+    let show = r#"#![no_std]
+#![no_main]
+use core::arch::{asm, global_asm};
+global_asm!(".globl _start", "_start: andi sp, sp, -16", "call umain");
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
+fn sys(n: usize, a: [usize; 5]) -> isize { let r; unsafe { asm!("ecall", in("a7") n, inlateout("a0") a[0] => r, in("a1") a[1], in("a2") a[2], in("a3") a[3], in("a4") a[4]) } r }
+fn ask(m: &[u8]) { let mut said = [0usize; 2]; sys(502, [sys(504, [4, 0, 0, 0, 0]) as usize, m.as_ptr() as usize, m.len(), said.as_mut_ptr() as usize, 16]); }
+#[no_mangle]
+extern "C" fn umain() -> ! {
+    // Colour 0 is 1, 2, 3 and colour 1 is 7, 8, 9; pixel 321 has colour 1.
+    let mut m = [0u8; 38]; m[0] = 65; m[16] = 2; m[32..].copy_from_slice(&[1, 2, 3, 7, 8, 9]); ask(&m);
+    let mut m = [0u8; 33]; m[0] = 64; m[8] = 65; m[9] = 1; m[16] = 1; m[32] = 1; ask(&m);
+    let mut m = [0u8; 32]; m[0] = 66; ask(&m);
+    let line = b"show: frame 0\n"; sys(64, [1, line.as_ptr() as usize, line.len(), 0, 0]);
+    let mut key = [0u8; 2]; sys(63, [0, key.as_mut_ptr() as usize, 1, 0, 0]); key[1] = b'\n';
+    sys(64, [1, key.as_ptr() as usize, 2, 0, 0]); sys(93, [5, 0, 0, 0, 0]); loop {} }
+"#;
+    fs::write(dir.join("show.rs"), show).unwrap();
+    let out = in_the_image(
+        &dir,
+        "printf 'server screen\nrun show\n' > /tmp/i && SCREEN=/tmp/seen KEYS=k ./run.sh /tmp/i screen.rs show.rs && head -c 15 /tmp/seen/show.0.ppm && tail -c +16 /tmp/seen/show.0.ppm | od -An -v -tu1 -w3 | tr -s ' ' | sort | uniq -c | tr -s ' ' && tail -c +$((16 + 321 * 3)) /tmp/seen/show.0.ppm | head -c 3 | od -An -tu1 | tr -s ' '",
+    );
+    let end = out.split("sdb-os: ready\n").nth(1).expect("a boot");
+    assert_eq!(
+        end,
+        "show: frame 0\nk\n[show] exit 5\nP6\n320 200\n255\n 63999 1 2 3\n 1 7 8 9\n 7 8 9\n"
+    );
+    let out = in_the_image(
+        &dir,
+        "printf 'run hello\n' > /tmp/i && SMP=4 ./run.sh /tmp/i hello.rs",
+    );
+    assert!(out.contains("Platform HART Count       : 4\n"), "{out}");
+    assert!(
+        out.ends_with("sdb-os: ready\nhello: hello\n[hello] exit 7\n"),
+        "{out}"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
