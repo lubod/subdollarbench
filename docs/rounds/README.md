@@ -153,4 +153,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [151](151.md) | Two or three comments on each model, and a shorter results page | merged |
 | [152](152.md) | The paid launcher can read sdb-os's checks | merged |
 | [153](153.md) | A right kernel always passes ticket 13 | merged |
-| [154](154.md) | sdb-os: a lost register is always caught, a slow start never fails | draft |
+| [154](154.md) | sdb-os: a lost register is always caught, a slow start never fails | open |
