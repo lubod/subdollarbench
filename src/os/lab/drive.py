@@ -238,6 +238,8 @@ def power_cut(path, log, text, cut):
 
 stopped = set()
 CUTS = {}
+# How many processors a boot has, when it is more than one.
+CORES = {}
 
 
 def boot(name, disk, seconds=SECONDS):
@@ -253,9 +255,14 @@ def boot(name, disk, seconds=SECONDS):
         has = ["-global", "virtio-mmio.force-legacy=false", "-drive",
                f"file=nbd+unix:///?socket={served.address},format=raw,if=none,id=disk",
                "-device", "virtio-blk-device,drive=disk,bus=virtio-mmio-bus.0"]
+    # Counted instructions make a boot repeat itself, but only one processor runs at
+    # a time then. With several, time is the host's.
+    cores = ["-smp", "1", "-icount", f"shift=0,sleep={idle}"]
+    if name in CORES:
+        cores = ["-smp", CORES[name], "-accel", "tcg,thread=multi"]
     out, how = limited(
-        ["qemu-system-riscv64", "-machine", "virt", "-m", "128M", "-smp", "1", "-display", "none",
-         "-serial", "stdio", "-monitor", "none", "-bios", "default", "-icount", f"shift=0,sleep={idle}",
+        ["qemu-system-riscv64", "-machine", "virt", "-m", "128M", *cores, "-display", "none",
+         "-serial", "stdio", "-monitor", "none", "-bios", "default",
          "-kernel", f"{LAB}/kernel",
          "-device", f"loader,file={LAB}/bundles/{name},addr=0x84000000,force-raw=on", *has], seconds, disk=served)
     if served:
@@ -313,9 +320,16 @@ def main():
         if os.path.exists(f"{LAB}/cuts"):
             for line in open(f"{LAB}/cuts").read().splitlines():
                 CUTS[line.split()[0]] = [int(n) for n in line.split()[1:]]
+        if os.path.exists(f"{LAB}/cores"):
+            CORES.update(line.split() for line in open(f"{LAB}/cores").read().splitlines())
         results = {}
+        # Each processor is a thread that never waits: those boots come after the
+        # others, and only as many at a time as there is room for.
+        many = [names for names in rows if names[0] in CORES]
         with ThreadPoolExecutor(JOBS) as pool:
-            list(pool.map(lambda names: row(names, results), rows))
+            list(pool.map(lambda names: row(names, results), [n for n in rows if n not in many]))
+        with ThreadPoolExecutor(max(1, JOBS // 4)) as pool:
+            list(pool.map(lambda names: row(names, results), many))
         # Twice: a skipped boot can stand before the one that hung.
         for names in rows + rows:
             again(names, results)

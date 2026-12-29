@@ -22,7 +22,7 @@ pub fn boots(ticket: u32) -> usize {
 pub const READY: &str = "sdb-os: ready";
 
 /// The tickets that exist so far.
-pub const TITLES: [&str; 19] = [
+pub const TITLES: [&str; 20] = [
     "Boot and list the bundle",
     "Run programs one after the other",
     "A wrong access stops only its program",
@@ -42,6 +42,7 @@ pub const TITLES: [&str; 19] = [
     "The power goes",
     "A server that is killed comes back",
     "Hostile programs",
+    "Four processors",
 ];
 
 #[derive(Debug, Clone)]
@@ -55,6 +56,8 @@ pub struct Case {
     pub server: Option<Server>,
     /// Ticket 14: the machine's disk.
     pub disk: Option<Disk>,
+    /// Ticket 19: how many processors the machine has.
+    pub cores: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -940,6 +943,96 @@ fn striker(rng: &mut Rng, folders: &mut [Folder], long: bool, turn: usize) -> Ve
     steps
 }
 
+/// Ticket 19: one of five programs that run at the same time on four processors.
+/// Time is the host's there, so nothing depends on who comes first. Together they
+/// are never more than 30 programs.
+fn parallel(rng: &mut Rng, folder: &mut Folder, kind: usize) -> Vec<Step> {
+    let mut steps = match kind {
+        0 => {
+            let mut steps = filer(rng, folder, &[]);
+            steps.push(Step::Storm {
+                names: ["1", "2", "3"]
+                    .map(|n| format!("{}{n}", folder.spare))
+                    .into(),
+                each: rng.range(10, 40),
+                list: Vec::new(),
+                seed: rng.draw() | 1,
+            });
+            steps
+        }
+        1 => {
+            let mut steps = talker(rng, false);
+            steps.extend(talker(rng, true));
+            steps.extend(talker(rng, false));
+            steps.retain(|s| {
+                !matches!(
+                    s,
+                    Step::Message(Message::Queue { .. } | Message::Abandoned { take: true, .. })
+                )
+            });
+            steps.push(Step::Message(Message::Clients {
+                k: 4,
+                each: rng.range(20, 60),
+                v: rng.draw(),
+            }));
+            steps
+        }
+        2 => {
+            let mut steps = parent(rng, 2);
+            steps.extend(parent(rng, 2));
+            steps.retain(|s| !matches!(s, Step::Poll { .. } | Step::Family { .. } | Step::Many(_)));
+            steps
+        }
+        3 => {
+            let mut steps = sharer(rng);
+            for s in &mut steps {
+                if let Step::ChurnShared { times, .. } = s {
+                    *times /= 4;
+                }
+            }
+            steps.push(Step::Counter {
+                k: 4,
+                each: rng.range(1_000, 4_000),
+                seed: rng.draw(),
+            });
+            steps
+        }
+        _ => {
+            let jobs = (0..4).map(|_| (rng.range(1, 300_000), rng.draw()));
+            let jobs = jobs.collect();
+            vec![
+                registers(rng),
+                Step::Churn {
+                    len: 1 << 20,
+                    times: rng.range(20, 60),
+                },
+                Step::Family { jobs, order: None },
+                registers(rng),
+            ]
+        }
+    };
+    // All starts of a boot together stay under 200, or a kernel that takes 15 ms
+    // for each could be too slow.
+    let at = rng.range(0, steps.len() as u64) as usize;
+    steps.insert(at, Step::Many(rng.range(15, 25)));
+    steps
+}
+
+/// Ticket 19: a program that has the machine for itself, and needs all of it.
+fn alone(rng: &mut Rng) -> Vec<Step> {
+    let meet = |rng: &mut Rng| Step::Meet {
+        k: 4,
+        rounds: rng.range(12_000, 14_000),
+        seed: rng.draw(),
+    };
+    let counter = Step::Counter {
+        k: 4,
+        each: rng.range(2_000, 6_000),
+        seed: rng.draw(),
+    };
+    vec![meet(rng), counter, Step::Many(25), meet(rng)]
+}
+
 /// Ticket 18: one thing a hostile program does. `turn` goes through the kinds.
 fn attack(rng: &mut Rng, folder: &Folder, turn: usize) -> Step {
     let name = format!("{}w", folder.spare);
@@ -1420,6 +1513,7 @@ fn side_by_side(ticket: u32, n: usize) -> bool {
         6 | 8..=10 | 12..=14 => n > 4,
         15 => matches!(n, 1 | 5 | 7),
         18 => n > 4,
+        19 => n < 5,
         _ => false,
     }
 }
@@ -1466,6 +1560,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
             order: Order::Turn,
             server: None,
             disk: None,
+            cores: 1,
         };
     }
     let mut server = None;
@@ -1527,6 +1622,8 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
             16 => 1,
             17 => rng.range(2, 3),
             18 if side_by_side => 3,
+            19 if side_by_side => 5,
+            19 => 2,
             18 => rng.range(2, 4),
             _ => rng.range(2, if side_by_side { 3 } else { 5 }),
         };
@@ -1537,6 +1634,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
             (12 | 18, true) => (0..count as usize)
                 .map(|i| Folder::new(rng, ["p", "q", "r"][i], count))
                 .collect(),
+            (19, _) => vec![Folder::new(rng, "", 1)],
             // Tickets 15-17: the boots on one disk know each other's names.
             (15..=17, _) => (0..3)
                 .map(|i| {
@@ -1555,7 +1653,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
                 (f.0.clone(), size, rng.draw() | 1)
             });
             server = Some(Server::Ours(files.collect()));
-        } else if matches!(ticket, 12 | 15..=18) {
+        } else if matches!(ticket, 12 | 15..=19) {
             server = Some(Server::Own);
         }
         for _ in 0..count {
@@ -1616,6 +1714,12 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
                         cut.after = rng.pick(&risks).0;
                     }
                 }
+            } else if ticket == 19 {
+                steps = if side_by_side {
+                    parallel(rng, &mut folders[0], (all.len() + n) % 5)
+                } else {
+                    alone(rng)
+                };
             } else if ticket == 18 {
                 let held = match &server {
                     Some(Server::Ours(files)) if all.is_empty() => files.as_slice(),
@@ -1727,6 +1831,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
         order,
         server,
         disk,
+        cores: if ticket == 19 { 4 } else { 1 },
     }
 }
 
@@ -2022,6 +2127,12 @@ fn blame(case: &Case, line: &str) -> String {
         out.push_str(&format!(
             "\n  disk:     {} sectors, {what}; its driver: {who}",
             disk.sectors
+        ));
+    }
+    if case.cores > 1 {
+        out.push_str(&format!(
+            "\n  machine:  {} processors, in real time",
+            case.cores
         ));
     }
     let owner = case.programs.iter().find(|p| {

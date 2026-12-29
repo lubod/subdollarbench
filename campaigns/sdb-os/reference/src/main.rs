@@ -1,8 +1,9 @@
-//! Reference microkernel, tickets 0-18: the bundle, programs in user mode, page
+//! Reference microkernel, tickets 0-19: the bundle, programs in user mode, page
 //! tables, checked calls, a timer that shares the processor, sleeping, copies
 //! of a program, memory on request, messages, shared memory, a console and a
 //! file server that are programs, pipes, a disk whose driver is a program,
-//! servers that start again, and no panic when a program takes all there is.
+//! servers that start again, and no panic when a program takes all there is,
+//! and up to eight processors, of which one at a time is in the kernel.
 #![no_std]
 #![no_main]
 use core::arch::{asm, global_asm};
@@ -11,6 +12,8 @@ global_asm!(
     ".section .text.entry", ".globl _start", "_start:",
     "la sp, _stack", "la t0, _bss", "la t1, _ebss",
     "1: bgeu t0, t1, 2f", "sd zero, 0(t0)", "addi t0, t0, 8", "j 1b", "2: call kmain",
+    // Another processor: a0 = its number, a1 = its stack.
+    ".globl second", "second:", "mv sp, a1", "call joined",
     ".align 4", ".globl trap", "trap:",
     "csrrw a0, sscratch, a0",
     "sd ra, 8(a0)", "sd sp, 16(a0)", "sd gp, 24(a0)", "sd tp, 32(a0)", "sd t0, 40(a0)", "sd t1, 48(a0)", "sd t2, 56(a0)", "sd s0, 64(a0)", "sd s1, 72(a0)",
@@ -18,15 +21,15 @@ global_asm!(
     "sd s2, 144(a0)", "sd s3, 152(a0)", "sd s4, 160(a0)", "sd s5, 168(a0)", "sd s6, 176(a0)", "sd s7, 184(a0)", "sd s8, 192(a0)", "sd s9, 200(a0)", "sd s10, 208(a0)", "sd s11, 216(a0)",
     "sd t3, 224(a0)", "sd t4, 232(a0)", "sd t5, 240(a0)", "sd t6, 248(a0)",
     "csrr t0, sscratch", "sd t0, 80(a0)", "csrr t0, sepc", "sd t0, 0(a0)",
-    "la sp, _stack", "call on_trap",
-    ".globl enter", "enter:", // a0 = frame, a1 = satp
-    "csrw satp, a1", "sfence.vma", "ld t0, 0(a0)", "csrw sepc, t0", "csrw sscratch, a0",
+    "ld sp, 256(a0)", "call on_trap",
+    ".globl enter", "enter:", // a0 = frame, a1 = satp, a2 = this processor's stack
+    "sd a2, 256(a0)", "csrw satp, a1", "sfence.vma", "ld t0, 0(a0)", "csrw sepc, t0", "csrw sscratch, a0",
     "ld ra, 8(a0)", "ld sp, 16(a0)", "ld gp, 24(a0)", "ld tp, 32(a0)", "ld t0, 40(a0)", "ld t1, 48(a0)", "ld t2, 56(a0)", "ld s0, 64(a0)", "ld s1, 72(a0)",
     "ld a1, 88(a0)", "ld a2, 96(a0)", "ld a3, 104(a0)", "ld a4, 112(a0)", "ld a5, 120(a0)", "ld a6, 128(a0)", "ld a7, 136(a0)",
     "ld s2, 144(a0)", "ld s3, 152(a0)", "ld s4, 160(a0)", "ld s5, 168(a0)", "ld s6, 176(a0)", "ld s7, 184(a0)", "ld s8, 192(a0)", "ld s9, 200(a0)", "ld s10, 208(a0)", "ld s11, 216(a0)",
     "ld t3, 224(a0)", "ld t4, 232(a0)", "ld t5, 240(a0)", "ld t6, 248(a0)", "ld a0, 80(a0)", "sret"
 );
-extern "C" { fn trap(); fn enter(frame: *const usize, satp: usize) -> !; static _end: u8; }
+extern "C" { fn trap(); fn second(); fn enter(frame: *const usize, satp: usize, stack: usize) -> !; static _end: u8; }
 
 fn sbi(ext: usize, fid: usize, a: usize, b: usize) { unsafe { asm!("ecall", in("a7") ext, in("a6") fid, inlateout("a0") a => _, inlateout("a1") b => _, out("a2") _, out("a3") _, out("a4") _, out("a5") _) } }
 fn put(s: &[u8]) { for &c in s { sbi(1, 0, c as usize, 0) } }
@@ -34,6 +37,16 @@ fn off(fail: bool) -> ! { sbi(0x53525354, 0, 0, fail as usize); loop {} }
 struct Out; impl Write for Out { fn write_str(&mut self, s: &str) -> fmt::Result { put(s.as_bytes()); Ok(()) } }
 macro_rules! say { ($($t:tt)*) => { let _ = writeln!(Out, $($t)*); } }
 #[panic_handler] fn panic(i: &core::panic::PanicInfo) -> ! { say!("kernel panic: {}", i); off(true) }
+
+// ---- processors ----
+/// Whoever holds LOCK is in the kernel; the others wait here or run programs.
+const HARTS: usize = 8; static LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// The processor that holds the lock, the program it runs or ran last, how many there are.
+static mut HART: usize = 0; static mut RUNS: [usize; HARTS] = [0; HARTS]; static mut COUNT: usize = 0;
+#[repr(align(16))] struct Stacks(#[allow(dead_code)] [[u8; 65536]; HARTS]); static mut STACKS: Stacks = Stacks([[0; 65536]; HARTS]);
+fn stack(h: usize) -> usize { core::ptr::addr_of!(STACKS) as usize + (h + 1) * 65536 }
+fn lock(h: usize) { while LOCK.swap(true, core::sync::atomic::Ordering::Acquire) { while LOCK.load(core::sync::atomic::Ordering::Relaxed) { core::hint::spin_loop() } } unsafe { HART = h; CUR = RUNS[h] } }
+fn unlock() { LOCK.store(false, core::sync::atomic::Ordering::Release) }
 
 // ---- the bundle: magic, count, then {name[32], offset, len} ----
 const BUNDLE: usize = 0x8400_0000; const RAM_END: usize = 0x8800_0000;
@@ -121,7 +134,10 @@ fn mprotect(p: &mut Proc, at: usize, len: usize, prot: usize) -> isize {
         *s = *s >> 10 << 10 | *s & SHARED | ASKED | to | if !held { 0 } else if to == 0 { HELD } else { V | U | AD } }, _ => return -12 } } 0 }
 
 // ---- programs ----
-#[repr(C)] #[derive(Clone, Copy)] struct Proc { f: [usize; 32], root: usize, state: State, pid: usize, parent: usize, free_at: usize, name: &'static str,
+#[repr(C)] #[derive(Clone, Copy)] struct Proc { f: [usize; 32], stack: usize, root: usize,
+    /// The processor that runs it now, plus one; another one wants it to end.
+    on: usize, doomed: bool,
+     state: State, pid: usize, parent: usize, free_at: usize, name: &'static str,
     /// The program's open files: places in OPEN.
     fds: [u8; FDS], ask: Ask,
     /// Started by `server` or `keep`, and has said what it provides: nobody waits for it.
@@ -138,12 +154,14 @@ fn mprotect(p: &mut Proc, at: usize, len: usize, prot: usize) -> isize {
     /// Waits for the disk's interrupt.
     Interrupt,
     /// Waits until somebody provides this again.
-    Held(usize) }
+    Held(usize),
+    /// Waits until the program with this number, which another processor runs, has ended.
+    Kill(usize) }
 /// The parent of a program that `init` started, and of one whose parent is gone.
 const INIT: usize = 0; const NOBODY: usize = usize::MAX;
 const MAX: usize = 64; static mut PIDS: usize = 0;
 fn new_pid() -> usize { unsafe { PIDS += 1; PIDS } }
-static mut PROCS: [Proc; MAX] = [Proc { f: [0; 32], root: 0, state: State::Free, pid: 0, parent: 0, free_at: 0, name: "", fds: [SHUT; FDS], ask: NOTHING, server: false, provided: false, keep: false }; MAX];
+static mut PROCS: [Proc; MAX] = [Proc { f: [0; 32], stack: 0, on: 0, doomed: false, root: 0, state: State::Free, pid: 0, parent: 0, free_at: 0, name: "", fds: [SHUT; FDS], ask: NOTHING, server: false, provided: false, keep: false }; MAX];
 static mut CUR: usize = 0;
 const TOP: usize = 0x3f_ffff_f000; const STACK: usize = 1 << 20;
 fn load(name: &'static str) -> Result<Proc, &'static str> {
@@ -165,7 +183,7 @@ fn fill(name: &'static str, b: &'static [u8], root: usize) -> Result<Proc, &'sta
     let sp = TOP - 128; let k = user(root, sp, W).unwrap(); unsafe { let q = k as *mut usize; *q = 1; *q.add(1) = sp + 64; core::ptr::copy_nonoverlapping(name.as_ptr(), (k + 64) as *mut u8, name.len()) }
     let mut f = [0; 32]; f[0] = r64(a + 24); f[2] = sp; unsafe { asm!("fence.i") }
     let mut fds = [SHUT; FDS]; fds[..3].fill(0);
-    Ok(Proc { f, root, state: State::Ready, pid: new_pid(), parent: INIT, free_at: 0x20_0000_0000, name, fds, ask: NOTHING, server: false, provided: false, keep: false })
+    Ok(Proc { f, stack: 0, on: 0, doomed: false, root, state: State::Ready, pid: new_pid(), parent: INIT, free_at: 0x20_0000_0000, name, fds, ask: NOTHING, server: false, provided: false, keep: false })
 }
 fn start(name: &'static str, server: bool, keep: bool) { match load(name) { Err(e) => { say!("[{}] {}", name, e); }
     Ok(mut p) => unsafe { p.server = server; p.keep = keep; for i in 0..MAX { if PROCS[i].state == State::Free { PROCS[i] = p; return } } say!("[{}] too many programs", name); } } }
@@ -186,7 +204,7 @@ fn end(i: usize, why: &str, n: usize) { unsafe { let me = PROCS[i]; if DRIVER ==
     if me.keep { start(me.name, true, true) } } }
 fn kill(pid: isize, sig: usize) -> isize { if sig > 64 { return -22 }
     let Some(i) = (0..MAX).find(|&i| unsafe { PROCS[i].pid as isize == pid && PROCS[i].state != State::Free }) else { return -3 };
-    if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_)) { end(i, "killed", 9) } 0 }
+    if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_)) { unsafe { if PROCS[i].on > 0 && i != CUR { PROCS[i].doomed = true; PROCS[CUR].state = State::Kill(PROCS[i].pid); return 0 } } end(i, "killed", 9) } 0 }
 /// `wait4` for program `w`: `None` while a child it asks for still runs.
 fn reap(w: usize, pid: isize, status: usize) -> Option<isize> { unsafe { let me = PROCS[w]; let mut any = false;
     for p in PROCS.iter_mut() { if p.state == State::Free || p.parent != me.pid || pid != -1 && pid != p.pid as isize { continue } any = true;
@@ -194,7 +212,7 @@ fn reap(w: usize, pid: isize, status: usize) -> Option<isize> { unsafe { let me 
     if any { None } else { Some(-10) } } }
 fn fork(p: &Proc) -> isize { unsafe { let Some(i) = (0..MAX).find(|&i| PROCS[i].state == State::Free) else { return -11 };
     let Some(root) = page() else { return -12 }; if !copy_space(p.root, root, 2) { drop_space(root, 2); return -12 }
-    let mut c = *p; c.root = root; c.f[10] = 0; c.pid = new_pid(); c.parent = p.pid; PROCS[i] = c;
+    let mut c = *p; c.on = 0; c.doomed = false; c.root = root; c.f[10] = 0; c.pid = new_pid(); c.parent = p.pid; PROCS[i] = c;
     for e in c.fds { if e != SHUT { OPEN[e as usize].users += 1 } } c.pid as isize } }
 // ---- messages ----
 // A message is copied from sender to receiver when both are there. What each of
@@ -330,18 +348,27 @@ fn pipe(i: usize) -> Option<isize> { unsafe { let p = &mut PROCS[i]; let len = p
             let n = room.min(len - p.ask.done); pump(q, q.at + q.len, p.root, p.f[11] + p.ask.done, n, true); q.len += n; p.ask.done += n;
             if p.ask.done == len { p.ask.done = 0; Some(len as isize) } else { None } }
         _ => Some(-9) } } }
+fn alive_or_not(pid: usize) -> bool { alive(pid as isize).is_some() }
 fn time() -> usize { let t; unsafe { asm!("rdtime {}", out(reg) t) } t }
 fn tick() { let t: usize; unsafe { asm!("rdtime {}", out(reg) t) } sbi(0x54494D45, 0, t + 10_000, 0) }
-fn next() -> ! { unsafe { 'scan: loop {
+/// Run program `i` on this processor; the lock is free from here on.
+fn go(i: usize) -> ! { unsafe { let h = HART; RUNS[h] = i; let p = &mut PROCS[i]; p.on = h + 1; let (f, root) = (p.f.as_ptr(), p.root); unlock(); enter(f, 8 << 60 | root >> 12, stack(h)) } }
+fn next() -> ! { unsafe { let h = HART; for p in PROCS.iter_mut() { if p.on == h + 1 { p.on = 0 } }
+    // The program that ran here can go on, and end, on another processor.
+    asm!("csrw satp, {}", "sfence.vma", in(reg) 8usize << 60 | KERNEL >> 12);
+    'scan: loop {
     let mut alive = false; let mut first = usize::MAX; let now = time();
     for k in 1..=MAX { let i = (CUR + k) % MAX; let counts = !(PROCS[i].server && PROCS[i].provided);
+        if PROCS[i].on > 0 { alive |= counts; continue }
         match PROCS[i].state { State::Free | State::Dead(_) => continue, State::Send(..) | State::Receive(_) | State::Interrupt | State::Held(_) => { alive |= counts; continue } State::Ready => {}
             State::Sleep(t) if now < t => { alive |= counts; first = first.min(t); continue } State::Sleep(_) => {}
+            State::Kill(pid) => if alive_or_not(pid) { alive |= counts; continue } else { PROCS[i].f[10] = 0 },
             State::Pipe => match pipe(i) { None => { alive |= counts; continue } Some(BROKEN) => { CUR = i; stop("killed", 13); continue 'scan } Some(r) => PROCS[i].f[10] = r as usize },
             State::Wait(pid, status) => match reap(i, pid, status) { None => { alive |= counts; continue } Some(r) => PROCS[i].f[10] = r as usize } }
-        PROCS[i].state = State::Ready; CUR = i; let p = &PROCS[i]; enter(p.f.as_ptr(), 8 << 60 | p.root >> 12) }
-    // Everybody sleeps: so does the machine, until the first one is due.
-    if alive { sbi(0x54494D45, 0, first, 0); asm!("wfi"); tick(); interrupted(); continue }
+        PROCS[i].state = State::Ready; go(i) }
+    // Everybody sleeps: so does this processor, until the first one is due; where
+    // there are others, they can have work for it soon.
+    if alive { if COUNT > 1 { first = first.min(now + 10_000) } sbi(0x54494D45, 0, first, 0); unlock(); asm!("wfi"); lock(h); tick(); interrupted(); continue }
     if !step() { off(false) } } } }
 
 fn print(root: usize, ptr: usize, len: usize) -> isize { let mut done = 0;
@@ -372,7 +399,7 @@ fn call(p: &mut Proc) -> bool { let (a0, a1, a2) = (p.f[10], p.f[11], p.f[12]); 
     let r = match p.f[17] { op @ (63 | 64) => match transfer(p, op) { Some(r) => r, None => return true },
         56 => match by_name(p, 56, a1, a2) { Some(r) => r, None => return true }, 35 => match by_name(p, 35, a1, 0) { Some(r) => r, None => return true },
         57 => match number(p, a0) { Some(e) => { release(e); p.fds[a0] = SHUT; 0 } None => -9 }, 62 => match seek(p, a0, a1, a2) { Some(r) => r, None => return true },
-        59 => pipe2(p, a0, a1), 24 => dup3(p, a0, a1, a2), 503 => provide(p, a0), 129 => { let me = p.pid; let r = kill(a0 as isize, a1); if a1 == 9 && a0 == me { return true } r }
+        59 => pipe2(p, a0, a1), 24 => dup3(p, a0, a1, a2), 503 => provide(p, a0), 129 => { let me = p.pid; let r = kill(a0 as isize, a1); if a1 == 9 && a0 == me || matches!(p.state, State::Kill(_)) { return true } r }
         504 => if a0 < 1 || a0 > 3 { -22 } else { match server(a0) { Some(s) => unsafe { PROCS[s].pid as isize }, None if unsafe { COMING[a0] } => { p.state = State::Held(a0); return true } None => -3 } },
         op @ 505..=507 => match drive(p, op, a0, a1) { Some(r) => r, None => return true }, 93 | 94 => { stop("exit", a0 & 255); return true } 124 => { p.f[10] = 0; return true }
         113 => { let t: usize; unsafe { asm!("rdtime {}", out(reg) t) } if a0 > 1 { -22 } else { let mut v = [0; 16];
@@ -389,10 +416,11 @@ fn call(p: &mut Proc) -> bool { let (a0, a1, a2) = (p.f[10], p.f[11], p.f[12]); 
         _ => -38 }; p.f[10] = r as usize; false }
 #[no_mangle] extern "C" fn on_trap(_f: *mut usize) -> ! { let (cause, status): (usize, usize); unsafe { asm!("csrr {}, scause", "csrr {}, sstatus", out(reg) cause, out(reg) status) }
     if status & 0x100 != 0 { let (e, v): (usize, usize); unsafe { asm!("csrr {}, sepc", "csrr {}, stval", out(reg) e, out(reg) v) } panic!("trap {} at {:x} value {:x}", cause, e, v) }
-    let p = unsafe { &mut *core::ptr::addr_of_mut!(PROCS[CUR]) }; let mut again = true; let at: usize; unsafe { asm!("csrr {}, stval", out(reg) at) }
+    lock((unsafe { *_f.add(32) } - stack(0)) / 65536);
+    let p = unsafe { &mut *core::ptr::addr_of_mut!(PROCS[CUR]) }; if p.doomed { if cause == 0x8000_0000_0000_0005 { tick() } stop("killed", 9); next() } let mut again = true; let at: usize; unsafe { asm!("csrr {}, stval", out(reg) at) }
     let need = match cause { 12 => X, 13 => R, _ => W };
     match cause { 12 | 13 | 15 if user(p.root, at, need).is_some() => {} 12 | 13 | 15 if starved(p.root, at, need) => { stop("killed", 9); again = false } 0x8000_0000_0000_0005 => { tick(); again = false } 0x8000_0000_0000_0009 => { interrupted(); again = false } 8 => again = !call(p), 2 => { stop("killed", 4); again = false } 3 => { stop("killed", 5); again = false } _ => { stop("killed", 11); again = false } }
-    if again { unsafe { enter(p.f.as_ptr(), 8 << 60 | p.root >> 12) } } next() }
+    if again { go(unsafe { CUR }) } next() }
 
 // ---- init: `list`, `run a`, `together a b c`, `server a`, `keep a` ----
 static mut AT: usize = 0;
@@ -405,5 +433,11 @@ fn step() -> bool { let s = find("init").expect("no init"); unsafe {
     let mut w = line.split_ascii_whitespace(); match w.next() { None => {} 
         Some("list") => for (n, b) in entries() { let h = b.iter().fold(0xcbf29ce484222325u64, |h, &c| (h ^ c as u64).wrapping_mul(0x100000001b3)); say!("{} {} {:016x}", n, b.len(), h); },
         Some(c @ ("run" | "server" | "keep")) => { SERVERS = (c != "run", c == "keep"); WAITING = line.trim_start().strip_prefix(c).unwrap_or("") } Some("together") => for n in w { start(n, false, false) }, Some(c) => { say!("init: unknown command {}", c); } } } true }
-#[no_mangle] extern "C" fn kmain() -> ! { let _ = RAM_END; unsafe { asm!("csrw stvec, {}", "csrs sie, {}", "csrc sstatus, {}", in(reg) trap as usize, in(reg) 0x220usize, in(reg) 0x100usize) }
-    unsafe { OPEN[0].kind = Kind::Console } for (a, v) in [(4, 1), (0x2080, 2), (0x20_1000, 0)] { poke(PLIC - DEVICES + a, v) } unsafe { KERNEL = space().unwrap(); asm!("csrw satp, {}", "sfence.vma", in(reg) 8usize << 60 | KERNEL >> 12) } say!("sdb-os: ready"); tick(); next() }
+fn ready() { unsafe { asm!("csrw stvec, {}", "csrs sie, {}", "csrc sstatus, {}", in(reg) trap as usize, in(reg) 0x220usize, in(reg) 0x100usize); COUNT += 1 } }
+/// The processors that the first one started; `wfi` lets them wait for work.
+#[no_mangle] extern "C" fn joined(h: usize) -> ! { lock(h); ready(); tick(); next() }
+#[no_mangle] extern "C" fn kmain(h: usize) -> ! { let _ = RAM_END; lock(h); ready();
+    unsafe { OPEN[0].kind = Kind::Console } for (a, v) in [(4, 1), (0x2080, 2), (0x20_1000, 0)] { poke(PLIC - DEVICES + a, v) } unsafe { KERNEL = space().unwrap(); asm!("csrw satp, {}", "sfence.vma", in(reg) 8usize << 60 | KERNEL >> 12) } say!("sdb-os: ready"); tick();
+    // Those that do not exist give an error.
+    for other in 0..HARTS { if other != h { unsafe { asm!("ecall", in("a7") 0x48534Dusize, in("a6") 0usize, inlateout("a0") other => _, inlateout("a1") second as usize => _, in("a2") stack(other)) } } }
+    next() }

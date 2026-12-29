@@ -5,6 +5,7 @@
 use core::arch::{asm, global_asm};
 use core::hint::black_box;
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use lab::*;
 extern "Rust" {
     /// What a server does with a request; every test program brings its own.
@@ -362,6 +363,38 @@ pub fn hoard(o: &mut Line, k: usize, name: &[u8]) { o.s(b"hoard"); let mut p = [
     for i in 0..k { p[i] = fork(); if p[i] == 0 { for _ in 0..300 { if lab::open(0, name, 0x42) < 0 { break } } nap(0, 5_000_000); sys(93, 0, 0, 0); } }
     for i in 0..k { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); }
     let r = lab::open(8, name, 0x42); o.s(b", then ").d((r >= 0) as isize); if r >= 0 { shut(8); } o.end(); }
+
+// ---- several processors (ticket 19) ----
+#[cfg(not(twin))]
+fn board() -> &'static [AtomicUsize; 8] { if map_as(5, 4096, 3, 0x21) != 0 { sys(93, 90, 0, 0); } unsafe { &*(at(5, 0) as *const [AtomicUsize; 8]) } }
+/// What child `i` adds in round `r`.
+fn share(i: usize, r: usize, v: usize) -> usize { (v ^ i * 77 + r).wrapping_mul(0x9e3779b97f4a7c15) >> 40 }
+fn total(k: usize, rounds: usize, v: usize) -> usize { (0..k).map(|i| (0..rounds).map(|r| share(i, r, v)).sum::<usize>()).sum() }
+/// Nobody goes on before all are there, and nobody tells the kernel: with a
+/// processor for each this takes no time, otherwise a turn for each round.
+pub fn meet(o: &mut Line, k: usize, rounds: usize, v: usize) {
+    #[cfg(not(twin))]
+    let (bad, sum) = { let b = board(); let mut p = [0isize; 8];
+        for i in 0..k { p[i] = fork(); if p[i] == 0 { for r in 0..rounds { b[2].fetch_add(share(i, r, v), SeqCst);
+            if b[0].fetch_add(1, SeqCst) == k - 1 { b[0].store(0, SeqCst); b[1].store(r + 1, SeqCst); } else { while b[1].load(SeqCst) == r { core::hint::spin_loop() } } } sys(93, 0, 0, 0); } }
+        for i in 0..k { let (w, s) = wait(p[i], 0); if w != p[i] || s != 0 { b[3].fetch_add(1, SeqCst); } }
+        let s = (b[3].load(SeqCst) as isize, b[2].load(SeqCst)); unmap(5, 0, 4096); s };
+    #[cfg(twin)]
+    let (bad, sum) = (0, total(k, rounds, v));
+    o.s(b"met, wrong: ").d(bad).s(b", ").d((sum % 1_000_000) as isize).end(); }
+/// The numbers behind the lock are read and written in pieces.
+pub fn counter(o: &mut Line, k: usize, each: usize, v: usize) {
+    #[cfg(not(twin))]
+    let (bad, sum) = { let b = board(); let mut p = [0isize; 8];
+        for i in 0..k { p[i] = fork(); if p[i] == 0 { let n = unsafe { (at(5, 1024) as *mut [usize; 2]) }; let mut bad = 0;
+            for r in 0..each { let mut t = 0; while b[0].compare_exchange_weak(0, i + 1, SeqCst, SeqCst).is_err() { t += 1; if t % 200 == 0 { sys(124, 0, 0, 0); } }
+                let mut x = unsafe { n.read_volatile() }; if x[0] != x[1] { bad = 1 } x[0] += share(i, r, v); unsafe { (n as *mut usize).write_volatile(x[0]); for _ in 0..r % 40 { core::hint::spin_loop() } (n as *mut usize).add(1).write_volatile(x[0]); }
+                if b[0].swap(0, SeqCst) != i + 1 { bad = 1 } }
+            sys(93, bad, 0, 0); } }
+        let s = { let mut e = 0; for i in 0..k { let (w, s) = wait(p[i], 0); if w != p[i] || s != 0 { e += 1 } } (e, unsafe { (at(5, 1024) as *const usize).read_volatile() }) }; unmap(5, 0, 4096); s };
+    #[cfg(twin)]
+    let (bad, sum) = (0, total(k, each, v));
+    o.s(b"counted, wrong: ").d(bad).s(b", ").d((sum % 1_000_000) as isize).end(); }
 
 // ---- a disk (ticket 14). On Linux it is a file. ----
 const SECTOR: usize = 512;

@@ -319,7 +319,7 @@ impl Lab {
         served: &dyn Fn(&Case) -> bool,
     ) -> Result<Vec<Vec<Option<Boot>>>, InfraError> {
         // Boots that follow each other on one disk are one line.
-        let (mut rows, mut cuts) = (String::new(), String::new());
+        let [mut rows, mut cuts, mut cores] = [const { String::new() }; 3];
         for (t, (ticket, cs)) in cases.iter().enumerate() {
             for (c, case) in cs.iter().enumerate() {
                 if !served(case) {
@@ -329,6 +329,9 @@ impl Lab {
                 let kept = case.disk.as_ref().is_some_and(|d| d.kept);
                 rows.push_str(if kept { " " } else { "\n" });
                 rows.push_str(&format!("{ticket}-{c}"));
+                if case.cores > 1 {
+                    cores.push_str(&format!("{ticket}-{c} {}\n", case.cores));
+                }
                 if let Some(cut) = case.disk.as_ref().and_then(|d| d.cut.as_ref()) {
                     cuts.push_str(&format!(
                         "{ticket}-{c} {} {} {} {}\n",
@@ -374,6 +377,7 @@ impl Lab {
         }
         self.put("rows", rows.trim_start().as_bytes())?;
         self.put("cuts", cuts.as_bytes())?;
+        self.put("cores", cores.as_bytes())?;
         let results = self.drive("boot", 900)?;
         let mut all = Vec::new();
         for (ticket, cs) in cases {

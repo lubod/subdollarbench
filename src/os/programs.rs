@@ -598,6 +598,19 @@ pub enum Step {
     /// Ends itself.
     Fall,
     Hostile(Hostile),
+    /// Ticket 19: `k` children go on only when all of them have come, `rounds`
+    /// times, without a call.
+    Meet {
+        k: u64,
+        rounds: u64,
+        seed: u64,
+    },
+    /// `k` children count together under a lock of their own.
+    Counter {
+        k: u64,
+        each: u64,
+        seed: u64,
+    },
     /// Uses every page of its data and bss, and 180 KiB of stack.
     Touch,
     /// Ticket 12: one call on the open file in `slot`.
@@ -1024,6 +1037,8 @@ impl Step {
             Step::Clear(names) => format!("removes {}, those that are there", names.join(", ")),
             Step::State(_) => String::new(),
             Step::Hostile(h) => h.story(),
+            Step::Meet { k, rounds, .. } => format!("{k} children meet {rounds} times in shared memory: each waits for all others in a loop, without a call"),
+            Step::Counter { k, each, .. } => format!("{k} children each add {each} times to numbers in shared memory, behind a lock made of lr.d and sc.d"),
             Step::Touch => "uses every page of its data and 180 KiB of its stack".into(),
             Step::Strikes(list) => format!("ends {}", strikes_say(list)),
             Step::Storm { names, each, list, .. } => format!(
@@ -1183,6 +1198,8 @@ impl Step {
             Step::Clear(names) => format!("cleared(&mut o, &[{}]);", strings(names)),
             Step::State(names) => format!("state(&mut o, &[{}]);", strings(names)),
             Step::Hostile(h) => h.code(),
+            Step::Meet { k, rounds, seed } => format!("meet(&mut o, {k}, {rounds}, {seed});"),
+            Step::Counter { k, each, seed } => format!("counter(&mut o, {k}, {each}, {seed});"),
             Step::Touch => "let a = addr_of_mut!(WORDS) as usize; let b = data(); deep(600, 1); o.s(b\"touched \").d(touched(a, b + ZEROS)).end();".into(),
             Step::Strikes(list) => format!("strikes(&mut o, &{list:?});"),
             Step::Storm { names, each, list, seed } => format!("storm(&mut o, &[{}], {each}, &{list:?}, {seed});", strings(names)),
@@ -1283,6 +1300,8 @@ fn source(steps: &[Step], rng: &mut Rng) -> String {
                 | Step::Slay { .. }
                 | Step::Cull { .. }
                 | Step::Hostile(_)
+                | Step::Meet { .. }
+                | Step::Counter { .. }
         )
     };
     let messages = if steps.iter().any(talks) {

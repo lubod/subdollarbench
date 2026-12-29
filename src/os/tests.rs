@@ -545,6 +545,7 @@ fn r143_o4_the_planted_bugs_apply() {
         .chain(&POWER)
         .chain(&BACK)
         .chain(&HOSTILE)
+        .chain(&CORES)
         .copied()
     {
         if source.matches(good).count() != 1 {
@@ -567,7 +568,7 @@ fn r143_o4_the_planted_bugs_apply() {
 const LATER: [Bug; 21] = [
     ("sleeping does nothing", "p.state = State::Sleep(time()", "p.state = State::Sleep(0 & time()", 5),
     ("a sleeper keeps the processor", "p.state = State::Sleep(time().saturating_add(s.saturating_mul(10_000_000)).saturating_add(n.div_ceil(100) + 1)); return true }", "let t = time() + n.div_ceil(100) + 1; while time() < t {} 0 }", 5),
-    ("the machine stops when all sleep", "if alive { sbi(", "if alive && first == usize::MAX { sbi(", 5),
+    ("the machine stops when all sleep", "    if alive { if COUNT > 1", "    if alive && first == usize::MAX { if COUNT > 1", 5),
     ("a sleeper waits for a quiet moment", "State::Sleep(t) if now < t =>", "State::Sleep(t) if now < t || PROCS.iter().any(|p| p.state == State::Ready) =>", 5),
     ("a bad time is taken", "(s as isize) < 0 || n >= 1_000_000_000", "false", 5),
     ("a sleeper wakes a little early", "n.div_ceil(100) + 1", "n / 101", 5),
@@ -762,7 +763,9 @@ fn r144_p6_proof_linux_agrees_with_itself() {
 }
 fn agrees(tickets: &[u32]) {
     let [one, two, other] = ["again", "again", "another"].map(|seed| {
-        let exam = Exam::new("proof-again", seed, tickets).unwrap();
+        // Proofs can run side by side.
+        let id = format!("proof-again-{}-{}", tickets[0], std::process::id());
+        let exam = Exam::new(&id, seed, tickets).unwrap();
         exam.lab.linux(&exam.work).unwrap()
     });
     assert!(one == two, "Linux gave two different answers");
@@ -795,7 +798,8 @@ fn r144_p6_a_boot_never_has_too_many_programs() {
             },
             Step::Blocks(programs::Blocks::Crowd { k, .. }) => *k,
             Step::Blocks(programs::Blocks::Leavers { k, .. }) => k + 1,
-            Step::Appenders { k, .. } => *k,
+            Step::Appenders { k, .. } | Step::Meet { k, .. } | Step::Counter { k, .. } => *k,
+            Step::Storm { names, .. } => names.len() as u64,
             Step::Flow(f) => match f {
                 Flow::Records { k, .. } => *k,
                 Flow::Ends { naps, .. } => naps.len() as u64,
@@ -808,7 +812,7 @@ fn r144_p6_a_boot_never_has_too_many_programs() {
         });
         1 + children.max().unwrap_or(0)
     }
-    for ticket in [6, 8, 9, 10, 11, 12, 13] {
+    for ticket in [6, 8, 9, 10, 11, 12, 13, 19] {
         let mut largest = 0;
         for seed in 0..300 {
             for case in cases(ticket, &format!("many{seed}")) {
@@ -891,8 +895,8 @@ fn r145_m1_messages_have_a_twin_and_wrong_calls_an_answer() {
         for p in cases(ticket, "twin").into_iter().flat_map(|c| c.programs) {
             let twin = p.source.contains(programs::TALKS);
             let some = matches!(ticket, 8 | 10 | 11 | 14 | 16 | 17);
-            // Ticket 18: only the hostile ones.
-            assert!(twin == some || ticket == 18, "ticket {ticket}");
+            // Tickets 18 and 19: some of them.
+            assert!(twin == some || ticket >= 18, "ticket {ticket}");
         }
     }
 }
@@ -993,7 +997,8 @@ fn r146_s1_proof_how_long_a_verification_takes() {
             linux - built,
             all - linux
         );
-        assert!(all < 90.0);
+        // On two cores; a cell has eight (R157: 20 tickets, 176 boots).
+        assert!(all < 150.0);
     }
 }
 
@@ -1395,15 +1400,22 @@ fn planted(changes: &[(&str, &str, &str)]) -> String {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r154_f3_proof_a_slow_start_is_no_fault() {
+    slow_kernels(0..12);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r154_f3_proof_a_slow_start_is_no_fault_later() {
+    slow_kernels(12..cases::TITLES.len() as u32);
+}
+fn slow_kernels(tickets: std::ops::Range<u32>) {
     let list = |name: &str| {
         std::env::var(name)
             .ok()
             .map(|v| v.split(',').map(String::from).collect::<Vec<_>>())
     };
-    let tickets: Vec<u32> = list("SDB_OS_TICKETS")
-        .map_or((0..cases::TITLES.len() as u32).collect(), |v| {
-            v.iter().map(|t| t.parse().unwrap()).collect()
-        });
+    let tickets: Vec<u32> = list("SDB_OS_TICKETS").map_or(tickets.collect(), |v| {
+        v.iter().map(|t| t.parse().unwrap()).collect()
+    });
     let seeds = list("SDB_OS_SEEDS").unwrap_or_else(|| {
         vec![
             "g6".into(),
@@ -1594,7 +1606,7 @@ fn r154_f2_proof_a_repair_is_checked_on_the_failed_boot() {
 
 /// R155 D1: kernels and drivers that ticket 14 must catch.
 const DRIVING: [Bug; 12] = [
-    ("the devices are out of sight while no program is chosen", "in(reg) 8usize << 60 | KERNEL >> 12); drop_space", "in(reg) 0usize); drop_space", 14),
+    ("the devices are out of sight while no program is chosen", "in(reg) 8usize << 60 | KERNEL >> 12);\n    'scan", "in(reg) 0usize);\n    'scan", 14),
     ("the controller sends one interrupt and no more", "p.state = State::Interrupt; again(); None", "p.state = State::Interrupt; None", 14),
     ("every program may drive", "if !p.server { return Some(-1) }", "", 14),
     ("the device's memory is not side by side", "*slot(p.root, at + (i << 12), false)", "*slot(p.root, at + ((n - 1 - i) << 12), false)", 14),
@@ -1997,5 +2009,48 @@ fn r157_h1_proof_bugs_of_ticket_18_second() {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r157_h1_proof_linux_agrees_with_itself() {
-    agrees(&[18]);
+    agrees(&[18, 19]);
+}
+
+/// R157 H2: kernels that ticket 19 must catch.
+const CORES: [Bug; 8] = [
+    ("only one processor works", "for other in 0..HARTS { if other != h {", "for other in 0..HARTS { if false {", 19),
+    ("three processors work", "for other in 0..HARTS { if other != h {", "for other in 0..HARTS { if other != h && other != (h + 1) % 4 {", 19),
+    ("nobody waits for the lock", "while LOCK.swap(true, core::sync::atomic::Ordering::Acquire) {", "while false {", 19),
+    ("two processors run one program", "if PROCS[i].on > 0 { alive |= counts; continue }\n", "", 19),
+    ("an idle processor keeps the old page table", "    asm!(\"csrw satp, {}\", \"sfence.vma\", in(reg) 8usize << 60 | KERNEL >> 12);\n    'scan: loop {", "    'scan: loop {", 19),
+    ("lines are printed without the lock", "fn print(root: usize, ptr: usize, len: usize) -> isize { let mut done = 0;", "fn print(root: usize, ptr: usize, len: usize) -> isize { let h = unsafe { HART }; unlock(); let r = printed(root, ptr, len); lock(h); r }\nfn printed(root: usize, ptr: usize, len: usize) -> isize { let mut done = 0;", 19),
+    ("an idle processor sleeps on", "if COUNT > 1 { first = first.min(now + 10_000) }", "", 19),
+    ("messages are copied without the lock", "    copy(source, start, sink, at, len.min(room));", "    let h = HART; unlock(); copy(source, start, sink, at, len.min(room)); lock(h);", 19),
+];
+
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h2_proof_the_reference_passes_19() {
+    passes(&[19]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h2_proof_bugs_of_ticket_19() {
+    none_missed(19, &CORES);
+}
+
+/// R157 H2: any of the four can be the first one, by chance. A kernel that takes
+/// it for number 0 leaves one idle in three of four boots; three boots of a check
+/// need all four, so this runs three checks.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h2_proof_any_processor_can_be_the_first() {
+    let dir = changed(
+        "for other in 0..HARTS { if other != h {",
+        "for other in 1..HARTS { if other != h {",
+    );
+    let caught = ["one", "two", "three"].into_iter().any(|seed| {
+        let id = format!("proof-first-{seed}-{}", std::process::id());
+        let mut exam = Exam::new(&id, seed, &[19]).unwrap();
+        exam.lab.boot_seconds = 6;
+        !graded(&mut exam, &dir).remove(0).passed
+    });
+    let _ = fs::remove_dir_all(&dir);
+    assert!(caught);
 }
