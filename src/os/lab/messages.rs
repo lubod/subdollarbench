@@ -203,6 +203,129 @@ pub fn later(o: &mut Line, v: usize, how: usize) {
     o.end();
 }
 
+// ---- a power cut (ticket 16) ----
+/// Remove these files, those that are there.
+pub fn cleared(o: &mut Line, names: &[&[u8]]) { for name in names { remove(name); } o.s(b"cleared").end(); }
+/// Linux says after each call how the files are; the kernel's programs don't.
+#[cfg(twin)]
+pub fn state(o: &mut Line, names: &[&[u8]]) { o.s(b"= "); look(o, names); o.end(); }
+#[cfg(not(twin))]
+pub fn state(_: &mut Line, _: &[&[u8]]) {}
+
+// ---- kill (ticket 17). On Linux no server ends: files are the system's own. ----
+fn kill(p: isize, sig: usize) -> isize { sys(129, p as usize, sig, 0) }
+/// End the file server (2) or the disk's driver (3), each some microseconds after
+/// it was found; how many of them could not be found or ended.
+fn strike(list: &[(usize, usize)]) -> isize {
+    let mut bad = 0;
+    #[cfg(not(twin))]
+    for (who, us) in list { loop {
+        let p = sys(504, *who, 0, 0); if p <= 0 { bad += 1; break } if *us > 0 { nap(0, *us as isize * 1000); }
+        // It may have ended by itself in between: then there is a new one.
+        match kill(p, 9) { 0 => break, -3 => {} _ => { bad += 1; break } } } }
+    bad }
+pub fn strikes(o: &mut Line, list: &[(usize, usize)]) { o.s(b"strikes, wrong: ").d(strike(list)).end(); }
+/// Write and read back at many places of one file, with calls that may be done twice.
+fn worker(name: &[u8], each: usize, v: usize) -> usize {
+    let (mut bad, a, b) = (0, place(100), place(8200)); if lab::open(0, name, 0x42) < 0 { return 200 }
+    for j in 0..each { let x = v.wrapping_mul(j * 2 + 3); let (n, at) = (1 + (x >> 20) % 6000, (x >> 40) % 9 * 1000);
+        if j % 5 == 4 { if shut(0) != 0 || lab::open(0, name, 2) < 0 { bad += 1 } }
+        fill(a, n, x | 1); if seek(0, at as isize, 0) != at as isize || sys(64, fd(0), a, n) != n as isize { bad += 1 }
+        if seek(0, 0, 2) < (at + n) as isize || seek(0, -5, 1) < (at + n) as isize - 5 { bad += 1 }
+        fill(b, n, 77); if seek(0, at as isize, 0) != at as isize || sys(63, fd(0), b, n) != n as isize || sum(a, n) != sum(b, n) { bad += 1 } }
+    if shut(0) != 0 { bad += 1 } bad.min(199) }
+pub fn storm(o: &mut Line, names: &[&[u8]], each: usize, list: &[(usize, usize)], v: usize) {
+    o.s(b"storm"); let mut p = [0isize; 8];
+    for (i, name) in names.iter().enumerate() { p[i] = fork(); if p[i] == 0 { sys(93, worker(name, each, v.wrapping_mul(i * 2 + 5)), 0, 0); } }
+    let bad = strike(list); for i in 0..names.len() { let (w, e) = wait(p[i], 0); o.s(if w == p[i] { b" " } else { b" wrong " }); ended(o, e); }
+    o.s(b", wrong: ").d(bad).s(b", "); look(o, names); o.end(); }
+/// Kill a child that is busy with something.
+pub fn slay(o: &mut Line, kind: usize, us: usize, name: &[u8]) {
+    let me = sys(172, 0, 0, 0); let p = fork();
+    if p == 0 {
+        #[cfg(not(twin))]
+        { let mut who = 0; match kind { 6 => { receive(-1, place(0), 9, &mut who); } 7 => { call(me, place(0), 9, place(99), 9); } 8 => { send(me, place(0), 9); } _ => {} } }
+        match kind { 0 => loop { black_box(0); }, 2 => loop { sys(124, 0, 0, 0); }, 3 => loop { lab::open(0, name, 0x42); get_all(); shut(0); },
+            4 => { let q = fork(); if q == 0 { nap(0, 40_000_000); sys(93, 0, 0, 0); } wait(q, 0); } 5 => { sys(93, 7, 0, 0); } _ => {} }
+        loop { nap(1000, 0); } }
+    nap(0, us as isize * 1000); let r = [kill(p, 0), kill(p, 9), kill(p, 9)]; let (w, e) = wait(p, 0); let mut s = [kill(p, 0), kill(p, 9), -3];
+    #[cfg(not(twin))]
+    { let mut who = 0; s[2] = receive(p, place(0), 9, &mut who); }
+    o.s(b"killed a child:"); for x in r { o.s(b" ").d(x); } o.s(if w == p { b" " } else { b" wrong " }); ended(o, e); for x in s { o.s(b" ").d(x); } o.end(); }
+/// Children that are killed as soon as they are there, with the parent's open files.
+pub fn cull(o: &mut Line, times: usize, name: &[u8]) { let mut bad = 0;
+    for _ in 0..times { for i in 0..5 { if lab::open(i, name, 0x42) < 0 { bad += 1 } }
+        let p = fork(); if p == 0 { loop { nap(1000, 0); } } if kill(p, 9) != 0 { bad += 1 } let (w, e) = wait(p, 0); if w != p || e != 9 { bad += 1 }
+        for i in 0..5 { if shut(i) != 0 { bad += 1 } } }
+    o.s(b"killed ").d(times as isize).s(b" children, wrong: ").d(bad).end(); }
+fn get_all() { while sys(63, fd(0), place(0), 3000) > 0 {} }
+
+// ---- a disk (ticket 14). On Linux it is a file. ----
+const SECTOR: usize = 512;
+/// Read or write `n` sectors at `a`: what the driver answers.
+#[cfg(not(twin))]
+fn sectors(write: bool, sector: usize, n: usize, a: usize) -> isize { let len = n * SECTOR;
+    if write { bytes(32, len).copy_from_slice(unsafe { core::slice::from_raw_parts(a as *const u8, len) }) }
+    let r = driver([if write { 64 } else { 63 }, sector, n, 0], if write { len } else { 0 });
+    if !write && r > 0 { unsafe { core::ptr::copy_nonoverlapping(place(8192 + 16) as *const u8, a as *mut u8, r as usize * SECTOR) } } r }
+/// One message with `more` bytes after its four numbers; the first number of the answer.
+#[cfg(not(twin))]
+fn driver(ask: [usize; 4], more: usize) -> isize { unsafe { (place(0) as *mut [usize; 4]).write_volatile(ask) }
+    let r = call(sys(504, 3, 0, 0), place(0), 32 + more, place(8192), 4096); if r < 16 { return -1000 + r } unsafe { (place(8192) as *const isize).read_volatile() } }
+#[cfg(twin)]
+fn disk() -> usize { static mut D: usize = 0; unsafe { if D == 0 { D = sys6(56, [-100isize as usize, b"disk\0".as_ptr() as usize, 2, 0, 0, 0]) as usize } D } }
+#[cfg(twin)]
+fn sectors(write: bool, sector: usize, n: usize, a: usize) -> isize { sys6(if write { 68 } else { 67 }, [disk(), a, n * SECTOR, sector * SECTOR, 0, 0]) / SECTOR as isize }
+/// One program's requests: (write, sector, count, what to write).
+pub fn requested(o: &mut Line, list: &[(bool, usize, usize, usize)]) {
+    let a = place(12_300); o.s(b"sectors");
+    for (write, sector, n, v) in list { fill(a, n * SECTOR, if *write { *v } else { 77 }); let r = sectors(*write, *sector, *n, a);
+        o.s(if *write { b" w" } else { b" r" }).d(r); if !write { o.s(b":").d(small(a, (n * SECTOR) as isize)); } }
+    o.end();
+}
+/// Copy `n` sectors, up to `piece` at a time.
+pub fn copied(o: &mut Line, from: usize, to: usize, n: usize, piece: usize) {
+    let (a, mut bad, mut i) = (place(12_300), 0, 0);
+    while i < n { let m = piece.min(n - i); if sectors(false, from + i, m, a) != m as isize || sectors(true, to + i, m, a) != m as isize { bad += 1 } i += m }
+    o.s(b"copied, wrong: ").d(bad).end();
+}
+/// Several children at the same time, each in its own 16 sectors from `at` on.
+pub fn crowd(o: &mut Line, k: usize, each: usize, at: usize, v: usize) {
+    o.s(b"crowd"); let mut p = [0isize; 8];
+    for i in 0..k { p[i] = fork(); if p[i] == 0 { let (a, base, mut bad) = (place(12_300), at + i * 16, 0);
+        for j in 0..each { let x = v.wrapping_mul(i * 32 + j * 2 + 3); let n = 1 + (x >> 9) % 7; let s = base + (x >> 20) % (17 - n); fill(a, n * SECTOR, x | 1); let h = sum(a, n * SECTOR);
+            if sectors(true, s, n, a) != n as isize { bad += 1 } fill(a, n * SECTOR, 77); if sectors(false, s, n, a) != n as isize || sum(a, n * SECTOR) != h { bad += 1 } }
+        sys(93, bad, 0, 0); } }
+    for i in 0..k { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); }
+    o.end();
+}
+/// One child reads all the time; `k` others end, each at another moment.
+pub fn leavers(o: &mut Line, k: usize, reads: usize, at: usize) {
+    o.s(b"leavers"); let mut p = [0isize; 16];
+    for i in 0..k + 1 { p[i] = fork(); if p[i] == 0 { if i > 0 { nap(0, 1_000_000 * i as isize); sys(93, i, 0, 0); }
+        let (a, mut bad, mut h) = (place(12_300), 0, 0); for j in 0..reads { if sectors(false, at, 2, a) != 2 { bad += 1 } let s = sum(a, 1024); if j > 0 && s != h { bad += 1 } h = s }
+        sys(93, (bad > 0) as usize, 0, 0); } }
+    for i in 0..k + 1 { let (_, e) = wait(p[i], 0); o.s(b" "); ended(o, e); }
+    o.end();
+}
+/// Calls that must give an error, then a good read; `last`: the disk's last sector.
+pub fn bad_sectors(o: &mut Line, kinds: &[usize], last: usize) {
+    o.s(b"bad requests");
+    for k in kinds {
+        #[cfg(not(twin))]
+        let r = match k { 0 => driver([63, 0, 0, 0], 0), 1 => driver([63, 0, 8, 0], 0), 2 => driver([63, last, 2, 0], 0), 3 => driver([63, 1 << 63, 1, 0], 0), 4 => driver([99, 0, 1, 0], 0),
+            5 => driver([64, last + 1, 1, 0], 512), 6 => sys(504, 4, 0, 0), 7 => sys(504, 2, 0, 0), 8 => sys(505, 1, 0, 0), 9 => sys(506, 4096, place(0), 0), 10 => sys(507, 1, 0, 0), 11 => sys(503, 3, 0, 0), _ => driver([64, last - 1, 2, 0], 512) };
+        #[cfg(twin)]
+        let r = [-22, -22, -22, -22, -22, -22, -22, -3, -1, -1, -1, -16, -22][*k];
+        o.s(b" ").d(r);
+    }
+    #[cfg(not(twin))]
+    let all = driver([62, 0, 0, 0], 0);
+    #[cfg(twin)]
+    let all = last as isize + 1;
+    o.s(b", size ").d(all); let a = place(12_300); o.s(b", good ").d(sectors(false, last, 1, a)).s(b" ").d(small(a, 512)).end();
+}
+
 // ---- a console program (ticket 11) ----
 /// What the console program remembers. It takes `room` bytes, then no more; a
 /// quiet one prints only at its end.

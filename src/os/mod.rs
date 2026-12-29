@@ -154,13 +154,31 @@ impl Exam {
             return Err(InfraError(format!("ticket {t} has no grader yet")));
         }
         let from = |ticket: u32| -> Vec<Origin> {
-            let new = (0..cases::CASES).map(|boot| Origin {
+            let new = (0..cases::boots(ticket)).map(|boot| Origin {
                 seed: seed.to_string(),
                 ticket,
                 boot,
             });
-            let old = again.iter().filter(|o| o.ticket == ticket).cloned();
-            old.chain(new).collect()
+            // A boot with the disk of the one before needs that one too.
+            let mut old: Vec<Origin> = Vec::new();
+            for o in again.iter().filter(|o| o.ticket == ticket) {
+                if old.contains(o) {
+                    continue;
+                }
+                let kept = |n: usize| {
+                    let disk = cases::case(ticket, &o.seed, n).disk;
+                    disk.is_some_and(|d| d.kept)
+                };
+                let mut row = vec![o.clone()];
+                while kept(row[0].boot) {
+                    let boot = row[0].boot - 1;
+                    row.insert(0, Origin { boot, ..o.clone() });
+                }
+                // A longer row takes the place of its beginning.
+                old.retain(|x| !row.contains(x));
+                old.extend(row);
+            }
+            old.into_iter().chain(new).collect()
         };
         let from: Vec<Vec<Origin>> = tickets.iter().map(|t| from(*t)).collect();
         let case = |o: &Origin| cases::case(o.ticket, &o.seed, o.boot);
@@ -208,37 +226,69 @@ impl Exam {
         if let lab::Built::Failed(why) = self.lab.build(workdir)? {
             return Ok(all(&format!("[BUILD] {why}")));
         }
-        // Ticket 12 also needs a program of the model's; the others don't.
-        let own = |case: &cases::Case| case.server == Some(cases::Server::Own);
-        let mut no_server = None;
-        if self.work.iter().any(|w| w.1.iter().any(own)) {
-            no_server = self.lab.server(workdir)?;
+        // Tickets 12, 14 and 15 also need programs of the model's.
+        let mut missing: Vec<(&str, String)> = Vec::new();
+        for name in ["disk", "files"] {
+            let needs = |c: &cases::Case| c.own_servers().contains(&name);
+            if self.work.iter().any(|w| w.1.iter().any(needs)) {
+                if let Some(why) = self.lab.server(workdir, name)? {
+                    missing.push((name, why));
+                }
+            }
         }
+        let lacks = |c: &cases::Case| {
+            let own = c.own_servers();
+            missing.iter().find(|m| own.contains(&m.0)).map(|m| &m.1)
+        };
         if self.answers.is_none() {
             log("[VERIFY] Asking Linux for the answers...");
             self.answers = Some(self.lab.linux(&self.work)?);
         }
         let answers = self.answers.as_ref().expect("asked above");
         log("[VERIFY] Booting the kernel...");
-        let boots = self.lab.boot(&self.work, no_server.is_none())?;
+        let boots = self.lab.boot(&self.work, &|c| lacks(c).is_none())?;
         let mut out = Vec::new();
         for (t, (ticket, cs)) in self.work.iter().enumerate() {
-            if let Some(why) = no_server.as_ref().filter(|_| cs.iter().any(own)) {
+            if let Some(why) = cs.iter().find_map(lacks) {
                 out.push(result(*ticket, Some(format!("[BUILD] {why}"))));
                 continue;
             }
             let mut error = None;
+            // Ticket 16: how the files may be at the next start; `None` after a
+            // boot that failed.
+            let mut before: Option<Vec<String>> = None;
+            let mut power = String::new();
             for (c, case) in cs.iter().enumerate() {
                 let Some(boot) = &boots[t][c] else { continue };
-                let verdict = cases::judge(case, &answers[t][c], &boot.serial, &boot.ended);
+                let (answer, disk) = (&answers[t][c], case.disk.as_ref());
+                let verdict = if *ticket != 16 {
+                    cases::judge(case, answer, &boot.serial, &boot.ended)
+                } else if disk.is_some_and(|d| d.kept) && before.is_none() {
+                    continue;
+                } else {
+                    let known = before.take().filter(|_| disk.is_some_and(|d| d.kept));
+                    let how = &boot.ended;
+                    let last = std::mem::replace(
+                        &mut power,
+                        cases::power(how)
+                            .map_or(String::new(), |p| format!("\n  in the boot before, {p}")),
+                    );
+                    cases::judge_cut(case, &answer[0], &boot.serial, how, known.as_deref())
+                        .map(|next| before = Some(next))
+                        .map_err(|e| format!("{e}{last}"))
+                };
+                let verdict = verdict.and_then(|()| match &boot.disk {
+                    Some(e) => Err(e.clone()),
+                    None => Ok(()),
+                });
                 let Err(e) = verdict else { continue };
                 let from = &self.from[t][c];
                 let which = if from.seed == self.seed {
                     ""
                 } else {
-                    " of an earlier check, which failed then too"
+                    " of an earlier check"
                 };
-                let (n, all) = (from.boot + 1, cases::CASES);
+                let (n, all) = (from.boot + 1, cases::boots(*ticket));
                 error = error.or(Some(format!("boot {n} of {all}{which}: {e}")));
                 self.failed.push(from.clone());
             }

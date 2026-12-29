@@ -13,6 +13,8 @@ docker image inspect subdollar-sandbox-os >/dev/null 2>&1 || {
     echo "[os-proofs] FATAL: no subdollar-sandbox-os image (see Dockerfile.os)" >&2
     exit 1
 }
+. scripts/own-target.sh
+own_target || exit 1
 common="$(git rev-parse --path-format=absolute --git-common-dir)"
 exec 8>"$common/sdb-gates/cargo-test.lock"
 flock 8
