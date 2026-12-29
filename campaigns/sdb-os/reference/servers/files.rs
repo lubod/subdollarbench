@@ -52,6 +52,8 @@ fn checked(n: usize, a: [usize; 4], rounds: usize) -> isize { unsafe {
 const FIRST: &[(&str, usize, usize)] = &[];
 const PAGE: usize = 4096; const PAGES: usize = 1100; const FILES: usize = 64; const LARGEST: usize = 1 << 20;
 const NONE: u16 = u16::MAX;
+/// The call that answers: 508 does not wait for a program that does not listen.
+const ANSWER: usize = 508;
 /// `long` 0: no file. `turn`: how often its record was written.
 #[repr(C)] #[derive(Clone, Copy)] struct File { turn: u64, name: [u8; 64], long: usize, size: usize, pages: [u16; LARGEST / PAGE], check: u64 }
 const NO_FILE: File = File { turn: 0, name: [0; 64], long: 0, size: 0, pages: [NONE; LARGEST / PAGE], check: 0 };
@@ -122,5 +124,5 @@ extern "C" fn umain() -> ! { unsafe {
             64 => { let at = if b == usize::MAX { TABLE[a].size } else { b }; let n = write(a, at, more); second = at + more.len(); n }
             _ => -38isize };
         (SAID.as_mut_ptr() as *mut [usize; 2]).write_volatile([r as usize, second]);
-        sys(500, [who.as_ptr().read_volatile(), SAID.as_ptr() as usize, long, 0]);
+        sys(ANSWER, [who.as_ptr().read_volatile(), SAID.as_ptr() as usize, long, 0]);
     } } }
