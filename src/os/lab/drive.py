@@ -28,25 +28,46 @@ FLOOD = 1 << 20
 JOBS = int(os.environ.get("SDB_OS_JOBS", "2"))
 # How long the disk takes for one request, at the least.
 WAIT = 0.0001
+READY = b"sdb-os: ready"
 SECONDS = float(os.environ.get("SDB_OS_BOOT_SECONDS", "10"))
 
 
-def limited(cmd, seconds, folder=None):
+class Output:
+    """What a program has printed so far."""
+
+    def __init__(self, program):
+        self.program, self.text, self.lock = program, b"", threading.Lock()
+        os.set_blocking(program.stdout.fileno(), False)
+
+    def more(self):
+        """Take what is there; False at the end."""
+        with self.lock:
+            while len(self.text) <= FLOOD:
+                try:
+                    chunk = os.read(self.program.stdout.fileno(), 65536)
+                except BlockingIOError:
+                    return True
+                if not chunk:
+                    return False
+                self.text += chunk
+            return True
+
+
+def limited(cmd, seconds, folder=None, disk=None):
     """Output (stdout only, at most FLOOD bytes) and how it ended."""
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.DEVNULL, cwd=folder)
-    out, end, why = b"", time.monotonic() + seconds, None
-    fd = p.stdout.fileno()
+    out, end, why = Output(p), time.monotonic() + seconds, None
+    if disk:
+        disk.output = out
     while why is None:
         left = end - time.monotonic()
         if left <= 0:
             why = "hang"
-        elif select.select([fd], [], [], left)[0]:
-            chunk = os.read(fd, 65536)
-            if not chunk:
+        elif select.select([p.stdout.fileno()], [], [], left)[0]:
+            if not out.more():
                 break
-            out += chunk
-            if len(out) > FLOOD:
+            if len(out.text) > FLOOD:
                 why = "flood"
     if why is None:
         try:
@@ -56,7 +77,7 @@ def limited(cmd, seconds, folder=None):
     if why:
         p.kill()
         p.wait()
-    return out[:FLOOD], why or "rc %d" % p.returncode
+    return out.text[:FLOOD], why or "rc %d" % p.returncode
 
 
 FLAGS = ["--edition", "2021", "-Copt-level=2", "-Cpanic=abort", "--target", TARGET, "-L", f"{LAB}/lib"]
@@ -111,10 +132,14 @@ def linux(group):
 
 class Disk(threading.Thread):
     """The file as a network disk (NBD) for one QEMU: each answer comes after
-    WAIT seconds, so programs do other things and end while one is on its way."""
+    WAIT seconds, so programs do other things and end while one is on its way.
 
-    def __init__(self, path):
+    With `log`, it remembers each write: how many lines the programs had printed,
+    the length of the output, where, what. See `power_cut`."""
+
+    def __init__(self, path, log=False):
         super().__init__(daemon=True)
+        self.log, self.output = [] if log else None, None
         self.file = open(path, "r+b", buffering=0)
         self.address = tempfile.mktemp(prefix="disk")
         self.listener = socket.socket(socket.AF_UNIX)
@@ -170,6 +195,12 @@ class Disk(threading.Thread):
         return True
 
     def write(self, at, data):
+        if self.log is not None:
+            self.output.more()
+            text = self.output.text
+            lines = text[text.find(READY):].split(b"\n")[1:-1] if READY in text else []
+            lines = sum(not l.startswith(b"[") for l in lines)
+            self.log.append((lines, len(text), at, data))
         os.pwrite(self.file.fileno(), data, at)
 
     def close(self):
@@ -177,7 +208,36 @@ class Disk(threading.Thread):
         os.remove(self.address)
 
 
+def power_cut(path, log, text, cut):
+    """The machine has run to its end; now choose the moment at which its power
+    went, among the writes that it made. The disk and the output become what they
+    were then: all writes before, and the first sectors of that one.
+
+    `cut`: (early, after, place, eighths). `early`: during the writes before the
+    first line, if there are any. Else during the first call after `after` lines
+    that writes. `place`: which of these writes, in percent; how many eighths of
+    its sectors are made. None: nothing was written then."""
+    early, after, place, eighths = cut
+    first = [i for i, w in enumerate(log) if w[0] == 0] if early else []
+    if not first:
+        later = [w[0] for w in log if w[0] >= after]
+        first = [i for i, w in enumerate(log) if later and w[0] == later[0]]
+    if not first:
+        return None
+    n = len(first) * place // 100
+    lines, length, at, data = log[first[n]]
+    sectors = len(data) // 512
+    made = sectors * eighths // 8
+    shutil.copyfile(path + ".before", path)
+    with open(path, "r+b") as f:
+        for _, _, a, d in log[:first[n]] + [(0, 0, at, data[:made * 512])]:
+            f.seek(a)
+            f.write(d)
+    return text[:length], f"cut {lines} {n + 1} {len(first)} {made} {sectors}"
+
+
 stopped = set()
+CUTS = {}
 
 
 def boot(name, disk, seconds=SECONDS):
@@ -189,7 +249,7 @@ def boot(name, disk, seconds=SECONDS):
     has, idle, served = [], "off", None
     if os.path.exists(disk):
         shutil.copyfile(disk, disk + ".before")
-        idle, served = "on", Disk(disk)
+        idle, served = "on", Disk(disk, name in CUTS)
         has = ["-global", "virtio-mmio.force-legacy=false", "-drive",
                f"file=nbd+unix:///?socket={served.address},format=raw,if=none,id=disk",
                "-device", "virtio-blk-device,drive=disk,bus=virtio-mmio-bus.0"]
@@ -197,9 +257,12 @@ def boot(name, disk, seconds=SECONDS):
         ["qemu-system-riscv64", "-machine", "virt", "-m", "128M", "-smp", "1", "-display", "none",
          "-serial", "stdio", "-monitor", "none", "-bios", "default", "-icount", f"shift=0,sleep={idle}",
          "-kernel", f"{LAB}/kernel",
-         "-device", f"loader,file={LAB}/bundles/{name},addr=0x84000000,force-raw=on", *has], seconds)
+         "-device", f"loader,file={LAB}/bundles/{name},addr=0x84000000,force-raw=on", *has], seconds, disk=served)
     if served:
+        served.join(5)
         served.close()
+    if name in CUTS and how == "rc 0":
+        out, how = power_cut(disk, served.log, out, CUTS[name]) or (out, how)
     if how == "hang":
         stopped.add(ticket)
     open(f"{LAB}/bundles/{name}.out", "wb").write(out)
@@ -247,6 +310,9 @@ def main():
         for old in [f for f in os.listdir(f"{LAB}/bundles") if f.endswith(".out")]:
             os.remove(f"{LAB}/bundles/{old}")
         rows = [line.split(" ") for line in open(f"{LAB}/rows").read().splitlines()]
+        if os.path.exists(f"{LAB}/cuts"):
+            for line in open(f"{LAB}/cuts").read().splitlines():
+                CUTS[line.split()[0]] = [int(n) for n in line.split()[1:]]
         results = {}
         with ThreadPoolExecutor(JOBS) as pool:
             list(pool.map(lambda names: row(names, results), rows))

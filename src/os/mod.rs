@@ -154,7 +154,7 @@ impl Exam {
             return Err(InfraError(format!("ticket {t} has no grader yet")));
         }
         let from = |ticket: u32| -> Vec<Origin> {
-            let new = (0..cases::CASES).map(|boot| Origin {
+            let new = (0..cases::boots(ticket)).map(|boot| Origin {
                 seed: seed.to_string(),
                 ticket,
                 boot,
@@ -254,13 +254,33 @@ impl Exam {
                 continue;
             }
             let mut error = None;
+            // Ticket 16: how the files may be at the next start; `None` after a
+            // boot that failed.
+            let mut before: Option<Vec<String>> = None;
+            let mut power = String::new();
             for (c, case) in cs.iter().enumerate() {
                 let Some(boot) = &boots[t][c] else { continue };
-                let verdict = cases::judge(case, &answers[t][c], &boot.serial, &boot.ended)
-                    .and_then(|()| match &boot.disk {
-                        Some(e) => Err(e.clone()),
-                        None => Ok(()),
-                    });
+                let (answer, disk) = (&answers[t][c], case.disk.as_ref());
+                let verdict = if *ticket != 16 {
+                    cases::judge(case, answer, &boot.serial, &boot.ended)
+                } else if disk.is_some_and(|d| d.kept) && before.is_none() {
+                    continue;
+                } else {
+                    let known = before.take().filter(|_| disk.is_some_and(|d| d.kept));
+                    let how = &boot.ended;
+                    let last = std::mem::replace(
+                        &mut power,
+                        cases::power(how)
+                            .map_or(String::new(), |p| format!("\n  in the boot before, {p}")),
+                    );
+                    cases::judge_cut(case, &answer[0], &boot.serial, how, known.as_deref())
+                        .map(|next| before = Some(next))
+                        .map_err(|e| format!("{e}{last}"))
+                };
+                let verdict = verdict.and_then(|()| match &boot.disk {
+                    Some(e) => Err(e.clone()),
+                    None => Ok(()),
+                });
                 let Err(e) = verdict else { continue };
                 let from = &self.from[t][c];
                 let which = if from.seed == self.seed {
@@ -268,7 +288,7 @@ impl Exam {
                 } else {
                     " of an earlier check"
                 };
-                let (n, all) = (from.boot + 1, cases::CASES);
+                let (n, all) = (from.boot + 1, cases::boots(*ticket));
                 error = error.or(Some(format!("boot {n} of {all}{which}: {e}")));
                 self.failed.push(from.clone());
             }

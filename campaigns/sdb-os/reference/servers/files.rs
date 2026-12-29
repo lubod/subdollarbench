@@ -53,8 +53,8 @@ const FIRST: &[(&str, usize, usize)] = &[];
 const PAGE: usize = 4096; const PAGES: usize = 1100; const FILES: usize = 64; const LARGEST: usize = 1 << 20;
 const NONE: u16 = u16::MAX;
 /// `long` 0: no file. `turn`: how often its record was written.
-#[repr(C)] #[derive(Clone, Copy)] struct File { check: u64, turn: u64, name: [u8; 64], long: usize, size: usize, pages: [u16; LARGEST / PAGE] }
-const NO_FILE: File = File { check: 0, turn: 0, name: [0; 64], long: 0, size: 0, pages: [NONE; LARGEST / PAGE] };
+#[repr(C)] #[derive(Clone, Copy)] struct File { turn: u64, name: [u8; 64], long: usize, size: usize, pages: [u16; LARGEST / PAGE], check: u64 }
+const NO_FILE: File = File { turn: 0, name: [0; 64], long: 0, size: 0, pages: [NONE; LARGEST / PAGE], check: 0 };
 static mut TABLE: [File; FILES] = [NO_FILE; FILES];
 static mut DATA: [[u8; PAGE]; PAGES] = [[0; PAGE]; PAGES];
 static mut USED: [bool; PAGES] = [false; PAGES];
@@ -69,11 +69,13 @@ fn move_all(write: bool, mut sector: usize, mut at: *mut u8, mut len: usize) { u
     while len > 0 { let n = len.min(4 * 512); let (ask, heard) = (ASK.as_mut_ptr(), HEARD.as_mut_ptr());
         (ask as *mut [usize; 4]).write_volatile([if write { 64 } else { 63 }, sector, n / 512, 0]); if write { core::ptr::copy_nonoverlapping(at, ask.add(32), n) }
         let r = call(DISK as usize, ask as usize, if write { 32 + n } else { 32 }, heard as usize);
+        // The driver is gone, and a new one comes: the same request again.
+        if r == -3 { DISK = sys(504, [3, 0, 0, 0]); if DISK > 0 { continue } }
         if r < 16 || (heard as *const isize).read_volatile() != (n / 512) as isize { sys(93, [2, 0, 0, 0]); }
         if !write { core::ptr::copy_nonoverlapping(heard.add(16), at, n) }
         sector += n / 512; at = at.add(n); len -= n } } }
 fn call(to: usize, a: usize, n: usize, b: usize) -> isize { let r; unsafe { asm!("ecall", in("a7") 502, inlateout("a0") to => r, in("a1") a, in("a2") n, in("a3") b, in("a4") 4096) } r }
-fn checksum(f: &File) -> u64 { let b = unsafe { core::slice::from_raw_parts((f as *const File as *const u8).add(8), core::mem::size_of::<File>() - 8) }; b.iter().fold(0xcbf29ce484222325, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3)) }
+fn checksum(f: &File) -> u64 { let b = unsafe { core::slice::from_raw_parts(f as *const File as *const u8, core::mem::size_of::<File>() - 8) }; b.iter().fold(0xcbf29ce484222325, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3)) }
 #[repr(C, align(8))] struct Room([u8; RECORD]);
 /// What the table says about file `n` becomes true on the disk.
 fn commit(n: usize) { unsafe { let f = &mut TABLE[n]; f.turn += 1; f.check = checksum(f); let mut room = Room([0; RECORD]); (room.0.as_mut_ptr() as *mut File).write(*f);
@@ -97,7 +99,7 @@ fn write(n: usize, at: usize, from: &[u8]) -> isize { unsafe { let f = &mut TABL
         let (a, b) = (at.max(k * PAGE), (at + from.len()).min((k + 1) * PAGE)); DATA[q][a - k * PAGE..b - k * PAGE].copy_from_slice(&from[a - at..b - at]);
         move_all(true, PAGES_AT + q * 8, DATA[q].as_mut_ptr(), PAGE) }
     for k in first..=last { core::mem::swap(&mut f.pages[k], &mut new[k - first]) } f.size = f.size.max(at + from.len()); commit(n);
-    for q in new { if q != NONE { USED[q as usize] = false } } from.len() as isize } }
+    for q in new { if q != NONE && !f.pages[first..=last].contains(&q) { USED[q as usize] = false } } from.len() as isize } }
 fn read(n: usize, at: usize, to: &mut [u8]) -> usize { unsafe { let f = &TABLE[n]; let len = to.len().min(f.size.saturating_sub(at));
     for (i, b) in to[..len].iter_mut().enumerate() { let p = f.pages[(at + i) / PAGE]; *b = if p == NONE { 0 } else { DATA[p as usize][(at + i) % PAGE] } } len } }
 #[no_mangle]

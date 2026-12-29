@@ -479,6 +479,34 @@ pub enum Step {
     Blocks(Blocks),
     /// Ticket 15: opens each of these files, and says what is in it.
     Look(Vec<String>),
+    /// Ticket 16: removes these files, whatever is there.
+    Clear(Vec<String>),
+    /// Linux's program says how these files are now; the kernel's says nothing.
+    State(Vec<String>),
+    /// Ticket 17: ends servers: (2 files or 3 disk, microseconds before).
+    Strikes(Vec<(u64, u64)>),
+    /// Children that each write and read a file of their own, while the program
+    /// ends servers.
+    Storm {
+        names: Vec<String>,
+        each: u64,
+        list: Vec<(u64, u64)>,
+        seed: u64,
+    },
+    /// Ends a child that is busy with one of `VICTIMS`, after `us` microseconds.
+    Slay {
+        kind: u64,
+        us: u64,
+        name: String,
+    },
+    BadKills(Vec<u64>),
+    /// Kills this many children at once after their start; each has five open files.
+    Cull {
+        times: u64,
+        name: String,
+    },
+    /// Ends itself.
+    Fall,
     /// Ticket 12: one call on the open file in `slot`.
     Open {
         slot: u64,
@@ -610,6 +638,33 @@ pub const BAD_FILES: [(&str, &str); 10] = [
     ),
 ];
 
+/// Ticket 17: what a child does when `kill` ends it (`slay` in `lab/messages.rs`).
+pub const VICTIMS: [&str; 9] = [
+    "computes",
+    "sleeps",
+    "calls sched_yield again and again",
+    "opens and reads a file again and again",
+    "waits for a child of its own",
+    "has ended with exit(7)",
+    "waits in receive(-1)",
+    "waits in a call to its parent",
+    "waits in a send to its parent",
+];
+
+/// Ticket 17: calls of `kill` that end nobody.
+pub const BAD_KILLS: [(&str, &str); 4] = [
+    ("kill(999999, 9)", "sys(129, 999_999, 9, 0)"),
+    ("kill(999999, 0)", "sys(129, 999_999, 0, 0)"),
+    (
+        "kill(its own number, 0)",
+        "sys(129, sys(172, 0, 0, 0) as usize, 0, 0)",
+    ),
+    (
+        "kill(its own number, 65)",
+        "sys(129, sys(172, 0, 0, 0) as usize, 65, 0)",
+    ),
+];
+
 /// What the open file of a `BAD_PIPES` call must be.
 pub enum Needs {
     Nothing,
@@ -733,6 +788,22 @@ impl Flow {
     }
 }
 
+/// Names as a program's C strings.
+fn strings(names: &[String]) -> String {
+    let all: Vec<String> = names.iter().map(|n| format!("b\"{n}\\0\"")).collect();
+    all.join(", ")
+}
+
+/// A list of strikes in words.
+fn strikes_say(list: &[(u64, u64)]) -> String {
+    let n = |who| list.iter().filter(|s| s.0 == who).count();
+    format!(
+        "`files` {} times and `disk` {} times (find, a sleep of 0 to 6 ms, kill)",
+        n(2),
+        n(3)
+    )
+}
+
 /// `openat`'s flags in words.
 fn flags_say(flags: u64) -> String {
     let mut out = ["for reading", "for writing", "for both"][(flags & 3) as usize].to_string();
@@ -768,7 +839,8 @@ impl Program {
 
     /// What the program does, in words the model can act on.
     pub fn story(&self) -> String {
-        let parts: Vec<String> = self.steps.iter().map(Step::story).collect();
+        let told = self.steps.iter().filter(|s| !matches!(s, Step::State(_)));
+        let parts: Vec<String> = told.map(Step::story).collect();
         format!("{}: {}", self.name, parts.join("; "))
     }
 }
@@ -856,6 +928,24 @@ impl Step {
             Step::ChurnShared { len, times } => format!("{times} times: shares {len} bytes with a child that writes every page, reads them, gives them back"),
             Step::Message(m) => m.story(),
             Step::Blocks(b) => b.story(),
+            Step::Clear(names) => format!("removes {}, those that are there", names.join(", ")),
+            Step::State(_) => String::new(),
+            Step::Strikes(list) => format!("ends {}", strikes_say(list)),
+            Step::Storm { names, each, list, .. } => format!(
+                "starts {} children that each write and read back {each} times up to 6000 bytes in a file of their own ({}), and meanwhile ends {}",
+                names.len(), names.join(", "), strikes_say(list)
+            ),
+            Step::Slay { kind, us, name } => format!(
+                "starts a child that {}{}, and after {us} us kills it, with kill(p, 0) before and after",
+                VICTIMS[*kind as usize],
+                if *kind == 3 { format!(" ({name})") } else { String::new() }
+            ),
+            Step::BadKills(kinds) => {
+                let all: Vec<&str> = kinds.iter().map(|k| BAD_KILLS[*k as usize].0).collect();
+                format!("tries {}", all.join(", "))
+            }
+            Step::Cull { times, name } => format!("{times} times: opens {name} five times, starts a child that sleeps, kills it at once, waits for it and closes the five"),
+            Step::Fall => "kills itself with kill(its own number, 9)".into(),
             Step::Look(names) => format!("opens {} and prints the size and a hash of each, or the error", names.join(", ")),
             Step::Open { slot, name, flags } => format!("opens {name} as file {slot} ({})", flags_say(*flags)),
             Step::Shut(slot) => format!("closes file {slot}"),
@@ -994,10 +1084,18 @@ impl Step {
             Step::ChurnShared { len, times } => format!("o.s(b\"shared churn \").d(churn_shared({len}, {times}) as isize).end();"),
             Step::Message(m) => m.code(),
             Step::Blocks(b) => b.code(),
-            Step::Look(names) => {
-                let names: Vec<String> = names.iter().map(|n| format!("b\"{n}\\0\"")).collect();
-                format!("look(&mut o, &[{}]); o.end();", names.join(", "))
+            Step::Look(names) => format!("look(&mut o, &[{}]); o.end();", strings(names)),
+            Step::Clear(names) => format!("cleared(&mut o, &[{}]);", strings(names)),
+            Step::State(names) => format!("state(&mut o, &[{}]);", strings(names)),
+            Step::Strikes(list) => format!("strikes(&mut o, &{list:?});"),
+            Step::Storm { names, each, list, seed } => format!("storm(&mut o, &[{}], {each}, &{list:?}, {seed});", strings(names)),
+            Step::Slay { kind, us, name } => format!("slay(&mut o, {kind}, {us}, b\"{name}\\0\");"),
+            Step::BadKills(kinds) => {
+                let all: Vec<&str> = kinds.iter().map(|k| BAD_KILLS[*k as usize].1).collect();
+                format!("o.s(b\"bad kills\"); for r in [{}] {{ o.s(b\" \").d(r); }} o.end();", all.join(", "))
             }
+            Step::Cull { times, name } => format!("cull(&mut o, {times}, b\"{name}\\0\");"),
+            Step::Fall => "o.s(b\"now\").end(); sys(129, sys(172, 0, 0, 0) as usize, 9, 0); o.start(me); o.s(b\"still here\").end();".into(),
             Step::Open { slot, name, flags } => format!("let r = open({slot}, b\"{name}\\0\", {flags}); o.s(b\"open \").d(r).end();"),
             Step::Shut(slot) => format!("let r = shut({slot}); o.s(b\"close \").d(r).end();"),
             Step::Put { slot, at, len, seed } => format!("let r = put({slot}, {at}, {len}, {seed}); o.s(b\"put \").d(r).end();"),
@@ -1077,10 +1175,19 @@ fn source(steps: &[Step], rng: &mut Rng) -> String {
     ];
     rng.shuffle(&mut parts);
     let main: String = steps.iter().map(Step::code).collect();
-    let messages = if steps
-        .iter()
-        .any(|s| matches!(s, Step::Message(_) | Step::Blocks(_)))
-    {
+    let talks = |s: &Step| {
+        matches!(
+            s,
+            Step::Message(_)
+                | Step::Blocks(_)
+                | Step::Clear(_)
+                | Step::Strikes(_)
+                | Step::Storm { .. }
+                | Step::Slay { .. }
+                | Step::Cull { .. }
+        )
+    };
+    let messages = if steps.iter().any(talks) {
         format!("{TALKS}{}", serve(rng))
     } else {
         String::new()

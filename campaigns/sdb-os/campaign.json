@@ -3,7 +3,7 @@
   "version": 1,
   "task": "os",
   "title": "sdb-os: a microkernel, checked against Linux",
-  "description": "Tickets on one living workspace: a microkernel in Rust, without the standard library or crates, for a 64-bit RISC-V machine in QEMU. Fresh test programs run on Linux and on the kernel, and both must print the same and end the same. This definition holds tickets 0-15.",
+  "description": "Tickets on one living workspace: a microkernel in Rust, without the standard library or crates, for a 64-bit RISC-V machine in QEMU. Fresh test programs run on Linux and on the kernel, and both must print the same and end the same. This definition holds tickets 0-17.",
   "ladder": "continue",
   "leftover_retry": true,
   "stages": [
@@ -384,6 +384,72 @@
         12,
         14
       ]
+    },
+    {
+      "id": 16,
+      "type": "feature",
+      "title": "The power goes",
+      "prompt": "stages/16_power/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16
+        ]
+      },
+      "budget_usd": 0.2,
+      "max_turns": 200,
+      "needs": [
+        15
+      ]
+    },
+    {
+      "id": 17,
+      "type": "feature",
+      "title": "A server that is killed comes back",
+      "prompt": "stages/17_again/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17
+        ]
+      },
+      "budget_usd": 0.2,
+      "max_turns": 200,
+      "needs": [
+        10,
+        15
+      ]
     }
   ],
   "phases": [
@@ -419,6 +485,14 @@
         13,
         14,
         15
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Hard",
+      "stages": [
+        16,
+        17
       ]
     }
   ]
