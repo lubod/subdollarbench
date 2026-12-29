@@ -1520,3 +1520,22 @@ Operator, 2026-12-29: "ano, zlúč kolá 155–158 a otvor kolo 159", to two pro
   take about 4 h, on 12 of the host's 24 cores.
 - **Unchanged:** the limits of #54 beside a cell. The lanes shrink to one by themselves
   when a cell runs, and the long check still refuses to start beside one.
+
+## 72. New sdb-os careers on `os.2`, phases 1-4 (2026-12-29)
+
+Operator, 2026-12-29: "ano", to three new careers for at most $11.88 in all, if the long
+check passes.
+
+- **Models, at high, one career each, at most $0.99 a phase:** `deepseek-v4.1-flash-1214`,
+  `gpt-6-luna`, `mistral-5-nano`.
+- **Why from phase 1:** their pilot (#68-#70) ran on `os.1`. Round 154 changed the grading,
+  and a career keeps one rules version (`src/campaign.rs:1060`), so the pilot cannot go on
+  into phase 4. The reviewer had told the operator several times that phase 4 alone was
+  left, for $2.97; that was wrong, and was corrected before this yes.
+- **Conditions:** the $0 rehearsal passed on `bcbf19e` (four phases, 21 tickets,
+  2026-12-29); the 20-pass check on grader key `a2db5c16772b` must end in PASS.
+- **How:** the four phases follow each other without another question. A career stops at the
+  first phase with a fault of the harness, the provider or the time limit. Deepseek starts
+  no phase in its peak hours or within 40 minutes of them (#30).
+- **What it can show:** tickets 14-20 for the first time, and whether they separate the
+  models (#53). The pilot's scores stay as they are and are not mixed with these.
