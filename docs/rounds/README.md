@@ -158,4 +158,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [156](156.md) | sdb-os, tickets 16 and 17: power cuts, and servers that come back | merged |
 | [157](157.md) | sdb-os, tickets 18 and 19: hostile programs, and four processors | merged |
 | [158](158.md) | sdb-os, ticket 20: a 3D game | merged |
-| [159](159.md) | sdb-os's proofs run in lanes, and all of them belong to `ready` | open |
+| [159](159.md) | sdb-os's proofs run in lanes, and all of them belong to `ready` | merged |
