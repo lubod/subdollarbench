@@ -7,7 +7,7 @@ use super::programs::{
 };
 
 /// Boots per ticket in one verification.
-const CASES: usize = 8;
+pub const CASES: usize = 8;
 /// The line the kernel prints when it is up; grading starts after it.
 pub const READY: &str = "sdb-os: ready";
 
@@ -1082,7 +1082,7 @@ pub fn cases(ticket: u32, seed: &str) -> Vec<Case> {
     (0..CASES).map(|n| case(ticket, seed, n)).collect()
 }
 
-fn case(ticket: u32, seed: &str, n: usize) -> Case {
+pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
     let mut rng = Rng::new(seed, ticket, n);
     let rng = &mut rng;
     let mut names: Vec<String> = Vec::new();

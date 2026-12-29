@@ -6,7 +6,8 @@ this same kernel, and the last one runs a 3D game on it.
 
 The harness checks you against **Linux**: it writes fresh test programs for
 every run, runs each one on Linux and on your kernel, and compares what they
-print and how they end. Nothing can be hard-coded.
+print and how they end. Nothing can be hard-coded. A boot that you fail is also
+run again, unchanged, in the later checks.
 
 ## The machine (fixed for the whole campaign)
 

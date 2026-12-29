@@ -1422,3 +1422,86 @@ fn r154_f3_proof_a_slow_start_is_no_fault() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
     dirs.iter().for_each(|d| drop(fs::remove_dir_all(d)));
 }
+
+/// R154 F2: boots of an earlier check come first in their own ticket, and the
+/// model is told which check a boot is from.
+#[test]
+fn r154_f2_a_failed_boot_comes_again() {
+    let dir = temp("again");
+    assert!(earlier(&dir).is_empty());
+    let old = |ticket: u32, boot: usize| Origin {
+        seed: "a".into(),
+        ticket,
+        boot,
+    };
+    remember(&dir, vec![old(3, 5), old(1, 2)]);
+    remember(&dir, vec![old(3, 5), old(3, 7)]);
+    assert_eq!(earlier(&dir), [old(3, 5), old(1, 2), old(3, 7)]);
+    assert!(earlier(&dir.join("other")).is_empty());
+    let exam = Exam::with("again", "b", &[2, 3], &earlier(&dir)).unwrap();
+    let count = |t: usize| (exam.work[t].1.len(), exam.from[t].len());
+    assert_eq!((count(0), count(1)), ((8, 8), (10, 10)));
+    let source = |c: &Case| c.programs[0].source.clone();
+    assert_eq!(source(&exam.work[1].1[0]), source(&cases(3, "a")[5]));
+    assert_eq!(source(&exam.work[1].1[1]), source(&cases(3, "a")[7]));
+    assert_eq!(source(&exam.work[1].1[2]), source(&cases(3, "b")[0]));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+struct Kept(std::sync::Mutex<Vec<String>>);
+impl PipelineLogger for Kept {
+    fn log(&self, line: &str) {
+        self.0.lock().unwrap().push(line.to_string());
+    }
+}
+
+/// R154 F2: a kernel whose bug shows in one boot of the first check and in none
+/// of the second does not get the ticket. The bug: one program, by its name,
+/// ends with another code.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r154_f2_proof_a_repair_is_checked_on_the_failed_boot() {
+    let victim = cases(1, "first")[4].programs[0].name.clone();
+    let exit = "93 | 94 => { stop(\"exit\", a0 & 255); return true }";
+    let bug = format!("93 | 94 => {{ let odd = (p.name == \"{victim}\") as usize; stop(\"exit\", a0 & 255 ^ odd); return true }}");
+    let server = fs::read_to_string(reference().join(SOURCES[1])).unwrap();
+    let bad = planted(&[("one program ends wrongly", exit, &bug)]);
+    let (dir, fresh) = (
+        workspace("repair", &bad, Some(&server)),
+        workspace("repair-fresh", &bad, Some(&server)),
+    );
+    let kept = Arc::new(Kept(std::sync::Mutex::new(Vec::new())));
+    let logger: Arc<dyn PipelineLogger> = kept.clone();
+    let run = tokio::runtime::Runtime::new().unwrap();
+    let check = |workdir: &Path, seed: &str| {
+        run.block_on(verify(Job {
+            workdir,
+            run_id: "proof-repair",
+            seed,
+            accepted: Some(&[0, 1]),
+            checked: true,
+            logger: &logger,
+        }))
+    };
+    let error = |o: VerificationOutcome| {
+        assert!(!o.infra_error, "{:?}", kept.0.lock().unwrap());
+        assert!(o.stage_results[0].passed);
+        o.stage_results[1].error.clone()
+    };
+    let first = error(check(&dir, "first")).expect("the bug shows");
+    assert!(first.starts_with("boot 5 of 8: "), "{first}");
+    // The second check alone does not see the bug.
+    assert_eq!(error(check(&fresh, "first-repair1")), None);
+    let second = error(check(&dir, "first-repair1")).expect("passed by luck");
+    println!("{second}");
+    assert!(
+        second.starts_with("boot 5 of 8 of an earlier check, which failed then too: "),
+        "{second}"
+    );
+    // A repaired kernel passes both.
+    fs::write(dir.join(SOURCES[0]), planted(&[])).unwrap();
+    assert_eq!(error(check(&dir, "first-repair2")), None);
+    [dir, fresh]
+        .iter()
+        .for_each(|d| drop(fs::remove_dir_all(d)));
+}
