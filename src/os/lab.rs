@@ -21,6 +21,8 @@ const KERNEL_MAX: u64 = 16 << 20;
 const SERVER_MAX: u64 = 4 << 20;
 /// The harness's own file server: the reference's, with files in it.
 const SERVER: &str = include_str!("../../campaigns/sdb-os/reference/servers/files.rs");
+/// The harness's own disk driver: the reference's.
+const DRIVER: &str = include_str!("../../campaigns/sdb-os/reference/servers/disk.rs");
 const HOLDS_NOTHING: &str = "const FIRST: &[(&str, usize, usize)] = &[];";
 /// The largest source file, and the most files, copied from `src/`.
 const SOURCE_MAX: u64 = 4 << 20;
@@ -57,13 +59,15 @@ pub enum Built {
 pub struct Boot {
     pub serial: Vec<u8>,
     pub ended: String,
+    /// Where the disk is not what Linux made of its file.
+    pub disk: Option<String>,
 }
 
 impl Lab {
     pub fn new(run_id: &str) -> Result<Self, InfraError> {
         let dir = std::env::temp_dir().join(format!("sdb-os-lab-{}-{run_id}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        for sub in ["ws", "lib", "programs", "bundles"] {
+        for sub in ["ws", "lib", "programs", "bundles", "disks", "folders"] {
             fs::create_dir_all(dir.join(sub)).map_err(|e| fault("create the lab", e))?;
         }
         let lab = Self {
@@ -138,6 +142,8 @@ impl Lab {
             ws.join("target"),
             ws.join("files.rs"),
             ws.join("files"),
+            ws.join("disk.rs"),
+            ws.join("disk"),
             self.dir.join("kernel"),
         ] {
             let gone = if old.is_dir() {
@@ -199,33 +205,36 @@ impl Lab {
         Ok(Built::Kernel)
     }
 
-    /// Ticket 12: build the model's file server, where only its own sources
-    /// are. The program stays for [`Lab::boot`]; `Some` says why there is none.
-    pub fn server(&self, workdir: &Path) -> Result<Option<String>, InfraError> {
+    /// Build a server of the model's (`files` or `disk`), where only its own
+    /// sources are. The program stays for [`Lab::boot`]; `Some` says why there
+    /// is none.
+    pub fn server(&self, workdir: &Path, name: &str) -> Result<Option<String>, InfraError> {
         let ws = self.dir.join("ws");
+        let source = format!("servers/{name}.rs");
         let Some(text) =
-            crate::workspace::read_regular(&workdir.join("servers/files.rs"), SOURCE_MAX as usize)
+            crate::workspace::read_regular(&workdir.join(&source), SOURCE_MAX as usize)
         else {
-            return Ok(Some("there is no servers/files.rs in the workspace".into()));
+            return Ok(Some(format!("there is no {source} in the workspace")));
         };
-        self.put("ws/files.rs", text.as_bytes())?;
+        self.put(&format!("ws/{name}.rs"), text.as_bytes())?;
         open_up(&ws).map_err(|e| fault("open the build folder", e))?;
+        let (from, to) = (format!("/build/{name}.rs"), format!("/build/{name}"));
         #[rustfmt::skip]
         let command = [
             "rustc", "--edition", "2021", "-Copt-level=2", "-Cpanic=abort", "-Clink-arg=-s",
-            "-Clink-arg=-T/build/prog.ld", "--target", TARGET, "/build/files.rs", "-o", "/build/files",
+            "-Clink-arg=-T/build/prog.ld", "--target", TARGET, &from, "-o", &to,
         ];
         let out = self.container("build", (&ws, "/build"), 120, &[], &command)?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
             return Ok(Some(format!(
-                "servers/files.rs does not build:\n{}",
+                "{source} does not build:\n{}",
                 first_error(&err)
             )));
         }
-        let small = fs::symlink_metadata(ws.join("files"))
+        let small = fs::symlink_metadata(ws.join(name))
             .is_ok_and(|m| m.file_type().is_file() && m.len() <= SERVER_MAX);
-        Ok((!small).then(|| "servers/files.rs makes a program over 4 MiB".into()))
+        Ok((!small).then(|| format!("{source} makes a program over 4 MiB")))
     }
 
     /// Compile every program and run it on Linux. The compiled programs stay
@@ -239,27 +248,42 @@ impl Lab {
         for (t, (ticket, cs)) in cases.iter().enumerate() {
             for (c, case) in cs.iter().enumerate() {
                 let ids = programs(cases).filter(|p| p.1 == (t, c)).map(|p| p.0);
-                let Some(server) = &case.server else {
+                if let Some(Server::Ours(held)) = &case.server {
+                    let held = format!("const FIRST: &[(&str, usize, usize)] = &{held:?};");
+                    self.put(
+                        &format!("programs/files.{ticket}-{c}.rs"),
+                        SERVER.replace(HOLDS_NOTHING, &held).as_bytes(),
+                    )?;
+                }
+                if case.disk.as_ref().is_some_and(|d| d.ours) {
+                    let name = format!("programs/disk.{ticket}-{c}.rs");
+                    self.put(&name, DRIVER.as_bytes())?;
+                }
+                if case.server.is_none() && case.disk.is_none() {
                     ids.for_each(|id| groups.push_str(&format!("- {id}\n")));
                     continue;
-                };
+                }
+                let ids: Vec<String> = ids.collect();
+                if case.disk.as_ref().is_some_and(|d| d.kept) {
+                    // The folder of the boot before, and after its programs.
+                    groups.truncate(groups.trim_end().len());
+                    groups.push_str(&format!(" {}\n", ids.join(" ")));
+                    continue;
+                }
                 let folder = format!("folders/{ticket}-{c}");
                 let _ = fs::remove_dir_all(self.dir.join(&folder));
                 fs::create_dir_all(self.dir.join(&folder))
                     .map_err(|e| fault("make a folder", e))?;
-                if let Server::Ours(held) = server {
+                if let Some(Server::Ours(held)) = &case.server {
                     for (name, size, base) in held {
                         let bytes = super::cases::filled(*size, *base);
                         self.put(&format!("{folder}/{name}"), &bytes)?;
                     }
-                    let held = format!("const FIRST: &[(&str, usize, usize)] = &{held:?};");
-                    let source = SERVER.replace(HOLDS_NOTHING, &held);
-                    self.put(
-                        &format!("programs/files.{ticket}-{c}.rs"),
-                        source.as_bytes(),
-                    )?;
                 }
-                let ids: Vec<String> = ids.collect();
+                if let Some(d) = case.disk.as_ref().filter(|d| d.compared) {
+                    let bytes = super::cases::filled(d.sectors * 512, d.base);
+                    self.put(&format!("{folder}/disk"), &bytes)?;
+                }
                 groups.push_str(&format!("{folder} {}\n", ids.join(" ")));
             }
         }
@@ -284,29 +308,43 @@ impl Lab {
     }
 
     /// Boot the kernel once per case. `None`: not run, because an earlier case
-    /// of the ticket hung, or because the model has no file server (`served`).
+    /// of the ticket hung, or because the model has no server for it (`served`).
     pub fn boot(
         &self,
         cases: &[(u32, Vec<Case>)],
-        served: bool,
+        served: &dyn Fn(&Case) -> bool,
     ) -> Result<Vec<Vec<Option<Boot>>>, InfraError> {
+        // Boots that follow each other on one disk are one line.
+        let mut rows = String::new();
         for (t, (ticket, cs)) in cases.iter().enumerate() {
             for (c, case) in cs.iter().enumerate() {
+                if !served(case) {
+                    let _ = fs::remove_file(self.dir.join(format!("bundles/{ticket}-{c}")));
+                    continue;
+                }
+                let kept = case.disk.as_ref().is_some_and(|d| d.kept);
+                rows.push_str(if kept { " " } else { "\n" });
+                rows.push_str(&format!("{ticket}-{c}"));
+                if let Some(d) = case.disk.as_ref().filter(|d| !d.kept) {
+                    let bytes = match d.base {
+                        0 => vec![0; d.sectors as usize * 512],
+                        base => super::cases::filled(d.sectors * 512, base),
+                    };
+                    self.put(&format!("disks/{ticket}-{c}"), &bytes)?;
+                }
                 let mut files = vec![("init".to_string(), case.init.clone().into_bytes())];
                 files.extend(case.files.iter().cloned());
-                let server = match &case.server {
-                    None => None,
-                    Some(Server::Ours(_)) => Some(format!("programs/files.{ticket}-{c}.elf")),
-                    Some(Server::Own) if served => Some("ws/files".to_string()),
-                    Some(Server::Own) => {
-                        let _ = fs::remove_file(self.dir.join(format!("bundles/{ticket}-{c}")));
-                        continue;
-                    }
-                };
-                if let Some(path) = server {
+                let server = case.server.as_ref().map(|s| (*s != Server::Own, "files"));
+                let driver = case.disk.as_ref().map(|d| (d.ours, "disk"));
+                for (ours, name) in driver.into_iter().chain(server) {
+                    let path = if ours {
+                        format!("programs/{name}.{ticket}-{c}.elf")
+                    } else {
+                        format!("ws/{name}")
+                    };
                     let elf = fs::read(self.dir.join(path))
-                        .map_err(|e| fault("read a compiled file server", e))?;
-                    files.push(("files".to_string(), elf));
+                        .map_err(|e| fault("read a compiled server", e))?;
+                    files.push((name.to_string(), elf));
                 }
                 for (id, at, p) in programs(cases) {
                     if at == (t, c) {
@@ -321,13 +359,14 @@ impl Lab {
                 )?;
             }
         }
+        self.put("rows", rows.trim_start().as_bytes())?;
         let results = self.drive("boot", 900)?;
         let mut all = Vec::new();
         for (ticket, cs) in cases {
             let mut one = Vec::new();
             for (c, case) in cs.iter().enumerate() {
                 let id = format!("{ticket}-{c}");
-                if case.server == Some(Server::Own) && !served {
+                if !served(case) {
                     one.push(None);
                     continue;
                 }
@@ -339,12 +378,54 @@ impl Lab {
                         serial: fs::read(self.dir.join(format!("bundles/{id}.out")))
                             .map_err(|e| fault("read the serial output", e))?,
                         ended,
+                        disk: match &case.disk {
+                            Some(d) if d.compared => self.compare(&id)?,
+                            _ => None,
+                        },
                     })
                 });
             }
             all.push(one);
         }
         Ok(all)
+    }
+
+    /// The first sector in which the machine's disk is not Linux's file.
+    fn compare(&self, id: &str) -> Result<Option<String>, InfraError> {
+        let read = |path: String| {
+            fs::read(self.dir.join(path)).map_err(|e| fault("read a disk after its boot", e))
+        };
+        let (want, got) = (
+            read(format!("folders/{id}/disk"))?,
+            read(format!("disks/{id}"))?,
+        );
+        let differ = |(a, b): (&[u8], &[u8])| a != b;
+        let wrong: Vec<usize> = want
+            .chunks(512)
+            .zip(got.chunks(512))
+            .enumerate()
+            .filter(|(_, c)| differ(*c))
+            .map(|c| c.0)
+            .collect();
+        let Some(&first) = wrong.first() else {
+            return Ok((want.len() != got.len()).then(|| "the disk has another size now".into()));
+        };
+        let start = |all: &[u8]| -> String {
+            let line = &all[first * 512..first * 512 + 512];
+            let from = (0..512).find(|i| want[first * 512 + i] != got[first * 512 + i]);
+            let from = from.unwrap_or(0).min(496);
+            let hex: Vec<String> = line[from..from + 16]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            format!("{} (from byte {from})", hex.join(" "))
+        };
+        Ok(Some(format!(
+            "every line is right, but not the disk after the boot: {} sectors differ, the first is {first}\n  expected: {}\n  got:      {}",
+            wrong.len(),
+            start(&want),
+            start(&got)
+        )))
     }
 
     fn drive(&self, mode: &str, seconds: u32) -> Result<Vec<(String, String)>, InfraError> {

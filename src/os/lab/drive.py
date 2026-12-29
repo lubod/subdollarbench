@@ -3,7 +3,8 @@
 linux: compile every program of /lab/programs and run on Linux those that
        /lab/groups names (qemu-riscv64, one binary for both sides). A line there
        is a folder, or -, and programs that run in it one after the other.
-boot:  boot /lab/kernel with every bundle of /lab/bundles.
+boot:  boot /lab/kernel with the bundles that /lab/rows names. The boots of one
+       line follow each other on the same disk, /lab/disks/<the first one>.
 
 One result line per item goes to /lab/results; the output goes beside the
 input. The last line is DONE: without it the harness reports a fault of its
@@ -11,8 +12,13 @@ own, never a failed ticket."""
 import os
 import resource
 import select
+import shutil
+import socket
+import struct
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -20,6 +26,8 @@ LAB = os.environ.get("SDB_OS_LAB", "/lab")
 TARGET = "riscv64gc-unknown-none-elf"
 FLOOD = 1 << 20
 JOBS = int(os.environ.get("SDB_OS_JOBS", "2"))
+# How long the disk takes for one request, at the least.
+WAIT = 0.0001
 SECONDS = float(os.environ.get("SDB_OS_BOOT_SECONDS", "10"))
 
 
@@ -101,23 +109,125 @@ def linux(group):
     return "\n".join(lines)
 
 
+class Disk(threading.Thread):
+    """The file as a network disk (NBD) for one QEMU: each answer comes after
+    WAIT seconds, so programs do other things and end while one is on its way."""
+
+    def __init__(self, path):
+        super().__init__(daemon=True)
+        self.file = open(path, "r+b", buffering=0)
+        self.address = tempfile.mktemp(prefix="disk")
+        self.listener = socket.socket(socket.AF_UNIX)
+        self.listener.bind(self.address)
+        self.listener.listen(1)
+        self.start()
+
+    def run(self):
+        try:
+            self.peer = self.listener.accept()[0]
+            self.greet()
+            while self.serve():
+                pass
+        except (OSError, struct.error):
+            pass  # QEMU has ended.
+
+    def take(self, n):
+        out = b""
+        while len(out) < n:
+            more = self.peer.recv(n - len(out))
+            if not more:
+                raise OSError("closed")
+            out += more
+        return out
+
+    def greet(self):
+        self.peer.sendall(b"NBDMAGICIHAVEOPT" + struct.pack(">H", 3))
+        self.take(4)
+        while True:
+            _, option, n = struct.unpack(">8sII", self.take(16))
+            self.take(n)
+            say = lambda kind, data=b"": self.peer.sendall(
+                struct.pack(">QIII", 0x3E889045565A9, option, kind, len(data)) + data)
+            if option in (6, 7):  # what is it, and begin
+                say(3, struct.pack(">HQH", 0, os.fstat(self.file.fileno()).st_size, 1))
+                say(1)
+                if option == 7:
+                    return
+            else:
+                say(1 << 31 | 1)
+
+    def serve(self):
+        _, _, kind, handle, at, n = struct.unpack(">IHHQQI", self.take(28))
+        if kind == 2:
+            return False
+        data = b""
+        if kind == 1:
+            self.write(at, self.take(n))
+        elif kind == 0:
+            data = os.pread(self.file.fileno(), n, at)
+        time.sleep(WAIT)
+        self.peer.sendall(struct.pack(">IIQ", 0x67446698, 0, handle) + data)
+        return True
+
+    def write(self, at, data):
+        os.pwrite(self.file.fileno(), data, at)
+
+    def close(self):
+        self.listener.close()
+        os.remove(self.address)
+
+
 stopped = set()
 
 
-def boot(name, seconds=SECONDS):
+def boot(name, disk, seconds=SECONDS):
     """`name` is <ticket>-<case>; a hang ends the ticket's other boots."""
     ticket = name.split("-")[0]
     if ticket in stopped:
-        return f"{name} skipped"
+        return "skipped"
+    # Idle time is skipped, but not while the disk may still answer.
+    has, idle, served = [], "off", None
+    if os.path.exists(disk):
+        shutil.copyfile(disk, disk + ".before")
+        idle, served = "on", Disk(disk)
+        has = ["-global", "virtio-mmio.force-legacy=false", "-drive",
+               f"file=nbd+unix:///?socket={served.address},format=raw,if=none,id=disk",
+               "-device", "virtio-blk-device,drive=disk,bus=virtio-mmio-bus.0"]
     out, how = limited(
         ["qemu-system-riscv64", "-machine", "virt", "-m", "128M", "-smp", "1", "-display", "none",
-         "-serial", "stdio", "-monitor", "none", "-bios", "default", "-icount", "shift=0,sleep=off",
+         "-serial", "stdio", "-monitor", "none", "-bios", "default", "-icount", f"shift=0,sleep={idle}",
          "-kernel", f"{LAB}/kernel",
-         "-device", f"loader,file={LAB}/bundles/{name},addr=0x84000000,force-raw=on"], seconds)
+         "-device", f"loader,file={LAB}/bundles/{name},addr=0x84000000,force-raw=on", *has], seconds)
+    if served:
+        served.close()
     if how == "hang":
         stopped.add(ticket)
     open(f"{LAB}/bundles/{name}.out", "wb").write(out)
-    return f"{name} {how}"
+    return how
+
+
+def row(names, results):
+    for name in names:
+        results[name] = boot(name, f"{LAB}/disks/{names[0]}")
+
+
+def again(names, results):
+    """A loaded host can look like a hang: each ticket's first one gets a second
+    run, alone and with twice the time, then what was skipped after it."""
+    disk = f"{LAB}/disks/{names[0]}"
+    for name in names:
+        ticket = name.split("-")[0]
+        if results[name] == "hang" and ticket not in tried:
+            tried.add(ticket)
+            stopped.discard(ticket)
+            if os.path.exists(disk):
+                shutil.copyfile(disk + ".before", disk)
+            results[name] = boot(name, disk, 2 * SECONDS)
+        elif results[name] == "skipped" and ticket not in stopped:
+            results[name] = boot(name, disk)
+
+
+tried = set()
 
 
 def main():
@@ -130,22 +240,20 @@ def main():
         with ThreadPoolExecutor(JOBS) as pool:
             list(pool.map(build, enumerate(sorted(f[:-3] for f in os.listdir(f"{LAB}/programs") if f.endswith(".rs")))))
         names = open(f"{LAB}/groups").read().splitlines()
-        work = linux
+        with ThreadPoolExecutor(JOBS) as pool:
+            lines = list(pool.map(linux, names))
     else:
         # The output of an earlier kernel must not count for this one.
         for old in [f for f in os.listdir(f"{LAB}/bundles") if f.endswith(".out")]:
             os.remove(f"{LAB}/bundles/{old}")
-        names = sorted(os.listdir(f"{LAB}/bundles"), key=lambda n: [int(x) for x in n.split("-")])
-        work = boot
-    with ThreadPoolExecutor(JOBS) as pool:
-        lines = list(pool.map(work, names))
-    if mode == "boot":
-        # A loaded host can look like a hang: each ticket's first one gets a
-        # second run, alone and with twice the time.
-        for i, line in enumerate(lines):
-            if line.endswith(" hang"):
-                stopped.discard(line.split("-")[0])
-                lines[i] = boot(names[i], 2 * SECONDS)
+        rows = [line.split(" ") for line in open(f"{LAB}/rows").read().splitlines()]
+        results = {}
+        with ThreadPoolExecutor(JOBS) as pool:
+            list(pool.map(lambda names: row(names, results), rows))
+        # Twice: a skipped boot can stand before the one that hung.
+        for names in rows + rows:
+            again(names, results)
+        lines = [f"{name} {results[name]}" for names in rows for name in names]
     with open(f"{LAB}/results", "w") as f:
         f.write("\n".join(lines + ["DONE\n"]))
 

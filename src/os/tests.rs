@@ -202,6 +202,7 @@ fn drive(name: &str, qemu: Option<&str>) -> (String, f64) {
     for id in ["1-0", "1-1", "1-2", "1-3", "2-0"] {
         fs::write(dir.join("bundles").join(id), b"x").unwrap();
     }
+    fs::write(dir.join("rows"), "1-0\n1-1\n1-2\n1-3\n2-0\n").unwrap();
     if let Some(script) = qemu {
         let path = dir.join("bin/qemu-system-riscv64");
         fs::write(&path, script).unwrap();
@@ -449,11 +450,11 @@ const BUGS: [Bug; 14] = [
     ("the clock stands still", "asm!(\"rdtime {}\", out(reg) t) } if a0 > 1", "t = 5 } if a0 > 1", 1),
     ("code is writable", "if fl & 1 != 0 { X } else { 0 }", "if fl & 1 != 0 { X | W } else { 0 }", 2),
     ("data is executable", "if fl & 2 != 0 { W | R }", "if fl & 2 != 0 { W | R | X }", 2),
-    ("kernel memory is open", "| V | R | W | X | AD }", "| V | R | W | X | AD | U }", 2),
+    ("kernel memory is open", "| V | R | W | X | AD; *(root", "| V | R | W | X | AD | U; *(root", 2),
     (
         "kernel memory is open at a second address",
-        "| V | R | W | X | AD } Some(root)",
-        "| V | R | W | X | AD; *(root as *mut usize).add(1) = 0x8000_0000usize >> 12 << 10 | V | R | W | U | AD } Some(root)",
+        "add(3) = V | R | W | AD } Some(root)",
+        "add(3) = V | R | W | AD; *(root as *mut usize).add(1) = 0x8000_0000usize >> 12 << 10 | V | R | W | U | AD } Some(root)",
         2,
     ),
     (
@@ -475,7 +476,7 @@ fn r143_o4_proof_planted_bugs_are_caught() {
     assert!(missed.is_empty(), "missed: {missed:?}");
 }
 
-const SOURCES: [&str; 2] = ["src/main.rs", "servers/files.rs"];
+const SOURCES: [&str; 3] = ["src/main.rs", "servers/files.rs", "servers/disk.rs"];
 
 /// The bugs of one ticket that its grader does not notice. A bug is planted in
 /// the source that has its text: the kernel or the file server.
@@ -530,6 +531,7 @@ fn r143_o4_the_planted_bugs_apply() {
     let source = SOURCES
         .map(|f| fs::read_to_string(reference().join(f)).unwrap())
         .concat();
+    let mut wrong = Vec::new();
     for (bug, good, bad, _) in BUGS
         .iter()
         .chain(&LATER)
@@ -537,15 +539,24 @@ fn r143_o4_the_planted_bugs_apply() {
         .chain(&CONSOLE)
         .chain(&FILES)
         .chain(&PIPING)
+        .chain(&DRIVING)
+        .chain(&KEEPING)
         .copied()
     {
-        assert_eq!(source.matches(good).count(), 1, "{bug}");
+        if source.matches(good).count() != 1 {
+            wrong.push(format!(
+                "{bug}: {} times {good}",
+                source.matches(good).count()
+            ));
+            continue;
+        }
         assert_ne!(
             source.replacen(good, bad, 1),
             source,
             "{bug} changes nothing"
         );
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// R144 P8: the same for tickets 5-7.
@@ -778,6 +789,8 @@ fn r144_p6_a_boot_never_has_too_many_programs() {
                 Message::Writers { k, .. } | Message::Fall { k, .. } => 1 + k,
                 _ => 1,
             },
+            Step::Blocks(programs::Blocks::Crowd { k, .. }) => *k,
+            Step::Blocks(programs::Blocks::Leavers { k, .. }) => k + 1,
             Step::Appenders { k, .. } => *k,
             Step::Flow(f) => match f {
                 Flow::Records { k, .. } => *k,
@@ -873,7 +886,7 @@ fn r145_m1_messages_have_a_twin_and_wrong_calls_an_answer() {
     for ticket in 1..cases::TITLES.len() as u32 {
         for p in cases(ticket, "twin").into_iter().flat_map(|c| c.programs) {
             let twin = p.source.contains(programs::TALKS);
-            assert_eq!(twin, matches!(ticket, 8 | 10 | 11), "ticket {ticket}");
+            assert_eq!(twin, matches!(ticket, 8 | 10 | 11 | 14), "ticket {ticket}");
         }
     }
 }
@@ -960,11 +973,13 @@ fn r146_s1_proof_how_long_a_verification_takes() {
         }
         let cores = exam.lab.jobs;
         exam.lab.build(&reference()).unwrap();
-        assert_eq!(exam.lab.server(&reference()).unwrap(), None);
+        for name in ["disk", "files"] {
+            assert_eq!(exam.lab.server(&reference(), name).unwrap(), None);
+        }
         let built = started.elapsed().as_secs_f64();
         exam.lab.linux(&exam.work).unwrap();
         let linux = started.elapsed().as_secs_f64();
-        exam.lab.boot(&exam.work, true).unwrap();
+        exam.lab.boot(&exam.work, &|_| true).unwrap();
         let all = started.elapsed().as_secs_f64();
         println!(
             "{cores} cores, tickets 0-{}: build {built:.1} s, programs and Linux {:.1} s, boots {:.1} s, together {all:.1} s",
@@ -1136,9 +1151,9 @@ const FILES: [Bug; 16] = [
     ("a server is waited for", "let counts = !(PROCS[i].server && PROCS[i].provided);", "let counts = true;", 12),
     ("opening again starts where the last one was", "OPEN[e] = Open { kind, users: 1, at: 0, flags };", "OPEN[e] = Open { kind, users: 1, at: OPEN[e].at, flags };", 12),
     ("a new page has old contents", "DATA[q] = [0; PAGE]; ", "", 12),
-    ("nothing is emptied", "if flags & 0x200 != 0 { empty(&mut TABLE[n]) }", "", 12),
+    ("nothing is emptied", "if flags & 0x200 != 0 { empty(&mut TABLE[n]); commit(n) }", "", 12),
     ("only if new means nothing", "if flags & 0xc0 == 0xc0 { return -17 }", "", 12),
-    ("a removed file stays", "empty(&mut TABLE[n]); TABLE[n].long = 0; 0", "empty(&mut TABLE[n]); 0", 12),
+    ("a removed file stays", "TABLE[n].long = 0; commit(n); 0", "commit(n); 0", 12),
     ("a removed file leaves its place in use", "TABLE.iter().position(|f| f.long == 0)", "TABLE.iter().position(|f| f.long == 0 && f.name[0] == 0)", 12),
 ];
 #[test]
@@ -1168,6 +1183,7 @@ fn workspace(name: &str, kernel: &str, server: Option<&str>) -> PathBuf {
     fs::write(dir.join(SOURCES[0]), kernel).unwrap();
     if let Some(s) = server {
         fs::write(dir.join(SOURCES[1]), s).unwrap();
+        fs::copy(reference().join(SOURCES[2]), dir.join(SOURCES[2])).unwrap();
     }
     dir
 }
@@ -1178,7 +1194,7 @@ fn workspace(name: &str, kernel: &str, server: Option<&str>) -> PathBuf {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r146_s5_proof_the_files_must_come_from_the_server() {
-    let [kernel, server] = SOURCES.map(|f| fs::read_to_string(reference().join(f)).unwrap());
+    let [kernel, server, _] = SOURCES.map(|f| fs::read_to_string(reference().join(f)).unwrap());
     let from = server.find("/// Files that are there").unwrap();
     let to = server.find("#[no_mangle]").unwrap();
     let asking = "let Some(s) = server(service) else { return done(i, -5) };";
@@ -1194,11 +1210,11 @@ fn r146_s5_proof_the_files_must_come_from_the_server() {
         .replace("\nfn ", "\npub fn ")
         .replace("static mut TABLE", "pub static mut TABLE")
         .replace(
-            "struct File { name: [u8; 61], long: usize, size: usize,",
-            "pub struct File { name: [u8; 61], pub long: usize, pub size: usize,",
+            "struct File { check: u64, turn: u64, name: [u8; 64], long: usize, size: usize,",
+            "pub struct File { check: u64, turn: u64, name: [u8; 64], pub long: usize, pub size: usize,",
         );
     let kernel_with_files = format!(
-        "{}\nmod store {{ {public} }}\n",
+        "{}\nmod store {{ use core::arch::asm; fn sys(_: usize, _: [usize; 4]) -> isize {{ 0 }}\n{public} }}\n",
         kernel.replacen(asking, itself, 1)
     );
     let mut exam = Exam::new("proof-own-files", "one", &[11, 12]).unwrap();
@@ -1559,7 +1575,7 @@ fn r154_f2_proof_a_repair_is_checked_on_the_failed_boot() {
     let second = error(check(&dir, "first-repair1")).expect("passed by luck");
     println!("{second}");
     assert!(
-        second.starts_with("boot 5 of 8 of an earlier check, which failed then too: "),
+        second.starts_with("boot 5 of 8 of an earlier check: "),
         "{second}"
     );
     // A repaired kernel passes both.
@@ -1568,4 +1584,205 @@ fn r154_f2_proof_a_repair_is_checked_on_the_failed_boot() {
     [dir, fresh]
         .iter()
         .for_each(|d| drop(fs::remove_dir_all(d)));
+}
+
+/// R155 D1: kernels and drivers that ticket 14 must catch.
+const DRIVING: [Bug; 12] = [
+    ("the devices are out of sight while no program is chosen", "in(reg) 8usize << 60 | KERNEL >> 12); drop_space", "in(reg) 0usize); drop_space", 14),
+    ("the controller sends one interrupt and no more", "p.state = State::Interrupt; again(); None", "p.state = State::Interrupt; None", 14),
+    ("every program may drive", "if !p.server { return Some(-1) }", "", 14),
+    ("the device's memory is not side by side", "*slot(p.root, at + (i << 12), false)", "*slot(p.root, at + ((n - 1 - i) << 12), false)", 14),
+    ("a service that nobody is has the number 0", "server(a0).map_or(-3,", "server(a0).map_or(0,", 14),
+    ("a second driver is welcome", "if server(k).is_some() { return -16 } unsafe { SERVICE[k] = p.pid }", "if k != 3 && server(k).is_some() { return -16 } unsafe { SERVICE[k] = p.pid }", 14),
+    ("eight sectors at once", "count <= 7 &&", "count <= 8 &&", 14),
+    ("reads run off the disk's end", " && count <= SECTORS - sector;", ";", 14),
+    ("a write that is not made", "if request(true, sector, len) {", "if true {", 14),
+    ("a write that is too short", "64 if got as usize != 32 + len => -22,", "", 14),
+    ("one sector too far", "write_volatile(head.add(1), sector as u64)", "write_volatile(head.add(1), sector as u64 + 1)", 14),
+    ("writes stay in memory", "        let r = match op { 62 =>", "        static mut CACHE: [[u8; 512]; 4096] = [[0; 512]; 4096]; static mut HAS: [bool; 4096] = [false; 4096];
+        if op == 63 && good { request(false, sector, len); for i in 0..count { if HAS[sector + i] { core::ptr::copy_nonoverlapping(CACHE[sector + i].as_ptr(), data.add(i * 512), 512) } } }
+        let r = match op { 63 if good => { core::ptr::copy_nonoverlapping(data, SAID.as_mut_ptr().add(16), len); long += len; count as isize }
+            64 if good && got as usize == 32 + len => { for i in 0..count { HAS[sector + i] = true; CACHE[sector + i].copy_from_slice(&ASKED[32 + i * 512..544 + i * 512]) } count as isize } 62 =>", 14),
+];
+
+/// R155 D2: kernels and file servers that ticket 15 must catch.
+const KEEPING: [Bug; 9] = [
+    (
+        "files live in memory only",
+        "DISK = sys(504, [3, 0, 0, 0]);",
+        "DISK = -3;",
+        15,
+    ),
+    (
+        "a removed file comes back",
+        "TABLE[n].long = 0; commit(n); 0",
+        "TABLE[n].long = 0; 0",
+        15,
+    ),
+    (
+        "an emptied file is full again",
+        "empty(&mut TABLE[n]); commit(n) }",
+        "empty(&mut TABLE[n]) }",
+        15,
+    ),
+    (
+        "the size is noted too late",
+        "f.size = f.size.max(at + from.len()); commit(n);",
+        "commit(n); f.size = f.size.max(at + from.len());",
+        15,
+    ),
+    (
+        "every second record is not looked at",
+        "for place in 0..2 {",
+        "for place in 0..1 {",
+        15,
+    ),
+    (
+        "the pages of the last time are taken again",
+        "USED[p as usize] = true; move_all",
+        "move_all",
+        15,
+    ),
+    (
+        "a new file is not noted",
+        "TABLE[n].long = name.len(); commit(n);",
+        "TABLE[n].long = name.len();",
+        15,
+    ),
+    (
+        "records and pages share a place",
+        "const PAGES_AT: usize = 256;",
+        "const PAGES_AT: usize = 8;",
+        15,
+    ),
+    (
+        "all servers start at once",
+        "Some(c @ (\"run\" | \"server\")) =>",
+        "Some(\"server\") => for n in w { start(n, true) }, Some(c @ \"run\") =>",
+        15,
+    ),
+];
+
+/// R155: the reference passes tickets 14 and 15, 32 boots each.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r155_d1_proof_the_reference_passes_14() {
+    passes(&[14]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r155_d2_proof_the_reference_passes_15() {
+    passes(&[15]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r155_d1_proof_bugs_of_ticket_14_first() {
+    none_missed(14, &DRIVING[..6]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r155_d1_proof_bugs_of_ticket_14_second() {
+    none_missed(14, &DRIVING[6..]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r155_d2_proof_bugs_of_ticket_15() {
+    none_missed(15, &KEEPING);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r155_d1_proof_linux_agrees_with_itself() {
+    agrees(&[14, 15]);
+}
+
+/// R155 D1: programs that run at the same time share no sector that one of them
+/// writes. The disk's last sector, which `bad requests` reads, nobody writes.
+#[test]
+fn r155_d1_side_by_side_nobody_reads_what_another_writes() {
+    use programs::{Blocks, Step};
+    let mut read_last = 0;
+    for seed in 0..600 {
+        for case in &cases(14, &format!("apart{seed}"))[5..] {
+            assert!(case.order == Order::Free);
+            let last = case.disk.as_ref().unwrap().sectors - 1;
+            let mut uses: Vec<[std::collections::BTreeSet<u64>; 2]> = Vec::new();
+            for p in &case.programs {
+                let [mut reads, mut writes] = [const { std::collections::BTreeSet::new() }; 2];
+                for step in &p.steps {
+                    let Step::Blocks(b) = step else { continue };
+                    match b {
+                        Blocks::Requests(list) => {
+                            for (write, at, n, _) in list {
+                                let to = if *write { &mut writes } else { &mut reads };
+                                to.extend(*at..at + n);
+                            }
+                        }
+                        Blocks::Copy { from, to, n, .. } => {
+                            reads.extend(*from..from + n);
+                            writes.extend(*to..to + n);
+                        }
+                        Blocks::Crowd { k, at, .. } => writes.extend(*at..at + k * 16),
+                        Blocks::Leavers { at, .. } => reads.extend(*at..at + 2),
+                        Blocks::Bad { last: l, .. } => {
+                            assert_eq!(*l, last);
+                            read_last += 1;
+                            reads.insert(*l);
+                        }
+                    }
+                }
+                assert!(!writes.contains(&last), "apart{seed}: {}", p.story());
+                assert!(writes.iter().chain(&reads).all(|s| *s <= last));
+                uses.push([reads, writes]);
+            }
+            for (i, a) in uses.iter().enumerate() {
+                for (j, b) in uses.iter().enumerate().filter(|(j, _)| *j != i) {
+                    let both = a[1].iter().find(|s| b[0].contains(s) || b[1].contains(s));
+                    assert_eq!(both, None, "apart{seed}: programs {i} and {j}");
+                }
+            }
+        }
+    }
+    assert!(read_last > 200, "{read_last}");
+}
+
+/// R155 D2: a failed boot that needs the disk of the ones before it brings them
+/// along, once, and in their order.
+#[test]
+fn r155_d2_a_kept_disk_brings_its_first_boots() {
+    let old = |boot: usize| Origin {
+        seed: "a".into(),
+        ticket: 15,
+        boot,
+    };
+    let boots = |failed: &[usize]| -> Vec<usize> {
+        let failed: Vec<Origin> = failed.iter().map(|b| old(*b)).collect();
+        let exam = Exam::with("chain", "b", &[15], &failed).unwrap();
+        let first = &exam.from[0][..exam.from[0].len() - 8];
+        assert!(first.iter().all(|o| o.seed == "a"));
+        // The first boot of a row never waits for a disk that is not there.
+        assert!(!exam.work[0].1[0].disk.as_ref().unwrap().kept);
+        first.iter().map(|o| o.boot).collect()
+    };
+    assert_eq!(boots(&[4]), [3, 4]);
+    assert_eq!(boots(&[1, 2]), [0, 1, 2]);
+    assert_eq!(boots(&[2, 1]), [0, 1, 2]);
+    assert_eq!(boots(&[7, 0]), [6, 7, 0]);
+}
+
+/// R155 D2: a workspace without a driver loses the two tickets that need it, and
+/// no other.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r155_d2_proof_a_missing_driver_costs_its_tickets() {
+    let [kernel, server, _] = SOURCES.map(|f| fs::read_to_string(reference().join(f)).unwrap());
+    let dir = workspace("nodriver", &kernel, Some(&server));
+    fs::remove_file(dir.join(SOURCES[2])).unwrap();
+    let mut exam = Exam::new("proof-no-driver", "one", &[12, 14, 15]).unwrap();
+    let r = graded(&mut exam, &dir);
+    assert!(r[0].passed, "{:?}", r[0].error);
+    for r in &r[1..] {
+        let error = r.error.as_deref().expect("no driver, and passed");
+        assert!(error.contains("there is no servers/disk.rs"), "{error}");
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
