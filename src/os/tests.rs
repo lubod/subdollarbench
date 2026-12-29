@@ -1413,8 +1413,23 @@ fn r154_f3_proof_a_slow_start_is_no_fault() {
 }
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
-fn r154_f3_proof_a_slow_start_is_no_fault_later() {
-    slow_kernels(12..cases::TITLES.len() as u32);
+fn r157_h3_proof_slow_kernels_12_to_14() {
+    slow_kernels(12..15);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h3_proof_slow_kernels_15_and_16() {
+    slow_kernels(15..17);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h3_proof_slow_kernels_17_and_18() {
+    slow_kernels(17..19);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h3_proof_slow_kernels_from_19() {
+    slow_kernels(19..cases::TITLES.len() as u32);
 }
 fn slow_kernels(tickets: std::ops::Range<u32>) {
     let list = |name: &str| {
