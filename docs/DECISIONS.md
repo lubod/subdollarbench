@@ -1539,3 +1539,23 @@ check passes.
   no phase in its peak hours or within 40 minutes of them (#30).
 - **What it can show:** tickets 14-20 for the first time, and whether they separate the
   models (#53). The pilot's scores stay as they are and are not mixed with these.
+- **Long check:** PASS on `a2db5c16772b`, 1,280 of 1,280, no rerun (2026-12-29 23:01 UTC).
+  The careers ran from 23:05 to 05:45 UTC, one lane each.
+- **Result, points of 21 (billed):** luna 21 ($1.25), every ticket on the first try;
+  deepseek 20 ($2.07); mistral 17.4 ($1.62), provisional. $4.94 in all.
+- **Lost by deepseek:** ticket 19, three times: on four processors its kernel loses lines
+  and miscounts. Its last try also broke tickets 4, 9 and 17. Ticket 17 passed on its
+  second try.
+- **Lost by mistral:** ticket 15 in phase 3 (a file's contents differ after a boot; made up
+  in phase 4 for 0.4 points), ticket 16 (out of money in the middle of an edit; the server
+  does not build), and tickets 19 and 20, which were never tried.
+- **Tickets 19 and 20 are the harness's fault, not mistral's.** Two helper agents in ticket
+  18 spent money that the live meter did not see: $0.56 on a share of $0.14, so the phase
+  ended at $1.10. Round 160 M1. The phase's new run waits for that fix and the operator.
+- **The cap did not hold for deepseek's bill.** Phase 4 began 70 minutes before its peak
+  hours, started by the reviewer's script, and took 5 h 17 min: list $0.97, billed $1.48.
+  The reviewer had told the operator that $0.99 a phase was the most it could cost. The
+  whole stayed under the approved $11.88. Round 160 M2 and M3.
+- **Not luck:** the finished kernels passed every ticket they had won again on four new
+  seeds: 84, 80 and 72 of as many, $0.
+- **Tickets 14-20 separate the models** (#53), on one career each.
