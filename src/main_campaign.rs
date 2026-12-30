@@ -666,7 +666,7 @@ pub async fn run(
                     .with_context(|| format!("read chain cell {}", chain_dir.display()))?,
             )
             .with_context(|| format!("parse chain cell {}", chain_dir.display()))?;
-            let rollup: campaign::CampaignRollup = serde_json::from_value(
+            let mut rollup: campaign::CampaignRollup = serde_json::from_value(
                 status
                     .get("rollup")
                     .cloned()
@@ -678,12 +678,10 @@ pub async fn run(
                 .and_then(|t| serde_json::from_str::<campaign::LadderState>(&t).ok());
             let phase = phase.expect("a chain implies a phase");
             let rules = campaign::rules_version_of(&lc.spec.task);
-            let from = campaign::chain_rules(&lc.spec, &rollup.rules_version, phase, rules);
-            if from != rules {
-                println!(
-                    "[CONTINUE] rules {from} go on under {rules}: the older tickets did not change"
-                );
-                continued_rules = Some(from.to_string());
+            let image = launch_image.as_deref();
+            continued_rules = campaign::goes_on(&lc.spec, &mut rollup, phase, rules, image);
+            if let Some(from) = &continued_rules {
+                println!("[CONTINUE] rules {from} go on under {rules}, on today's image");
             }
             let mut state = campaign::validate_chain(
                 &rollup,
@@ -692,8 +690,8 @@ pub async fn run(
                 &model,
                 &harness.to_string(),
                 &effort,
-                from,
-                launch_image.as_deref(),
+                continued_rules.as_deref().unwrap_or(rules),
+                image,
                 budget_usd,
                 wall_min.unwrap_or(0),
             )?;
