@@ -174,6 +174,14 @@ pub struct PhaseSpec {
     pub stages: Vec<u32>,
 }
 
+/// R161 E1: older rules under which a career may have begun.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Continues {
+    pub rules: String,
+    /// The phases that those rules had. Such a career goes on into the next.
+    pub phases: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CampaignSpec {
     pub name: String,
@@ -200,6 +208,11 @@ pub struct CampaignSpec {
     /// sdb-sql, whose rules are frozen.
     #[serde(default)]
     pub bill_cap_usd: Option<f64>,
+    /// R161 E1: the older rules whose finished careers go on into a phase
+    /// that those rules did not have. Their tickets must be unchanged. None
+    /// for sdb-sql.
+    #[serde(default)]
+    pub continues: Vec<Continues>,
 }
 
 #[derive(Debug, Clone)]
@@ -1016,6 +1029,21 @@ pub fn resolve_refork(
         )),
         (None, None) => Ok(None),
     }
+}
+
+/// R161 E1: the rules that the cell before must have run under: the current
+/// ones, or older ones that the campaign continues, if `phase` is the first
+/// that they did not have.
+pub fn chain_rules<'a>(
+    spec: &'a CampaignSpec,
+    prev_rules: &str,
+    phase: u32,
+    current: &'a str,
+) -> &'a str {
+    spec.continues
+        .iter()
+        .find(|c| c.rules == prev_rules && phase == c.phases + 1)
+        .map_or(current, |c| c.rules.as_str())
 }
 
 /// Validate a career chain and return its ladder state (P1). The previous
@@ -2373,6 +2401,7 @@ fn live_rollup_stub_at_with(
         } else {
             serde_json::from_value(v["live"]["refork"].clone()).ok()
         },
+        continued_rules: None,
         ladder_state: None,
         harness_fault: None,
         rehearsal: live["rehearsal"].as_bool().unwrap_or(false),
@@ -2938,6 +2967,9 @@ pub struct CampaignRollup {
     /// R1: a deliberate fork of an already-used chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refork: Option<ReforkInfo>,
+    /// R161 E1: the older rules of the cell that this one continues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_rules: Option<String>,
     /// The persisted ladder state for a chained next phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ladder_state: Option<LadderState>,
@@ -3503,6 +3535,7 @@ where
         rehearsal: false,
         smoke: false,
         refork: None,
+        continued_rules: None,
     };
 
     let stage_list: Vec<&StageSpec> = match phase {

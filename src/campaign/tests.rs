@@ -448,6 +448,7 @@ fn backfill_reads_rounds_from_the_console_and_classifies_the_failure() {
         perf: None,
         ladder_state: None,
         refork: None,
+        continued_rules: None,
     };
     // Ticket 3 passed before this attempt: stage 3 failing again is a
     // regression, not an own-stage miss.
@@ -907,6 +908,7 @@ fn ladder_derives_every_ticket() {
         phases: Vec::new(),
         leftover_retry: false,
         bill_cap_usd: None,
+        continues: Vec::new(),
     };
     let record = |id: u32, passed: bool, variant: &str, status: &str| StageRecord {
         id,
@@ -990,6 +992,7 @@ fn ladder_derives_every_ticket() {
         perf: None,
         ladder_state: None,
         refork: None,
+        continued_rules: None,
     };
     // 1's full attempt failed, its lite attempt passed.
     rollup.stages.push(record(1, false, "full", "failed"));
@@ -1132,6 +1135,7 @@ fn fixture_campaign() -> LoadedCampaign {
         phases: Vec::new(),
         leftover_retry: false,
         bill_cap_usd: None,
+        continues: Vec::new(),
     };
     std::fs::write(
         dir.join("campaign.json"),
@@ -2637,6 +2641,7 @@ fn ladder_fixture() -> LoadedCampaign {
         phases: Vec::new(),
         leftover_retry: false,
         bill_cap_usd: None,
+        continues: Vec::new(),
     };
     std::fs::write(
         dir.join("campaign.json"),
@@ -2762,6 +2767,7 @@ fn chain_rollup(phase: u32, finished: bool) -> CampaignRollup {
         rehearsal: false,
         smoke: false,
         refork: None,
+        continued_rules: None,
     }
 }
 
@@ -3251,6 +3257,112 @@ fn r45_f4_no_chain_across_the_bump() {
         150,
     )
     .expect("a current-version phase chains");
+}
+
+/// R161 E1: a career goes on under newer rules only into the first phase that
+/// its own rules did not have, and only if the campaign says so.
+#[test]
+fn r161_e1_a_career_goes_on_under_newer_rules() {
+    let mut spec = load_campaign("sdb-sql").unwrap().spec;
+    assert!(
+        spec.continues.is_empty(),
+        "sdb-sql continues no older rules"
+    );
+    assert_eq!(chain_rules(&spec, "old.2", 5, "new.3"), "new.3");
+    spec.continues = vec![Continues {
+        rules: "old.2".into(),
+        phases: 4,
+    }];
+    let state = phase1_state();
+    let chain = |from: &str, prev_phase: u32| {
+        let mut prev = chain_rollup(prev_phase, true);
+        prev.rules_version = from.into();
+        validate_chain(
+            &prev,
+            Some(&state),
+            prev_phase + 1,
+            "m",
+            "omp",
+            "high",
+            chain_rules(&spec, from, prev_phase + 1, "new.3"),
+            None,
+            prev.budget_usd,
+            prev.wall_min,
+        )
+        .map_err(|e| e.to_string())
+    };
+    chain("old.2", 4).expect("phase 5 goes on from the older phase 4");
+    chain("new.3", 4).expect("and from the current one");
+    chain("new.3", 2).expect("a career of the current rules");
+    for (from, prev_phase) in [("old.2", 1), ("old.2", 2), ("old.2", 3), ("old.1", 4)] {
+        let err = chain(from, prev_phase).unwrap_err();
+        assert!(
+            err.contains(&format!("ran rules {from}, not new.3")),
+            "{err}"
+        );
+    }
+}
+
+/// R161 E2: `scripts/os-points.py` counts a ticket as often as its phase says,
+/// takes a ticket's best result, and follows a career back through its cells.
+#[test]
+fn r161_e2_points_by_phase() {
+    let root = crate::config::get_repo_root();
+    let runs = std::env::temp_dir().join(format!("r161-e2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&runs);
+    // Per phase: the tickets that did not give a full point, as (id, points).
+    let phases = [0u32..=4, 5..=10, 11..=15, 16..=20];
+    let career = |name: &str, lost: [&[(u32, f64)]; 4], ended: usize| {
+        for (i, ids) in phases.iter().enumerate().take(ended) {
+            let mut stages: Vec<serde_json::Value> = ids
+                .clone()
+                .filter(|id| !lost[i].iter().any(|(l, _)| l == id))
+                .map(|id| serde_json::json!({"id": id, "points": 1.0}))
+                .collect();
+            stages.extend(
+                lost[i]
+                    .iter()
+                    .map(|(id, p)| serde_json::json!({"id": id, "points": p})),
+            );
+            let from = (i > 0).then(|| format!("{name}{i}"));
+            let dir = runs.join(format!("{name}{}", i + 1));
+            std::fs::create_dir_all(&dir).unwrap();
+            let cell = serde_json::json!({"model": name, "phase": i + 1, "chain_from": from,
+                "billed_usd": 0.25, "stages": stages});
+            std::fs::write(dir.join("campaign.json"), cell.to_string()).unwrap();
+        }
+    };
+    career("all", [&[], &[], &[], &[]], 4);
+    // Ticket 17 was won on its second try, ticket 19 never.
+    career(
+        "one",
+        [&[], &[], &[], &[(17, 0.0), (17, 1.0), (19, 0.0), (19, 0.0)]],
+        4,
+    );
+    // Ticket 15 was made up for in the next phase.
+    let hard: &[(u32, f64)] = &[(15, 0.4), (17, 0.0), (19, 0.0), (20, 0.0)];
+    career("some", [&[], &[], &[(15, 0.0)], hard], 4);
+    career("half", [&[], &[], &[], &[]], 2);
+    let out = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(root.join("scripts/os-points.py"))
+        .arg("--runs")
+        .arg(&runs)
+        .args(["all4", "one4", "some4", "half2"])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&runs);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let want = "all 52 of 52, billed $1.00, not won in full: none\n\
+                one 48 of 52, billed $1.00, not won in full: 19:0\n\
+                some 38.2 of 52, billed $1.00, not won in full: 15:0.4 17:0 19:0 20:0\n\
+                half 17 of 17, billed $0.50, not won in full: none\n";
+    assert_eq!(text, want);
 }
 
 /// R49 F5 (kept current by round 75): a `.44` phase never chains into the

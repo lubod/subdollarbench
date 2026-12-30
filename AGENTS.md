@@ -243,8 +243,11 @@ A round's "done" record lives in its round file, not in
     needs its own round, with the operator's go-ahead in that round file.
     Its history entry in `src/report/rules.rs` says what changed, why,
     and the score impact. Chained career phases share a rules version,
-    so a bump restarts careers at phase 1. Published results always name
-    their rules version.
+    so a bump restarts careers at phase 1. **One exception** (operator,
+    2026-12-30, DECISIONS #74): a bump that only adds a phase. The
+    campaign names the older version (`continues` in its `campaign.json`),
+    a test pins the older tickets, and finished careers go on into the
+    new phase. Published results always name their rules version.
   - **A graded-path change without a bump** needs the `--ready` gate
     ("Gates"). A new 20-pass flake bar is needed only when a **grader**
     path changed (round 68, `docs/DECISIONS.md` #26); a **plumbing**
