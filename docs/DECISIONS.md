@@ -1559,3 +1559,13 @@ check passes.
 - **Not luck:** the finished kernels passed every ticket they had won again on four new
   seeds: 84, 80 and 72 of as many, $0.
 - **Tickets 14-20 separate the models** (#53), on one career each.
+- **Mistral's phase 4 again, 2026-12-30, 09:46-10:31 UTC** (operator: "ano"; after round 160,
+  `--refork`): 2.4 points once more, so its result is **17.4 of 21**, no longer provisional.
+  List $0.97, billed $0.50; $5.44 in all for the three careers and this rerun.
+  - Ticket 16 passed this time, and 18 again. Ticket 17, which passed before, failed: a file of
+    a child had other contents after its server was killed.
+  - Tickets 19 and 20 were tried and lost. Two helper agents spent most of each share ($0.15 of
+    $0.17, $0.14 of $0.16). On four processors its kernel hangs; the game's screen driver was
+    never written.
+  - The new meter stopped a ticket with a helper three times, within $0.004 of its share.
+  - On four new seeds the new kernel passed its 18 tickets again, 72 of 72, $0.
