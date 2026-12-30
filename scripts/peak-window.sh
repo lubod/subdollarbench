@@ -42,3 +42,21 @@ peak_state() {
         *) echo "off-peak" ;;
     esac
 }
+
+# R160 M2: may a phase start now? A phase can take over 5 hours, so the peak
+# must be at least 6 hours away (SDB_PEAK_MARGIN_H). "off-peak", or why not;
+# the reason begins with "peak". A single call (model-check.sh) asks
+# peak_state.
+phase_window() {
+    local state now h
+    state="$(peak_state "$1")"
+    [[ "$state" == off-peak ]] || { echo "$state"; return; }
+    now="$(date -u -d "${SDB_MODEL_CHECK_NOW:-now}" +%s)"
+    for ((h = 1; h <= ${SDB_PEAK_MARGIN_H:-6}; h++)); do
+        [[ "$(SDB_MODEL_CHECK_NOW="$(date -u -d "@$((now + h * 3600))" +%FT%TZ)" peak_state "$1")" == off-peak ]] || {
+            echo "peak hours begin within $h h, and a phase may take ${SDB_PEAK_MARGIN_H:-6}"
+            return
+        }
+    done
+    echo "off-peak"
+}

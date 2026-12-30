@@ -5454,6 +5454,12 @@ fn r125_g1_shared_queue() {
     r90_grid_case("r125_g1_shared_queue");
 }
 
+/// R160 M2: a phase starts only when it can end before the peak hours.
+#[test]
+fn r160_m2_a_phase_ends_before_the_peak() {
+    r90_grid_case("r160_m2_a_phase_ends_before_the_peak");
+}
+
 /// R125 G2: a guard hold released with the row marked ok continues the
 /// career's next phase in the same grid run; unchanged, the lane skips it.
 #[test]

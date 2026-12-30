@@ -120,6 +120,17 @@ cell_gate() {
     return 0
 }
 
+# R160 M2: a phase started by hand keeps out of the peak hours, as the grid
+# does. The grid has checked by then and sets SDB_CELL_PEAK_OK.
+. "$ROOT/scripts/peak-window.sh"
+peak_gate() {
+    local window
+    window="$(phase_window "$1")"
+    [[ "$window" == off-peak || "${SDB_CELL_PEAK_OK:-0}" == 1 ]] && return 0
+    echo "[cell] FATAL: $1: $window. Its price is higher then; SDB_CELL_PEAK_OK=1 starts it all the same" >&2
+    return 1
+}
+
 self_test() {
     local dir repo key full record rehearsal_record out rc
     dir="$(mktemp -d /tmp/sdb-cell-self-test.XXXXXX)"
@@ -294,6 +305,18 @@ self_test() {
         echo '[self-test] a grader-key bar record was refused' >&2; return 1; }
     echo '[self-test] a grader-key bar record allows'
 
+    # 12) R160 M2: no start by hand near the peak hours.
+    local ds=openrouter/deepseek/deepseek-v4.1-flash-1214
+    if out="$(SDB_MODEL_CHECK_NOW=2026-12-29T23:50:00Z peak_gate "$ds" 2>&1)" \
+        || [[ "$out" != *"peak hours begin within"* ]]; then
+        echo "[self-test] a start 70 minutes before the peak was accepted: $out" >&2; return 1
+    fi
+    SDB_MODEL_CHECK_NOW=2026-12-30T10:00:00Z peak_gate "$ds" \
+        && SDB_MODEL_CHECK_NOW=2026-12-29T23:50:00Z peak_gate openrouter/openai/gpt-6-luna \
+        && SDB_CELL_PEAK_OK=1 SDB_MODEL_CHECK_NOW=2026-12-29T23:50:00Z peak_gate "$ds" || {
+        echo '[self-test] a start outside the peak hours was refused' >&2; return 1; }
+    echo '[self-test] a start near the peak hours is refused'
+
     echo 'RESULT: PASS (cell self-test)'
     return 0
 }
@@ -343,6 +366,7 @@ if [[ "$REHEARSAL" != "1" ]]; then
     EFFORT_SOFT=()
     [[ "$SMOKE" == "1" ]] && EFFORT_SOFT=(--soft)
     "$ROOT/scripts/effort-check.sh" "$MODEL" "$EFFORT" "${EFFORT_SOFT[@]}" || exit 1
+    peak_gate "$MODEL" || exit 1
 fi
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"

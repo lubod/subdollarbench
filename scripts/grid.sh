@@ -420,7 +420,8 @@ grid_peak_state() {
     if [[ -n "${SDB_GRID_PEAK_STATE_FILE:-}" ]]; then
         cat "$SDB_GRID_PEAK_STATE_FILE" 2>/dev/null || printf 'peak'
     else
-        peak_state "$1"
+        # R160 M2: with room for a whole phase before the next peak.
+        phase_window "$1"
     fi
 }
 
@@ -1074,7 +1075,9 @@ PY
 run_cell() {
     local career="$1" model="$2" phase="$3" chain="$4" worker="$5" result="$6"
     local candidate="${7:-}" seed="${8:-}"
+    # R160 M2: wait_off_peak has checked the window.
     exec setsid env SDB_CELL_CAREER="$career" \
+    SDB_CELL_PEAK_OK=1 \
     SDB_CELL_PHASE="$phase" \
     SDB_CELL_CHAIN="$chain" \
     SDB_CELL_WORKER="$worker" \
@@ -2221,6 +2224,54 @@ JSON
     done
     unset SDB_GRID_REGISTRY SDB_R90_COST SDB_R90_BILLED
     r90_case_done r123_w5_override_ratio
+}
+
+# R160 M2: a phase starts only when it can end before the peak: not 70
+# minutes before it, and not in the 2 hours between two peaks.
+r160_m2_a_phase_ends_before_the_peak() {
+    r90_case_setup r160_m2_a_phase_ends_before_the_peak
+    printf 'openrouter/deepseek/deepseek-v4.1-flash-1214\n' > "$CAREERS_FILE"
+    LANES=1
+    CAP=0
+    PHASE_BUDGET=0.99
+    MAX_PHASE=1
+    load_careers "$CAREERS_FILE"
+    local at want got pid
+    while read -r at want; do
+        got="$(SDB_MODEL_CHECK_NOW="$at" phase_window openrouter/deepseek/x)"
+        [[ "${got%% *}" == "$want" ]] || {
+            echo "phase window: $at is '$got', want $want"; return 1; }
+    done <<'TIMES'
+2026-12-29T23:50:00Z peak
+2026-12-30T05:00:00Z peak
+2026-12-30T09:59:00Z peak
+2026-12-30T10:00:00Z off-peak
+2026-12-30T18:59:00Z off-peak
+2026-12-30T19:00:00Z peak
+2027-01-01T20:00:00Z off-peak
+2027-01-03T18:59:00Z off-peak
+2027-01-03T19:01:00Z peak
+TIMES
+    [[ "$(SDB_MODEL_CHECK_NOW=2026-12-29T23:50:00Z phase_window openrouter/openai/x)" == off-peak ]] || {
+        echo "phase window: a model without peak hours waits"; return 1; }
+    export SDB_MODEL_CHECK_NOW="2026-12-29T23:50:00Z" SDB_GRID_PEAK_POLL=0.1
+    ( run_grid >"$R90_DIR/out" 2>&1 ) &
+    pid=$!
+    for _ in $(seq 1 50); do
+        grep -q 'waits: peak hours begin within' "$R90_DIR/out" 2>/dev/null && break
+        sleep 0.1
+    done
+    r90_stop_grid "$pid"
+    if ! grep -q 'waits: peak hours begin within' "$R90_DIR/out" || [[ -f "$SDB_GRID_TRACE" ]]; then
+        echo "phase window: the grid did not wait at 23:50"; return 1
+    fi
+    rm -f "$STOP"
+    export SDB_MODEL_CHECK_NOW="2026-12-30T10:00:00Z"
+    run_grid
+    unset SDB_MODEL_CHECK_NOW SDB_GRID_PEAK_POLL
+    [[ $(($(wc -l < "$LEDGER") - 1)) -eq 1 ]] || {
+        echo "phase window: no phase started at 10:00"; return 1; }
+    r90_case_done r160_m2_a_phase_ends_before_the_peak
 }
 
 # R125 G1: the shared lane queue. Lanes 3, careers [A (off-peak, at peak
@@ -3958,7 +4009,7 @@ EOF
     export SDB_GRID_BALANCE_CMD
     if [[ -n "${SELF_TEST_CASE:-}" ]]; then
         case "$SELF_TEST_CASE" in
-            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*|r103_*|r118_*|r123_*|r125_*|r134_*|r135_*) "$SELF_TEST_CASE" ;;
+            r90_m1_*|r90_m2_*|r90_m3_*|r90_m5_*|r93_*|r96_*|r100_*|r102_*|r103_*|r118_*|r123_*|r125_*|r134_*|r135_*|r160_*) "$SELF_TEST_CASE" ;;
             *) echo "unknown self-test case: $SELF_TEST_CASE" >&2; return 2 ;;
         esac
         return 0
@@ -5176,6 +5227,7 @@ SH
     unset SDB_FAKE_HEALTH SDB_FAKE_LIVE_SLEEP SDB_GRID_HEALTH_POLL SDB_GRID_CANARY
     unset SDB_FAKE_PREFIX SDB_RUNS_DIR
 
+    r160_m2_a_phase_ends_before_the_peak
     r125_g1_shared_queue
     r125_g2_hold_ok_resumes
     r125_g2_hold_skip
