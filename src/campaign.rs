@@ -103,8 +103,8 @@ impl Acceptance {
             // upload limits, hardening) extend the single-shot 5.
             "http" => 10,
             // sdb-sql: 21 stages (tiers 1-7).
-            // sdb-os: 21 tickets, 0-20.
-            "sql" | "os" => 21,
+            "sql" => 21,
+            "os" => crate::os::cases::TITLES.len() as u32,
             _ => 16,
         }
     }

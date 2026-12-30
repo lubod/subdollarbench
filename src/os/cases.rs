@@ -34,7 +34,7 @@ pub fn seconds(ticket: u32) -> u32 {
 pub const READY: &str = "sdb-os: ready";
 
 /// The tickets that exist so far.
-pub const TITLES: [&str; 21] = [
+pub const TITLES: [&str; 23] = [
     "Boot and list the bundle",
     "Run programs one after the other",
     "A wrong access stops only its program",
@@ -56,6 +56,8 @@ pub const TITLES: [&str; 21] = [
     "Hostile programs",
     "Four processors",
     "A 3D game",
+    "Threads",
+    "Copies that share memory",
 ];
 
 #[derive(Debug, Clone)]
@@ -1469,7 +1471,7 @@ fn piper(rng: &mut Rng, crowd: bool) -> Vec<Step> {
     steps
 }
 
-fn exit(rng: &mut Rng) -> Step {
+pub(super) fn exit(rng: &mut Rng) -> Step {
     let any = rng.range(256, 1023);
     Step::Exit {
         group: rng.range(0, 1) == 1,
@@ -1520,7 +1522,7 @@ fn sweep(rng: &mut Rng) -> Vec<Wrong> {
 }
 
 /// `init` lines that start the programs in order, split at random.
-fn script(verb: &str, names: &[String], rng: &mut Rng) -> String {
+pub(super) fn script(verb: &str, names: &[String], rng: &mut Rng) -> String {
     let mut out = String::new();
     let mut rest = names;
     while !rest.is_empty() {
@@ -1552,6 +1554,9 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
     let rng = &mut rng;
     if ticket == 20 {
         return arcade(rng, seed, n);
+    }
+    if ticket > 20 {
+        return super::hard::case(ticket, rng, n);
     }
     let mut names: Vec<String> = Vec::new();
     let mut name = |rng: &mut Rng| loop {

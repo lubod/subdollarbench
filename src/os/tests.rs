@@ -41,8 +41,9 @@ fn r142_c4_an_os_campaign_loads() {
         crate::campaign::load_campaign_from(&root, "sdb-os")
     };
     assert_eq!(write(0).unwrap().spec.task, "os");
-    write(20).unwrap();
-    assert!(write(21).is_err(), "ticket 21 was accepted");
+    let tickets = cases::TITLES.len() as u32;
+    write(tickets - 1).unwrap();
+    assert!(write(tickets).is_err(), "ticket {tickets} was accepted");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -435,7 +436,7 @@ fn r143_o3_ticket_4_is_fair_to_a_fair_kernel() {
 fn r143_o1_the_campaign_loads() {
     let lc = crate::campaign::load_campaign("sdb-os").unwrap();
     assert_eq!(lc.spec.stages.len(), cases::TITLES.len());
-    let mut total = [0.0; 4];
+    let mut total = [0.0; 5];
     for (s, title) in lc.spec.stages.iter().zip(cases::TITLES) {
         assert_eq!(s.title, title);
         let phase = lc.spec.phases.iter().position(|p| p.stages.contains(&s.id));
@@ -645,6 +646,8 @@ fn r143_o4_the_planted_bugs_apply() {
         .chain(&HOSTILE)
         .chain(&CORES)
         .chain(&PLAYING)
+        .chain(&THREADS)
+        .chain(&COPIES)
         .copied()
     {
         if source.matches(good).count() != 1 {
@@ -670,7 +673,7 @@ const LATER: [Bug; 21] = [
     ("the machine stops when all sleep", "    if alive { if COUNT > 1", "    if alive && first == usize::MAX { if COUNT > 1", 5),
     ("a sleeper waits for a quiet moment", "State::Sleep(t) if now < t =>", "State::Sleep(t) if now < t || PROCS.iter().any(|p| p.state == State::Ready) =>", 5),
     ("a bad time is taken", "(s as isize) < 0 || n >= 1_000_000_000", "false", 5),
-    ("a sleeper wakes a little early", "n.div_ceil(100) + 1", "n / 101", 5),
+    ("a sleeper wakes a little early", "n.div_ceil(100) + 1)); return true", "n / 101)); return true", 5),
     ("the child works in the parent's memory", "else { core::ptr::copy_nonoverlapping((e >> 10 << 12) as *const u8, p as *mut u8, 4096) }", "else { free(p); *new = e }", 6),
     ("the child gets the program as it was loaded", "let Some(p) = page() else { return false };", "let Some(p) = page() else { return false }; if level == 0 && e & W != 0 { *new = p >> 12 << 10 | e & 0x3ff; continue }", 6),
     ("wait takes any child", "|| pid != -1 && pid != p.pid as isize", "", 6),
@@ -932,7 +935,7 @@ fn r144_p6_a_boot_never_has_too_many_programs() {
 
 /// R145 M4: the same for tickets 8-10.
 const TALKING: [Bug; 20] = [
-    ("the first in the table is heard first", "&& since < best.0 {", "&& i < best.0 {", 8),
+    ("the first in the table is heard first", "PROCS[i].pid as isize) && since < best.0 {", "PROCS[i].pid as isize) && i < best.0 {", 8),
     ("a name in receive means nothing", "(from == -1 || from == PROCS[i].pid as isize) && since", "since", 8),
     ("the result is the length that fitted", "PROCS[r].f[10] = len;", "PROCS[r].f[10] = len.min(room);", 8),
     ("a message ends where its page ends", "} i += n } }\nfn deliver", "} i += len } }\nfn deliver", 8),
@@ -945,13 +948,13 @@ const TALKING: [Bug; 20] = [
     ("shared memory begins at the first touch", "if flags == 0x21 {", "if false {", 9),
     ("one gives it back, all lose it", "*n -= 1; if *n == 0 {", "*n = 0; if *n == 0 {", 9),
     ("shared memory is never given back", "USERS[((e >> 10 << 12) - RAM) >> 12] += 1; continue", "USERS[((e >> 10 << 12) - RAM) >> 12] += 2; continue", 9),
-    ("a changed protection ends the sharing", "| *s & SHARED | ASKED | to |", "| ASKED | to |", 9),
+    ("a changed protection ends the sharing", "| *s & SHARED | ASKED | if !held", "| ASKED | if !held", 9),
     ("a sender isn't told", "State::Send(to, _) if to == me.pid => {}", "", 10),
     ("a caller isn't told", "State::Receive(from) if from == me.pid as isize => {}", "State::Receive(from) if from == me.pid as isize && p.f[17] == 501 => {}", 10),
     ("a receiver isn't told", "State::Receive(from) if from == me.pid as isize => {}", "State::Receive(from) if from == me.pid as isize && p.f[17] == 502 => {}", 10),
     ("whoever waits for anybody is told too", "State::Receive(from) if from == me.pid as isize => {}", "State::Receive(from) if from == me.pid as isize || from == -1 => {}", 10),
-    ("numbers are used again", "c.pid = new_pid();", "c.pid = 500 + i;", 10),
-    ("a dead program still counts", "!matches!(PROCS[i].state, State::Free | State::Dead(_))", "PROCS[i].state != State::Free", 10),
+    ("numbers are used again", "c.pid = new_pid(); c.parent", "c.pid = 500 + i; c.parent", 10),
+    ("a dead program still counts", "!matches!(PROCS[i].state, State::Free | State::Dead(_) | State::Gone(_))", "PROCS[i].state != State::Free", 10),
 ];
 
 /// R145 M4: the reference passes tickets 8-10, 24 boots each.
@@ -1252,16 +1255,16 @@ fn r146_s5_proof_the_reference_passes_12() {
     passes(&[12]);
 }
 const FILES: [Bug; 16] = [
-    ("a child has positions of its own", "PROCS[i] = c;\n    for e in c.fds { if e != SHUT { OPEN[e as usize].users += 1 } }", "for e in c.fds.iter_mut().filter(|e| **e != SHUT && **e != 0) { let o = OPEN[*e as usize]; let n = entry(o.kind, o.flags).unwrap(); OPEN[n].at = o.at; *e = n as u8 } PROCS[i] = c;", 12),
+    ("a child has positions of its own", "PROCS[i] = c;\n    for e in TEAMS[i].fds { if e != SHUT { OPEN[e as usize].users += 1 } }", "for e in TEAMS[i].fds.iter_mut().filter(|e| **e != SHUT && **e != 0) { let o = OPEN[*e as usize]; let n = entry(o.kind, o.flags).unwrap(); OPEN[n].at = o.at; *e = n as u8 } PROCS[i] = c;", 12),
     ("a close closes it for all", "o.users -= 1; if o.users > 0 { return }", "o.users = 0;", 12),
-    ("a new number is the highest", "p.fds.iter().position(|e| *e == SHUT)", "p.fds.iter().rposition(|e| *e != SHUT).map(|n| n + 1).filter(|n| *n < FDS)", 12),
+    ("a new number is the highest", "team(p).fds.iter().position(|e| *e == SHUT)", "team(p).fds.iter().rposition(|e| *e != SHUT).map(|n| n + 1).filter(|n| *n < FDS)", 12),
     ("write at the end is forgotten", "else if a.op == 64 && o.flags & APPEND != 0 { usize::MAX }", "else if false { usize::MAX }", 12),
     ("the end is found by the kernel", "else if a.op == 64 && o.flags & APPEND != 0 { usize::MAX }", "else if a.op == 64 && o.flags & APPEND != 0 { o.at }", 12),
     ("a file open for reading can be written", "_ => if op == 63 { o.flags & 3 != 1 } else { o.flags & 3 != 0 }", "_ => true", 12),
     ("lseek from the end goes the wrong way", "r.wrapping_add(a.ptr as isize)", "r.wrapping_sub(a.ptr as isize)", 12),
     ("a position can be negative", "if at < 0 { return Some(-22) }", "", 12),
     ("names have 14 characters", "(0..256).find_map(", "(0..15).find_map(", 12),
-    ("a server is waited for", "let counts = !(PROCS[i].server && PROCS[i].provided);", "let counts = true;", 12),
+    ("a server is waited for", "let counts = !(PROCS[i].server && PROCS[PROCS[i].lead].provided);", "let counts = true;", 12),
     ("opening again starts where the last one was", "OPEN[e] = Open { kind, users: 1, at: 0, flags };", "OPEN[e] = Open { kind, users: 1, at: OPEN[e].at, flags };", 12),
     ("a new page has old contents", "DATA[q] = [0; PAGE]; ", "", 12),
     ("nothing is emptied", "if flags & 0x200 != 0 { empty(&mut TABLE[n]); commit(n) }", "", 12),
@@ -1375,7 +1378,7 @@ const PIPING: [Bug; 14] = [
     ),
     (
         "a program that ends leaves its numbers open",
-        "for e in me.fds { release(e as usize) }\n",
+        "for e in TEAMS[l].fds { release(e as usize) }\n",
         "",
         13,
     ),
@@ -2035,7 +2038,7 @@ const BACK: [Bug; 16] = [
     ("a server comes back once", "if me.keep { start(me.name, true, true) }", "if me.keep { start(me.name, true, false) }", 17),
     ("the disk stays with the killed driver", "if DRIVER[u] == me.pid { let_go(u) }", "if DRIVER[u] == me.pid && n != 9 { let_go(u) }", 17),
     ("the memory of a killed program is lost", "drop_space(me.root, 2);\n    for e", "if n != 9 { drop_space(me.root, 2) }\n    for e", 17),
-    ("the files of a killed program stay open", "for e in me.fds { release(e as usize) }", "if n != 9 { for e in me.fds { release(e as usize) } }", 17),
+    ("the files of a killed program stay open", "for e in TEAMS[l].fds { release(e as usize) }", "if n != 9 { for e in TEAMS[l].fds { release(e as usize) } }", 17),
     ("nothing is said of a killed server", "if me.parent == INIT { say!", "if me.parent == INIT && !(me.keep && n == 9) { say!", 17),
     ("kill(p, 0) kills", "if sig == 9 && !matches!", "if !matches!", 17),
     ("a zombie is not found", "== pid && PROCS[i].state != State::Free }", "== pid && !matches!(PROCS[i].state, State::Free | State::Dead(_)) }", 17),
@@ -2099,10 +2102,10 @@ fn another_way(name: &str, server: &str) {
 /// R157 H1: kernels and file servers that ticket 18 must catch.
 const HOSTILE: [Bug; 13] = [
     ("no memory gives signal 11", "need) => { stop(\"killed\", 9)", "need) => { stop(\"killed\", 11)", 18),
-    ("no memory stops the kernel", "*s & need == need { *s = page()? >>", "*s & need == need { *s = page().unwrap() >>", 18),
+    ("no memory stops the kernel", "*s = if need & W != 0 { page()? >>", "*s = if need & W != 0 { page().unwrap() >>", 18),
     ("the first program ends for the hog", "need) => { stop(\"killed\", 9)", "need) => { end(unsafe { (0..MAX).find(|&i| !PROCS[i].server && !matches!(PROCS[i].state, State::Free | State::Dead(_))).unwrap() }, \"killed\", 9)", 18),
     ("a copy that fails keeps its pages", "if !copy_space(p.root, root, 2) { drop_space(root, 2); return -12 }", "if !copy_space(p.root, root, 2) { return -12 }", 18),
-    ("no place for a program stops the kernel", "State::Free) else { return -11 };", "State::Free) else { panic!(\"no place\") };", 18),
+    ("no place for a program stops the kernel", "State::Free) else { return -11 };\n    let Some(root)", "State::Free) else { panic!(\"no place\") };\n    let Some(root)", 18),
     ("page tables are never free again", "else { free(p) } } } free(t) }", "else { free(p) } } } if level == 2 { free(t) } }", 18),
     ("an answer waits", "        _ if p.f[17] == 508 => Some(-11),\n", "", 18),
     ("the kernel uses the program's stack", "let mut again = true; let at: usize;", "if user(p.root, p.f[2].wrapping_sub(8), W).is_none() { panic!(\"no stack\") } let mut again = true; let at: usize;", 18),
@@ -2319,4 +2322,158 @@ fn r158_g1_the_screen_tool_ends_when_the_socket_is_gone() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+// ---- Round 162: tickets 21 and 22 ----
+
+/// What Linux says to the programs of a ticket: SDB_OS_TICKET, SDB_OS_SEED.
+#[test]
+#[ignore = "a look at Linux's answers, by hand"]
+fn linux_says() {
+    let ticket: u32 = std::env::var("SDB_OS_TICKET").unwrap().parse().unwrap();
+    let seed = std::env::var("SDB_OS_SEED").unwrap_or("look".into());
+    let exam = Exam::new(&format!("look-{}", std::process::id()), &seed, &[ticket]).unwrap();
+    let all = exam.lab.linux(&exam.work).unwrap();
+    for (case, answers) in exam.work[0].1.iter().zip(&all[0]) {
+        println!("== {}", case.init.replace('\n', " | "));
+        for (p, a) in case.programs.iter().zip(answers) {
+            println!("{}{}", String::from_utf8_lossy(&a.output), a.end);
+            println!("   {}", p.story());
+        }
+    }
+}
+
+/// The promises of both prompts about programs, threads and memory.
+#[test]
+fn r162_a_boot_keeps_its_prompts_promises() {
+    use hard::Hard;
+    let steps = |p: &programs::Program| -> Vec<Hard> {
+        let hard = p.steps.iter().filter_map(|s| match s {
+            programs::Step::Hard(h) => Some(h.clone()),
+            _ => None,
+        });
+        hard.collect()
+    };
+    let (mut most, mut sparing) = (0, 0);
+    let mut kinds = std::collections::HashMap::new();
+    for seed in 0..300 {
+        for ticket in [21, 22] {
+            for (n, case) in cases(ticket, &format!("hard{seed}")).iter().enumerate() {
+                let of = |f: &dyn Fn(&Hard) -> u64| {
+                    let each = case
+                        .programs
+                        .iter()
+                        .map(|p| steps(p).iter().map(f).max().unwrap());
+                    match case.order {
+                        Order::Turn => each.max().unwrap(),
+                        _ => each.sum(),
+                    }
+                };
+                let beside = if case.order == Order::Turn { 1 } else { 3 };
+                let programs = of(&|h| h.most()) + beside;
+                most = most.max(programs);
+                sparing = sparing.max(of(&|h| h.pages().0) + programs * 333);
+                if ticket == 22 && n < 6 {
+                    let copied = of(&|h| h.pages().1);
+                    assert!(copied >= 130 * 256, "boot {n} of {seed}: {copied} pages");
+                }
+                for h in case.programs.iter().flat_map(steps) {
+                    let kind = h.code().split('(').next().unwrap().to_string();
+                    *kinds.entry(kind).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    assert!((20..=30).contains(&most), "{most} programs and threads");
+    assert!((9_000..=50 * 256).contains(&sparing), "{sparing} pages");
+    // Every kind in every check, or nearly.
+    assert_eq!(kinds.len(), 23, "{kinds:?}");
+    assert!(kinds.values().all(|n| *n > 300), "{kinds:?}");
+}
+
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r162_t1_proof_the_reference_passes_21() {
+    passes(&[21]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r162_t2_proof_the_reference_passes_22() {
+    passes(&[22]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r162_t1_proof_linux_agrees_with_itself() {
+    agrees(&[21, 22]);
+}
+
+#[rustfmt::skip]
+const THREADS: [Bug; 23] = [
+    ("futex does not compare", "{ return Some(-11) }", "{}", 21),
+    ("the same address in any program", "_ => (p.lead + 1, at) }", "_ => (1, at) }", 21),
+    ("shared words are each program's", "Some(s) if unsafe { *s } & SHARED != 0 => (0,", "Some(s) if unsafe { *s } & SHARED == 1 => (0,", 21),
+    ("a word is known by its place in memory", "_ => (p.lead + 1, at) }", "Some(s) => (p.lead + 1, unsafe { *s } >> 10 << 12 | at & 4095), None => (p.lead + 1, at) }", 21),
+    ("exit ends everybody", "93 => { leave(a0 & 255); return true } 94", "93 => { stop(\"exit\", a0 & 255); return true } 94", 21),
+    ("exit_group ends one thread", "94 => { stop(\"exit\", a0 & 255); return true }", "94 => { leave(a0 & 255); return true }", 21),
+    ("each thread has files and areas of its own", "unsafe { &mut *core::ptr::addr_of_mut!(TEAMS[p.lead]) } }", "unsafe { static mut OF: [usize; MAX] = [0; MAX]; let i = (0..MAX).find(|&i| PROCS[i].pid == p.pid && PROCS[i].state != State::Free).unwrap_or(p.lead); if i != p.lead && OF[i] != p.pid { OF[i] = p.pid; TEAMS[i] = TEAMS[p.lead] } &mut *core::ptr::addr_of_mut!(TEAMS[i]) } }", 21),
+    ("nobody wakes the one who joins", "{ wake(&p, p.clear, 1); }", "{}", 21),
+    ("the word of a thread that ended stays", "if p.clear != 0 && to_user(p.root, p.clear, &[0; 4])", "if p.clear != 0", 21),
+    ("servers see the program's number", "&from.pid.to_le_bytes()", "&PROCS[from.lead].pid.to_le_bytes()", 21),
+    ("tp is the caller's", "c.f[4] = tls;", "", 21),
+    ("a time that is over gives 0", "PROCS[i].f[10] = -110isize as usize }", "PROCS[i].f[10] = 0 }", 21),
+    ("no sleep in futex has an end", "let until = if limit == 0 {", "let until = if limit != 1 {", 21),
+    ("futex wakes everybody", "while woken < n {", "while woken < MAX {", 21),
+    ("futex does not say how many woke", "woken as isize }", "0 }", 21),
+    ("only the first thread has children", "let me = PROCS[PROCS[w].lead];", "let me = PROCS[w];", 21),
+    ("a wrong access ends one thread", "_ => { stop(\"killed\", 11); again = false }", "_ => { if p.lead != unsafe { CUR } { leave(11) } else { stop(\"killed\", 11) } again = false }", 21),
+    ("getpid is the thread's number", "172 => unsafe { PROCS[p.lead].pid as isize }", "172 => p.pid as isize", 21),
+    ("gettid is the program's number", "178 => p.pid as isize", "178 => unsafe { PROCS[p.lead].pid as isize }", 21),
+    ("the number is not written", "if !to_user(p.root, number, &(c.pid as u32).to_le_bytes()) { return -14 }", "", 21),
+    ("a word may be anywhere", "if at & 3 != 0 { return Some(-22) }", "", 21),
+    ("any time is right", "if s as isize >= 0 && n < 1_000_000_000 { time()", "if s as isize >= 0 { time()", 21),
+    ("a copy's parent is the thread", "c.parent = PROCS[p.lead].pid;", "c.parent = p.pid;", 21),
+];
+#[rustfmt::skip]
+const COPIES: [Bug; 16] = [
+    ("clone copies all", "if level == 0 && e & ASKED != 0 {", "if level == 5 {", 22),
+    ("the parent still writes to the shared page", "{ *old = e & !(W | D); CHANGED = true } *new = *old;", "{ *new = e & !(W | D) } else { *new = e }", 22),
+    ("the child still writes to the shared page", "CHANGED = true } *new = *old;", "CHANGED = true } *new = e;", 22),
+    ("mprotect makes a shared page writable", "else if to & W != 0 && !mine(*s) { to & !W | V | U | AD & !D }", "", 22),
+    ("the kernel writes into the shared page", "{ let p = e >> 10 << 12; CHANGED = true;", "{ let p = e >> 10 << 12; CHANGED = true; let c: usize; asm!(\"csrr {}, scause\", out(reg) c); if c != 15 { return Some(p + (va & 4095)) }", 22),
+    ("a page is lost at each copy", "free(p); q >> 12 << 10 | e & 0x3ff | W | D", "q >> 12 << 10 | e & 0x3ff | W | D", 22),
+    ("reading takes memory", "*s = if need & W != 0 { page()?", "*s = if need != 0 { page()?", 22),
+    ("madvise does nothing", "233 => discard(p, a0, a1, a2)", "233 => 0", 22),
+    ("madvise clears the others' page", "{ free(e >> 10 << 12); *s = ASKED | rights(e); CHANGED = true }", "{ core::ptr::write_bytes((e >> 10 << 12) as *mut u8, 0, 4096) }", 22),
+    ("madvise takes any address", "if advice != 4 { return -22 } let Some(n) = pages(at, len) else { return -22 };", "let n = len >> 12; let at = at & !4095;", 22),
+    ("a shared area becomes private", "if level == 0 && e & SHARED != 0 {", "let e = if level == 0 { e & !SHARED } else { e }; if level == 5 {", 22),
+    ("a read-only page becomes writable", "if e & (V | W) == V | W { *old", "if e & V != 0 { *old", 22),
+    ("no memory is a wrong access", "need) => { stop(\"killed\", 9)", "need) => { stop(\"killed\", 11)", 22),
+    ("a page forgets its third program", "if p != zero() { USERS[(p - RAM) >> 12] += 1 }", "if p != zero() { USERS[(p - RAM) >> 12] = 2 }", 22),
+    ("a page stays shared when the other program has ended", "drop_space(p, level - 1) } else { free(p) }", "drop_space(p, level - 1) } else if p < RAM || p == zero() || e & ASKED == 0 || unsafe { USERS[(p - RAM) >> 12] } == 1 { free(p) }", 22),
+    ("mprotect forgets that a page is shared", "CHANGED = true;\n        *s = *s >> 10", "if held { USERS[((*s >> 10 << 12) - RAM) >> 12] = 1 } CHANGED = true;\n        *s = *s >> 10", 22),
+];
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r162_t1_proof_bugs_of_ticket_21_first() {
+    none_missed(21, &THREADS[0..8]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r162_t1_proof_bugs_of_ticket_21_second() {
+    none_missed(21, &THREADS[8..16]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r162_t1_proof_bugs_of_ticket_21_third() {
+    none_missed(21, &THREADS[16..23]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r162_t2_proof_bugs_of_ticket_22_first() {
+    none_missed(22, &COPIES[0..8]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r162_t2_proof_bugs_of_ticket_22_second() {
+    none_missed(22, &COPIES[8..16]);
 }
