@@ -1589,3 +1589,11 @@ at list price, $23.76 in all.
   Luna and deepseek are one ticket apart after career 1, so a tie is possible.
 - **Started** 11:41 UTC, `runs/os-careers.sh`, on `a8cb330`: bar `a2db5c16772b` and
   rehearsal `dae5ac61d8f3` PASS, model checks of 2026-12-28.
+- **Stopped at 12:40 UTC, no result lost but the running phases.** The kernel killed the user's
+  service manager and with it all three lanes, in phase 3 of career 2 (tickets 13, 14 and 12).
+  This system had not reached its own limit (at most 29 of 54 GB; `oom 0`, `oom_kill 32`), so
+  the memory ran out on the machine that hosts it. Not the models' fault: about $0.53 billed
+  for nothing. Phases 1 and 2 stand: 11 of 11 points for each model, $1.06.
+- **The agents' containers went on for 33 s without a meter**, until the reviewer stopped them
+  (R160-5, next: an agent must not outlive the program that counts its money).
+- Phase 3 again, for each of the three, needs the operator's word.
