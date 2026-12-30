@@ -1596,7 +1596,8 @@ at list price, $23.76 in all.
   for nothing. Phases 1 and 2 stand: 11 of 11 points for each model, $1.06.
 - **The agents' containers went on for 33 s without a meter**, until the reviewer stopped them
   (R160-5, next: an agent must not outlive the program that counts its money).
-- Phase 3 again, for each of the three, needs the operator's word.
+- Phase 3 again, for each of the three, needs the operator's word. It came at 15:15 UTC
+  ("pamat rioesim ide, pokracuj"); `runs/os-careers-b.sh` has run each lane in a unit of its own since.
 
 ## 74. sdb-os gets a fifth phase with six harder tickets (2026-12-30)
 
