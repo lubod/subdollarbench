@@ -162,3 +162,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [160](160.md) | A ticket's money counts its helper agents, and a phase stays out of peak hours | merged |
 | [161](161.md) | Finished sdb-os careers can go on into a fifth phase | open |
 | [162](162.md) | sdb-os, tickets 21 and 22: threads, and copies that share memory | open |
+| [163](163.md) | sdb-os, tickets 23 and 24: signals, and more memory than the machine has | open |
