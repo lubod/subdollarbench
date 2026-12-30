@@ -10,6 +10,9 @@
 # time from the moment a cell runs. A run of every proof on a clean commit
 # writes <git-common-dir>/sdb-gates/<commit>.os.txt, which `ready` needs after a
 # change of sdb-os (AGENTS.md).
+# R164 Q3: the heavy ones come last, HEAVY_LANES at a time. Machines with four processors
+# and disks that move many megabytes run in real time: in six lanes they share the few
+# fast cores, are up to four times slower, and a right kernel runs out of time.
 #
 # Usage: scripts/os-proofs.sh [--lanes N] [--results DIR] [proof, or part of its name]...
 #        scripts/os-proofs.sh --self-test
@@ -20,6 +23,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 common="$(git rev-parse --path-format=absolute --git-common-dir)"
 gates="$common/sdb-gates"
 lanes=1
+HEAVY='(ticket|passes)_(19|24|25|26)(_|$)|from_19$|to_26$|phase_5'
+HEAVY_LANES=3
 results=""
 work=""
 
@@ -159,7 +164,13 @@ run() {
     prepare
     proofs="$(chosen "$@")"
     mapfile -t proofs <<<"$proofs"
-    pool "${proofs[@]}"
+    local light heavy most="$lanes"
+    mapfile -t light < <(printf '%s\n' "${proofs[@]}" | grep -vE -- "$HEAVY" || true)
+    mapfile -t heavy < <(printf '%s\n' "${proofs[@]}" | grep -E -- "$HEAVY" || true)
+    pool "${light[@]}"
+    [[ "$lanes" -le "$HEAVY_LANES" ]] || lanes="$HEAVY_LANES"
+    pool "${heavy[@]}"
+    lanes="$most"
     for proof in "${proofs[@]}"; do
         rc=missing seconds=0
         [[ ! -f "$results/$proof.rc" ]] || read -r rc seconds <"$results/$proof.rc"
@@ -239,6 +250,14 @@ self_test() {
     try || die "one lane failed"
     [[ "$(most)" -eq 1 ]] || die "$(most) proofs at once with 1 lane"
     echo "[self-test] never more proofs at once than lanes"
+
+    lanes=3 HEAVY='proof_[abc]$' HEAVY_LANES=1
+    try || die "a run with heavy proofs failed"
+    awk '/^\+/ { n++; k++; if (k > 4 && n > 1) bad = 1; if ((k > 4) != ($2 ~ /proof_[abc]$/)) bad = 1 }
+         /^-/ { n-- } END { exit bad || k != 7 }' "$dir/events" || die "heavy proofs are not last, or not alone"
+    [[ "$lanes" -eq 3 ]] || die "the lanes stay fewer"
+    HEAVY='^$'
+    echo "[self-test] heavy proofs come last, in their own number of lanes"
 
     lanes=3 starts_cell=r1_a_proof_b
     try || die "a run beside a cell failed"

@@ -545,6 +545,8 @@ fn r143_o4_proof_the_given_tools_work() {
 /// Bugs a kernel can have: what to change in the reference, and the ticket
 /// that must notice.
 type Bug = (&'static str, &'static str, &'static str, u32);
+/// Between the places of a bug that needs several, and between what comes there.
+const AND: &str = "\n&&\n";
 const BUGS: [Bug; 14] = [
     ("list skips the last file", "(0..r32(BUNDLE + 8))", "(0..r32(BUNDLE + 8).saturating_sub(1))", 0),
     ("one register is lost in a trap", "\"ld s11, 216(a0)\"", "\"ld s11, 208(a0)\"", 1),
@@ -600,11 +602,14 @@ fn changed(from: &str, to: &str) -> PathBuf {
     fs::create_dir_all(dir.join("servers")).unwrap();
     let mut places = 0;
     for f in SOURCES {
-        let source = fs::read_to_string(reference().join(f)).unwrap();
-        places += source.matches(from).count();
-        fs::write(dir.join(f), source.replacen(from, to, 1)).unwrap();
+        let mut source = fs::read_to_string(reference().join(f)).unwrap();
+        for (from, to) in from.split(AND).zip(to.split(AND)) {
+            places += source.matches(from).count();
+            source = source.replacen(from, to, 1);
+        }
+        fs::write(dir.join(f), source).unwrap();
     }
-    assert!(places > 0, "nothing to change: {from}");
+    assert_eq!(places, from.split(AND).count(), "to change: {from}");
     dir
 }
 
@@ -703,20 +708,20 @@ fn r143_o4_the_planted_bugs_apply() {
         .chain(&PAGING)
         .chain(&SQLITE)
         .chain(&WHOLE)
-        .copied()
     {
-        if source.matches(good).count() != 1 {
-            wrong.push(format!(
-                "{bug}: {} times {good}",
-                source.matches(good).count()
-            ));
-            continue;
+        assert_eq!(good.split(AND).count(), bad.split(AND).count(), "{bug}");
+        for (good, bad) in good.split(AND).zip(bad.split(AND)) {
+            let places = source.matches(good).count();
+            if places != 1 {
+                wrong.push(format!("{bug}: {places} times {good}"));
+                continue;
+            }
+            assert_ne!(
+                source.replacen(good, bad, 1),
+                source,
+                "{bug} changes nothing"
+            );
         }
-        assert_ne!(
-            source.replacen(good, bad, 1),
-            source,
-            "{bug} changes nothing"
-        );
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -741,7 +746,7 @@ const LATER: [Bug; 21] = [
     ("mprotect only says so", "226 => mprotect(p, a0, a1, a2),", "226 => { let _ = mprotect; 0 }", 7),
     ("a closed page forgets its contents", "if to == 0 { HELD } else", "if to == 0 { 0 } else", 7),
     ("a call can't use an untouched page", "fn to_user(root: usize, va: usize, from: &[u8]) -> bool {", "fn to_user(root: usize, va: usize, from: &[u8]) -> bool { if slot(root, va, false).is_some_and(|s| unsafe { *s } & V == 0) { return false }", 7),
-    ("every page is paid for at once", "*s = ASKED | perms(prot);\n", "*s = ASKED | perms(prot); if user(p.root, at + (i << 12), R).is_none() { return -12 }\n", 7),
+    ("every page is paid for at once", "*s = ASKED | perms(prot);\n", "*s = ASKED | perms(prot); if prot & 2 != 0 && user(p.root, at + (i << 12), W).is_none() { return -12 }\n", 7),
     ("a length of 0 is fine", "if n == 0 { return -22 }", "", 7),
     ("a read-only area can be written", "prot << 1 & (R | W | X) |", "prot << 1 & (R | W | X) | W |", 7),
 ];
@@ -999,7 +1004,7 @@ const TALKING: [Bug; 20] = [
     ("the sender's number is another one", "&from.pid.to_le_bytes()", "&(s + 1000).to_le_bytes()", 8),
     ("a message to oneself waits for ever", "if to == p.pid as isize { return Some(-35) }", "", 8),
     ("a sender doesn't wait", "PROCS[CUR].state = State::Send(to as usize, TURN); None", "PROCS[CUR].state = State::Send(to as usize, TURN); if call { None } else { PROCS[CUR].state = State::Ready; Some(0) }", 8),
-    ("the child gets a copy of shared memory", "if level == 0 && e & SHARED != 0 {", "if false {", 9),
+    ("the child gets a copy of shared memory", "if level == 0 && e & SHARED != 0 {", "if level == 0 && e & SHARED != 0 { let Some(p) = page() else { return false }; core::ptr::copy_nonoverlapping((e >> 10 << 12) as *const u8, p as *mut u8, 4096); *new = p >> 12 << 10 | e & 0x3ff; continue }\n    if false {", 9),
     ("shared memory begins at the first touch", "if flags == 0x21 {", "if false {", 9),
     ("one gives it back, all lose it", "*n -= 1; if *n == 0 {", "*n = 0; if *n == 0 {", 9),
     ("shared memory is never given back", "USERS[((e >> 10 << 12) - RAM) >> 12] += 1; continue", "USERS[((e >> 10 << 12) - RAM) >> 12] += 2; continue", 9),
@@ -1134,16 +1139,27 @@ fn r146_s3_programs_of_one_name_do_not_meet() {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r146_s1_proof_how_long_a_verification_takes() {
-    let all: Vec<u32> = (0..cases::TITLES.len() as u32).collect();
-    for tickets in [&all[..11], &all[..]] {
+    for tickets in [0..11, 0..21] {
+        assert!(verification_takes(tickets) < 200.0);
+    }
+}
+/// The same for the tickets of phase 5: each boot is longer.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q3_proof_how_long_a_verification_of_phase_5_takes() {
+    assert!(verification_takes(21..cases::TITLES.len() as u32) < 250.0);
+}
+fn verification_takes(tickets: std::ops::Range<u32>) -> f64 {
+    let all: Vec<u32> = tickets.clone().collect();
+    {
         let started = Instant::now();
-        let mut exam = Exam::new("proof-time", "time", tickets).unwrap();
+        let mut exam = Exam::new(&format!("proof-time{}", tickets.start), "time", &all).unwrap();
         if std::env::var_os("SDB_OS_GAP").is_some() {
             exam.lab.jobs = super::lab::jobs(false);
         }
         let cores = exam.lab.jobs;
         exam.lab.build(&reference()).unwrap();
-        for name in ["disk", "files", "screen"] {
+        for name in ["disk", "files", "screen", "swap"] {
             assert_eq!(exam.lab.server(&reference(), name).unwrap(), None);
         }
         let built = started.elapsed().as_secs_f64();
@@ -1152,13 +1168,14 @@ fn r146_s1_proof_how_long_a_verification_takes() {
         exam.lab.boot(&exam.work, &|_| true).unwrap();
         let all = started.elapsed().as_secs_f64();
         println!(
-            "{cores} cores, tickets 0-{}: build {built:.1} s, programs and Linux {:.1} s, boots {:.1} s, together {all:.1} s",
-            tickets.len() - 1,
+            "{cores} cores, tickets {}-{}: build {built:.1} s, programs and Linux {:.1} s, boots {:.1} s, together {all:.1} s",
+            tickets.start,
+            tickets.end - 1,
             linux - built,
             all - linux
         );
         // On two cores; a cell has eight (R158: 21 tickets, 184 boots).
-        assert!(all < 150.0);
+        all
     }
 }
 
@@ -1654,7 +1671,7 @@ fn r154_f1_proof_a_server_keeps_its_registers() {
         (
             "a start loses the server's registers",
             "fn start(name: &'static str, server: bool, keep: bool) {",
-            "fn start(name: &'static str, server: bool, keep: bool) { if !server { forget() }",
+            "fn start(name: &'static str, server: bool, keep: bool) { if !server { wipe() }",
         ),
         (
             "a message changes s7",
@@ -1667,7 +1684,7 @@ fn r154_f1_proof_a_server_keeps_its_registers() {
             "=> { tick(); if p.server { p.f[29] += 1 } again = false }",
         ),
     ];
-    let forget = "\nfn forget() { unsafe { for p in PROCS.iter_mut().filter(|p| p.server) { for r in [5, 6, 7, 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] { p.f[r] = 0 } } } }\n";
+    let forget = "\nfn wipe() { unsafe { for p in PROCS.iter_mut().filter(|p| p.server) { for r in [5, 6, 7, 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] { p.f[r] = 0 } } } }\n";
     let server = fs::read_to_string(reference().join(SOURCES[1])).unwrap();
     let mut exam = Exam::new("proof-registers", "r1", &[12]).unwrap();
     // Boots 2 and 7 have the harness's server.
@@ -1744,7 +1761,8 @@ impl PipelineLogger for Kept {
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r154_f2_proof_a_repair_is_checked_on_the_failed_boot() {
     let victim = cases(1, "first")[4].programs[0].name.clone();
-    let exit = "93 | 94 => { stop(\"exit\", a0 & 255); return true }";
+    let exit =
+        "93 => { leave(a0 & 255); return true } 94 => { stop(\"exit\", a0 & 255); return true }";
     let bug = format!("93 | 94 => {{ let odd = (p.name == \"{victim}\") as usize; stop(\"exit\", a0 & 255 ^ odd); return true }}");
     let server = fs::read_to_string(reference().join(SOURCES[1])).unwrap();
     let bad = planted(&[("one program ends wrongly", exit, &bug)]);
@@ -2098,15 +2116,15 @@ const BACK: [Bug; 16] = [
     ("find does not wait", "None if unsafe { COMING[a0] }", "None if false", 17),
     ("a long call starts at its beginning again", "p.state = State::Held(was); continue", "p.ask.done = 0; p.state = State::Held(was); continue", 17),
     ("a server comes back once", "if me.keep { start(me.name, true, true) }", "if me.keep { start(me.name, true, false) }", 17),
-    ("the disk stays with the killed driver", "if DRIVER[u] == me.pid { let_go(u) }", "if DRIVER[u] == me.pid && n != 9 { let_go(u) }", 17),
+    ("the disk stays with the killed driver", "if DRIVER[u] == me.pid { let_go(u) }", "if DRIVER[u] == me.pid && CUR == i { let_go(u) }", 17),
     ("the memory of a killed program is lost", "drop_space(me.root, 2);\n    for e", "if n != 9 { drop_space(me.root, 2) }\n    for e", 17),
     ("the files of a killed program stay open", "for e in TEAMS[l].fds { release(e as usize) }", "if n != 9 { for e in TEAMS[l].fds { release(e as usize) } }", 17),
     ("nothing is said of a killed server", "if me.parent == INIT { say!", "if me.parent == INIT && !(me.keep && n == 9) { say!", 17),
     ("kill(p, 0) kills", "if sig == 9 && !matches!", "if !matches!", 17),
     ("a zombie is not found", "== pid && PROCS[i].state != State::Free }", "== pid && !matches!(PROCS[i].state, State::Free | State::Dead(_)) }", 17),
     ("a zombie ends again", "if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_)) {", "if sig == 9 {", 17),
-    ("a program that waits for a message lives on", "    if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_)) {", "    if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_) | State::Send(..) | State::Receive(_)) {", 17),
-    ("nobody else hears of the end", "        p.f[10] = if p.ask.op != 0 { -5isize } else { -3 } as usize; p.ask = NOTHING; p.state = State::Ready }", "        if n == 9 { continue } p.f[10] = if p.ask.op != 0 { -5isize } else { -3 } as usize; p.ask = NOTHING; p.state = State::Ready }", 17),
+    ("a program that waits for a message lives on", "    if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_)) {", "    if sig == 9 && matches!(unsafe { PROCS[i].state }, State::Send(..) | State::Receive(_)) { return 0 }\n    if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_)) {", 17),
+    ("nobody else hears of the end", "        p.f[10] = if p.ask.op != 0 { -5isize } else { -3 } as usize; p.ask = NOTHING; p.state = State::Ready }", "        if CUR != i { continue } p.f[10] = if p.ask.op != 0 { -5isize } else { -3 } as usize; p.ask = NOTHING; p.state = State::Ready }", 17),
     ("the file server gives up without the disk", "        if r == -3 { DISK = sys(504, [3, 0, 0, 0]); if DISK > 0 { continue } }", "        if r == -3 { DISK = -3; return }", 17),
     ("files get new numbers at a start", "extern \"C\" fn umain() -> ! { unsafe {\n    DISK = sys(504, [3, 0, 0, 0]); load();", "extern \"C\" fn umain() -> ! { unsafe {\n    DISK = sys(504, [3, 0, 0, 0]); load(); let mut k = 0; for n in 0..FILES { if TABLE[n].long > 0 { if k != n { TABLE[k] = TABLE[n]; TABLE[n] = NO_FILE; commit(k); commit(n) } k += 1 } }", 17),
 ];
@@ -2166,7 +2184,7 @@ const HOSTILE: [Bug; 13] = [
     ("no memory gives signal 11", "need) => { stop(\"killed\", 9)", "need) => { stop(\"killed\", 11)", 18),
     ("no memory stops the kernel", "*s = if need & W != 0 { page()? >>", "*s = if need & W != 0 { page().unwrap() >>", 18),
     ("the first program ends for the hog", "need) => { stop(\"killed\", 9)", "need) => { end(unsafe { (0..MAX).find(|&i| !PROCS[i].server && !matches!(PROCS[i].state, State::Free | State::Dead(_))).unwrap() }, \"killed\", 9)", 18),
-    ("a copy that fails keeps its pages", "if !copy_space(p.root, root, 2) { drop_space(root, 2); return -12 }", "if !copy_space(p.root, root, 2) { return -12 }", 18),
+    ("a copy that fails keeps its pages", "if !copy_space(p.root, root, 2) { drop_space(root, 2); return -12 }\n&&\nif level == 0 && e & ASKED != 0 {", "if !copy_space(p.root, root, 2) { return -12 }\n&&\nif false {", 18),
     ("no place for a program stops the kernel", "State::Free) else { return -11 };\n    // While", "State::Free) else { panic!(\"no place\") };\n    // While", 18),
     ("page tables are never free again", "else { free(p) } } } free(t) }", "else { free(p) } } } if level == 2 { free(t) } }", 18),
     ("an answer waits", "        _ if p.f[17] == 508 => Some(-11),\n", "", 18),
