@@ -23,7 +23,7 @@ pub fn boots(ticket: u32) -> usize {
 /// machine runs in real time while a disk may answer, and these two tickets start
 /// servers over and over: the reference needs up to 7 s.
 pub fn seconds(ticket: u32) -> u32 {
-    if matches!(ticket, 17 | 18) {
+    if matches!(ticket, 17 | 18 | 24) {
         30
     } else {
         10
@@ -34,7 +34,7 @@ pub fn seconds(ticket: u32) -> u32 {
 pub const READY: &str = "sdb-os: ready";
 
 /// The tickets that exist so far.
-pub const TITLES: [&str; 23] = [
+pub const TITLES: [&str; 25] = [
     "Boot and list the bundle",
     "Run programs one after the other",
     "A wrong access stops only its program",
@@ -58,6 +58,8 @@ pub const TITLES: [&str; 23] = [
     "A 3D game",
     "Threads",
     "Copies that share memory",
+    "Signals",
+    "More memory than the machine has",
 ];
 
 #[derive(Debug, Clone)]
@@ -112,6 +114,11 @@ pub struct Cut {
 }
 
 impl Case {
+    /// Ticket 24: a program of the model's moves pages to the disk.
+    pub fn swap(&self) -> bool {
+        self.init.starts_with("server disk swap\n")
+    }
+
     /// The programs of the model's that this boot needs.
     pub fn own_servers(&self) -> Vec<&'static str> {
         let mut all = Vec::new();
@@ -123,6 +130,9 @@ impl Case {
         }
         if self.screen.as_ref().is_some_and(|s| !s.ours) {
             all.push("screen");
+        }
+        if self.swap() {
+            all.push("swap");
         }
         all
     }

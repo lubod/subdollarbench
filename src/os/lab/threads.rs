@@ -66,6 +66,10 @@ static LOCK: AtomicU32 = AtomicU32::new(0);
 fn take() { if LOCK.compare_exchange(0, 1, SeqCst, SeqCst).is_ok() { return } while LOCK.swap(2, SeqCst) != 0 { sleep_on(&LOCK, 2, 128); } }
 fn give() { if LOCK.swap(0, SeqCst) == 2 { wake(&LOCK, 1, 128); } }
 
+/// `clone(17, ...)` when no other thread runs or has just ended: the emulator that gives
+/// Linux's answers can hang for ever in a copy that it makes then.
+fn child() -> isize { nap(0, 4_000_000); fork() }
+
 extern "C" fn crew_body(s: &'static Seat) {
     let [rounds, v, pid, ..] = s.a; at_gate(); let at = unsafe { tls() }; let mut h = v ^ s.i.wrapping_mul(977);
     for r in 0..3 { h = grind(rounds, h); if r == s.i % 3 { sys(124, 0, 0, 0); } }
@@ -138,8 +142,8 @@ extern "C" fn bell_body(s: &'static Seat) { UP.fetch_add(0x10000, SeqCst); let r
 /// `k` threads sleep on one word; it wakes them `ask` at a time and counts who is up.
 /// With `copied`, a child has a copy of the memory meanwhile, and the page changes.
 pub fn bells(o: &mut Line, k: usize, ask: usize, copied: bool) { unsafe { TOWER = area(PLACE, false) } tower().word.store(5, SeqCst); tower().near.store(1, SeqCst); UP.store(0, SeqCst); let (mut woken, mut odd) = (0, 0);
-    for i in 0..k { launch(i, bell_body, [0; 5]); } while (UP.load(SeqCst) >> 16) < k as u32 { nap(0, 200_000); } if copied { nap(0, 3_000_000); }
-    let child = if copied { fork() } else { 1 };
+    for i in 0..k { launch(i, bell_body, [0; 5]); } while (UP.load(SeqCst) >> 16) < k as u32 { nap(0, 200_000); }
+    let child = if copied { child() } else { 1 };
     if child == 0 { let mut heard = 0; for _ in 0..8 { nap(0, 1_500_000); heard += wake(&tower().word, ALL, 0) + wake(&tower().word, ALL, 128); } sys(94, if heard != 0 { 9 } else { tower().near.load(SeqCst) as usize }, 0, 0); }
     if copied { tower().near.store(2, SeqCst); } let end = clock() + 5_000_000_000;
     while woken < k as isize && clock() < end { let r = wake(&tower().word, ask, 128); if r < 0 || r > ask as isize { odd += 1; break } woken += r;
@@ -158,7 +162,7 @@ pub fn shelf(o: &mut Line, k: usize, each: usize, room: usize, gone: usize, v: u
     let len = |i: usize, n: usize| 1 + (v ^ i * 7919 ^ n * 104729) % room; let at = |i: usize, n: usize| unsafe { addr_of_mut!(SHELF[i * 6 + n]).read_volatile() };
     let mut h = 0usize; for i in 0..k { for n in 0..each { h = h.wrapping_mul(31) ^ sum(at(i, n), len(i, n)); } }
     launch(0, clear_body, [at(k - 1, 0), len(k - 1, 0), gone, 0, 0]); let r = join(0) as isize;
-    let p = fork(); if p == 0 { if gone == 1 { unsafe { (at(k - 1, 0) as *mut u8).write_volatile(1) } } else { black_box(unsafe { (at(k - 1, 0) as *const u8).read_volatile() }); } sys(94, 3, 0, 0); }
+    let p = child(); if p == 0 { if gone == 1 { unsafe { (at(k - 1, 0) as *mut u8).write_volatile(1) } } else { black_box(unsafe { (at(k - 1, 0) as *const u8).read_volatile() }); } sys(94, 3, 0, 0); }
     let (_, s) = wait(p, 0); o.s(b"shelf ").d(small(h)).s(b" then ").d(r).s(b" "); ended(o, s); o.end();
     for i in 0..k { for n in 0..each { give_back(at(i, n), len(i, n)); } } }
 
@@ -195,18 +199,21 @@ extern "C" fn leaves(s: &'static Seat) { let [how, code, ..] = s.a; nap(0, 1_500
 /// `times` children, each with `k` busy threads. One of these threads (`who` 0), the
 /// main one (1) or this program (2) ends them all.
 pub fn endings(o: &mut Line, k: usize, who: usize, how: usize, times: usize, code: usize) { o.s(b"ends"); let page = area(4096, true) as *mut AtomicU32; let mut last = usize::MAX; let mut same = 0;
-    for t in 0..times { unsafe { (*page).store(0, SeqCst); } let p = fork();
+    for t in 0..times { unsafe { (*page).store(0, SeqCst); } let p = child();
         if p == 0 { UP.store(0, SeqCst); let mut fds = [0u32; 2]; sys(59, fds.as_mut_ptr() as usize, 0, 0); for i in 1..=k { launch(i, stays, [code + t, fds[0] as usize, 0, 0, 0]); } while UP.load(SeqCst) < k as u32 { nap(0, 300_000); }
             unsafe { (*page).store(1, SeqCst); } if who == 0 { launch(0, leaves, [how, code, 0, 0, 0]); loop { sleep_on(&LEFT, LEFT.load(SeqCst) as usize, 128); } } nap(0, 700_000); if who == 1 { way_out(how, code) } loop { nap(1, 0); } }
         if who == 2 { while unsafe { (*page).load(SeqCst) } == 0 { nap(0, 300_000); } nap(0, 1_000_000); sys(129, p as usize, 9, 0); }
         let (w, s) = wait(p, 0); if w != p { o.s(b" lost"); } if s == last { same += 1 } else { o.s(b" "); ended(o, s); last = s } }
     o.s(b" again ").d(same).end(); give_back(page as usize, 4096); }
 
-extern "C" fn fork_body(s: &'static Seat) { let [rounds, v, pid, ..] = s.a; at_gate(); let h = grind(rounds, v ^ s.i); let p = fork();
+/// Whose turn it is to start a child; each thread sleeps on its own word, and ends when
+/// the last one has had its turn.
+static TURNS: [AtomicU32; 17] = [const { AtomicU32::new(0) }; 17];
+extern "C" fn fork_body(s: &'static Seat) { let [rounds, v, pid, ..] = s.a; let h = grind(rounds, v ^ s.i); while TURNS[s.i].load(SeqCst) == 0 { sleep_on(&TURNS[s.i], 0, 128); } let p = child();
     if p == 0 { let me = sys(172, 0, 0, 0); let fine = sys(178, 0, 0, 0) == me && me as usize != pid && sys(173, 0, 0, 0) as usize == pid && grind(rounds, v ^ s.i) == h && unsafe { tls() } == s as *const _ as usize; sys(94, if fine { h & 127 } else { 200 }, 0, 0); }
-    let (w, e) = wait(p, 0); s.out.store(if w == p { e } else { 99999 }, SeqCst); }
+    TURNS[s.i + 1].store(1, SeqCst); wake(&TURNS[s.i + 1], ALL, 128); let (w, e) = wait(p, 0); let last = &TURNS[s.a[3]]; while last.load(SeqCst) == 0 { sleep_on(last, 0, 128); } s.out.store(if w == p { e } else { 99999 }, SeqCst); }
 /// Every thread starts a copy of the program, with only itself in it, and waits for it.
-pub fn forks(o: &mut Line, k: usize, rounds: usize, v: usize) { let pid = sys(172, 0, 0, 0) as usize; close_gate(); for i in 0..k { launch(i, fork_body, [rounds, v, pid, 0, 0]); } open_gate();
+pub fn forks(o: &mut Line, k: usize, rounds: usize, v: usize) { let pid = sys(172, 0, 0, 0) as usize; for t in &TURNS { t.store(0, SeqCst) } for i in 0..k { launch(i, fork_body, [rounds, v, pid, k, 0]); } TURNS[0].store(1, SeqCst); wake(&TURNS[0], 1, 128);
     o.s(b"forks"); for i in 0..k { let s = join(i); o.s(b" "); ended(o, s); } o.s(b" left ").d(wait(-1, 0).0).end(); }
 
 extern "C" fn one_body(s: &'static Seat) { let v = s.a[0]; s.out.store(grind(20, v) ^ v, SeqCst); }
@@ -214,12 +221,12 @@ extern "C" fn one_body(s: &'static Seat) { let v = s.a[0]; s.out.store(grind(20,
 pub fn many(o: &mut Line, n: usize, v: usize) { let mut h = 0usize; for i in 0..n { launch(i & 1, one_body, [v ^ i, 0, 0, 0, 0]); h = h.wrapping_mul(33) ^ join(i & 1); } o.s(b"many ").d(small(h)).end(); }
 
 /// Two programs take turns on a word in shared memory.
-pub fn across(o: &mut Line, rounds: usize, v: usize) { let page = area(4096, true) as *const [AtomicU32; 4]; let w = unsafe { &*page }; let p = fork(); let me = (p == 0) as usize;
+pub fn across(o: &mut Line, rounds: usize, v: usize) { let page = area(4096, true) as *const [AtomicU32; 4]; let w = unsafe { &*page }; let p = child(); let me = (p == 0) as usize;
     for r in 0..rounds { if r % 2 != me { continue } loop { let t = w[0].load(SeqCst); if t as usize == r { break } sleep_on(&w[0], t as usize, 0); }
         w[2].store(w[2].load(SeqCst).wrapping_mul(31) ^ (v ^ r) as u32, SeqCst); w[0].store(r as u32 + 1, SeqCst); wake(&w[0], 1, 0); }
     if p == 0 { sys(94, 5, 0, 0); } let (_, s) = wait(p, 0); o.s(b"across ").d(w[2].load(SeqCst) as isize).s(b" "); ended(o, s); o.end(); give_back(page as usize, 4096); }
 /// The same address in two programs, but not the same memory: nobody hears the other.
-pub fn apart(o: &mut Line, ms: usize) { let page = area(4096, true) as *const AtomicU32; let sleeps = unsafe { &*page }; BELL.word.store(1, SeqCst); let p = fork();
+pub fn apart(o: &mut Line, ms: usize) { let page = area(4096, true) as *const AtomicU32; let sleeps = unsafe { &*page }; BELL.word.store(1, SeqCst); let p = child();
     if p == 0 { sleeps.store(1, SeqCst); let t = [0usize, ms * 1_000_000]; let r = futex(&BELL.word as *const _ as usize, 0, 1, t.as_ptr() as usize); sys(94, (r == -110) as usize + 1, 0, 0); }
     while sleeps.load(SeqCst) == 0 { nap(0, 200_000); } let mut heard = 0; for _ in 0..6 { nap(0, (ms * 100_000) as isize); heard += wake(&BELL.word, ALL, 0); }
     let (_, s) = wait(p, 0); o.s(b"apart ").d(heard).s(b" "); ended(o, s); o.end(); give_back(page as usize, 4096); }

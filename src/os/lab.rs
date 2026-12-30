@@ -152,6 +152,8 @@ impl Lab {
             ws.join("files"),
             ws.join("disk.rs"),
             ws.join("disk"),
+            ws.join("swap.rs"),
+            ws.join("swap"),
             self.dir.join("kernel"),
         ] {
             let gone = if old.is_dir() {
@@ -376,7 +378,9 @@ impl Lab {
                 let server = case.server.as_ref().map(|s| (*s != Server::Own, "files"));
                 let driver = case.disk.as_ref().map(|d| (d.ours, "disk"));
                 let screen = case.screen.as_ref().map(|s| (s.ours, "screen"));
-                for (ours, name) in driver.into_iter().chain(server).chain(screen) {
+                let swap = case.swap().then_some((false, "swap"));
+                let all = driver.into_iter().chain(server).chain(screen).chain(swap);
+                for (ours, name) in all {
                     let path = if ours {
                         format!("programs/{name}.{ticket}-{c}.elf")
                     } else {
