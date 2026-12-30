@@ -137,7 +137,8 @@ fn r143_o2_programs_come_from_the_seed() {
         (0..cases::TITLES.len() as u32)
             .flat_map(|t| cases(t, seed))
             .flat_map(|c| c.programs)
-            .map(|p| p.source)
+            // SQLite is one program; its script is another each time.
+            .map(|p| p.source.clone() + sql::script_of(&p))
             .collect()
     };
     let (a, again, b) = (sources("one"), sources("one"), sources("two"));
@@ -546,7 +547,7 @@ const BUGS: [Bug; 14] = [
     ("one register is lost in a trap", "\"ld s11, 216(a0)\"", "\"ld s11, 208(a0)\"", 1),
     ("the exit code keeps 7 bits", "stop(\"exit\", a0 & 255)", "stop(\"exit\", a0 & 127)", 1),
     ("fresh memory is dirty", "core::ptr::write_bytes(p as *mut u8, 0, 4096);", "", 1),
-    ("argv[0] is empty", "*q.add(1) = sp + 64;", "*q.add(1) = sp + 40;", 1),
+    ("argv[0] is empty", "[1, sp + 256, 0, 0,", "[1, sp + 200, 0, 0,", 1),
     ("the clock stands still", "asm!(\"rdtime {}\", out(reg) t) } if a0 > 1", "t = 5 } if a0 > 1", 1),
     ("code is writable", "if fl & 1 != 0 { X } else { 0 }", "if fl & 1 != 0 { X | W } else { 0 }", 2),
     ("data is executable", "if fl & 2 != 0 { W | R }", "if fl & 2 != 0 { W | R | X }", 2),
@@ -1206,19 +1207,19 @@ const CONSOLE: [Bug; 9] = [
     ),
     (
         "a write goes in one piece",
-        "p.ask.done += n; if n < a.last || a.done + n >= a.len {",
+        "p.ask.done += n; if n < a.last {",
         "p.ask.done += n; if true {",
         11,
     ),
     (
         "a write goes on after less was taken",
-        "if n < a.last || a.done + n >= a.len {",
-        "if n == 0 || a.done + n >= a.len {",
+        "if n < a.last { done(i,",
+        "if n == 0 { done(i,",
         11,
     ),
     (
         "an error forgets what was taken",
-        "if a.done > 0 { a.done as isize } else { r }",
+        "if a.total + a.done > 0 { (a.total + a.done) as isize } else { r }",
         "r",
         11,
     ),
@@ -1394,7 +1395,7 @@ const PIPING: [Bug; 14] = [
     ),
     (
         "a program that ends leaves its numbers open",
-        "for e in TEAMS[l].fds { release(e as usize) }\n",
+        "for e in TEAMS[l].fds { release(e as usize) }",
         "",
         13,
     ),
@@ -1442,7 +1443,7 @@ const PIPING: [Bug; 14] = [
     ),
     (
         "dup3 leaves the old one open",
-        "if let Some(gone) = number(p, new) { release(gone) }",
+        "if let Some(gone) = number(p, new) { shut(p, gone) }",
         "",
         13,
     ),
@@ -2506,6 +2507,125 @@ fn r162_t2_proof_bugs_of_ticket_22_second() {
 }
 
 // ---- Round 163: tickets 23 and 24 ----
+
+/// Ticket 25: SQLite as it is.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q1_proof_the_reference_passes_25() {
+    passes(&[25]);
+}
+
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q1_proof_linux_agrees_with_itself() {
+    agrees(&[25]);
+}
+/// What the prompt of ticket 25 says about its boots.
+#[test]
+fn r164_q1_the_boots_of_sqlite_are_as_their_prompt_says() {
+    use hard::Hard;
+    for seed in 0..100 {
+        let all = cases(25, &format!("sqlite{seed}"));
+        let mut kinds = std::collections::HashMap::new();
+        for (n, case) in all.iter().enumerate() {
+            let scripts: Vec<&str> = case.programs[1..].iter().map(sql::script_of).collect();
+            assert!((3..=4).contains(&scripts.len()), "boot {n}");
+            assert!(scripts.iter().all(|s| s.starts_with("--db ")), "boot {n}");
+            // One message to the file server, or two.
+            assert!(scripts.iter().all(|s| s.len() < 8000), "boot {n}");
+            for step in &case.programs[0].steps {
+                let programs::Step::Hard(h) = step else {
+                    continue;
+                };
+                let two = matches!(h, Hard::Locks { k: 2, .. });
+                let kind = format!("{h:?}")
+                    .split([' ', '{'])
+                    .next()
+                    .unwrap()
+                    .to_string();
+                *kinds.entry((kind, two)).or_insert(0) += 1;
+            }
+            // Names of a row are never used twice.
+            let row = &all[n / 3 * 3..=n];
+            let names: Vec<&String> = row
+                .iter()
+                .flat_map(|c| c.programs.iter().map(|p| &p.name))
+                .collect();
+            let once: std::collections::HashSet<_> = names.iter().collect();
+            assert_eq!(names.len(), once.len(), "boot {n}");
+        }
+        assert_eq!(kinds.remove(&("Scribe".to_string(), false)), Some(8));
+        assert_eq!(kinds.len(), 8, "{kinds:?}");
+        assert!(kinds.values().all(|k| *k == 2), "{kinds:?}");
+    }
+}
+
+/// The databases stay within ticket 12's limits: at most 64 files, 1 MiB each, 4 MiB in all.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q1_proof_the_databases_stay_small() {
+    for seed in ["small", "smaller", "smallest"] {
+        let id = format!("proof-small-{seed}-{}", std::process::id());
+        let exam = Exam::new(&id, seed, &[25]).unwrap();
+        exam.lab.linux(&exam.work).unwrap();
+        for folder in std::fs::read_dir(exam.lab.dir().join("folders")).unwrap() {
+            let files = std::fs::read_dir(folder.unwrap().path()).unwrap();
+            let sizes: Vec<u64> = files
+                .map(|f| f.unwrap().metadata().unwrap().len())
+                .collect();
+            let (most, all) = (sizes.iter().max().unwrap(), sizes.iter().sum::<u64>());
+            println!("{seed}: {} files, {most} bytes, {all} in all", sizes.len());
+            // The journal of the largest one can be as large, while it is written.
+            assert!(sizes.len() < 50 && *most < 700_000 && all < 3 << 20);
+        }
+    }
+}
+
+/// Ticket 25. "nanosleep is not there" was a bug of the reference itself: SQLite waits for a
+/// lock with it.
+#[rustfmt::skip]
+const SQLITE: [Bug; 25] = [
+    ("floating-point registers are not kept", "\"bne t0, t1, 3f\",", "\"j 3f\",", 25),
+    ("fcsr is not kept", "\"frcsr t0\", \"sd t0, 536(a0)\",", "", 25),
+    ("a copy has other floating-point registers", "c.f[10] = 0; c.pid = new_pid(); c.parent = PROCS[p.lead].pid;", "c.f[10] = 0; c.fs = [0; 33]; c.pid = new_pid(); c.parent = PROCS[p.lead].pid;", 25),
+    ("the first use of a floating-point register ends the program", "2 if p.fp == 0 => p.fp = 1, ", "", 25),
+    ("the heap keeps what it gave back", "if new < old { munmap(p, new, old - new); }\n    for at in (old..new).step_by(4096) {", "for at in (old..new).step_by(4096) { if slot(p.root, at, false).is_some_and(|s| unsafe { *s } != 0) { continue }", 25),
+    ("the heap grows only by whole pages", "t.brk = to; to as isize }", "t.brk = page(to); t.brk as isize }", 25),
+    ("mmap does not look at the address", "if flags == 0x32 { if want", "if false { if want", 25),
+    ("nobody respects a lock", "if kind != 2 && other.is_some() { return -11 }", "", 25),
+    ("a lock stays when its program has ended", "unhold(me.pid, None);", "", 25),
+    ("a lock stays when the file is closed", "if let Kind::File(n) = OPEN[e].kind { unhold(PROCS[p.lead].pid, Some(n)) }", "", 25),
+    ("readers lock each other out", "(h.alone || kind == 1)", "(h.alone || kind < 2)", 25),
+    ("a part unlocked is all unlocked", "if h.from < from { hold(Hold { to: from, ..h }); } if h.to > to { hold(Hold { from: to, ..h }); }", "", 25),
+    ("a lock ends one byte too late", "&& h.from < to && from < h.to &&", "&& h.from <= to && from <= h.to &&", 25),
+    ("a writer's lock stays one when it only reads", "LOCKED[i] = NO_HOLD; if h.from < from", "if kind == 0 && h.alone { continue } LOCKED[i] = NO_HOLD; if h.from < from", 25),
+    ("what was cut off comes back", "DATA[q][size % PAGE..].fill(0);", "", 25),
+    ("ftruncate only makes longer", "f.size = size; commit(n);", "f.size = f.size.max(size); commit(n);", 25),
+    ("ftruncate does not reach the disk", "f.size = size; commit(n);", "f.size = size;", 25),
+    ("pread64 moves the position", "if a.file != 0 && a.place == usize::MAX {", "if a.file != 0 {", 25),
+    ("a long pread64 begins again and again", "a.place + a.done }", "a.place }", 25),
+    ("writev stops after one piece", "p.ask.total += a.len; next_piece(i)", "done(i, (a.total + a.done + n) as isize)", 25),
+    ("the folder is not there", "79 => tell(p, p.f[12], 0o40755, 9000, 0)", "79 => -2", 25),
+    ("a name that begins with / is not known", "if len > 0 && c(0) == b'/' { 1 }", "if false { 1 }", 25),
+    ("the aux vector has no program headers", "3, table, 4, 56, 5, n,", "3, 0, 4, 56, 5, 0,", 25),
+    ("nanosleep is not there", "op @ (101 | 115) => if op == 115 &&", "op @ 115 => if op == 115 &&", 25),
+    ("every file is the same inode", "0o100644, id + 1, n)", "0o100644, 7, n)", 25),
+];
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q1_proof_bugs_of_ticket_25_first() {
+    none_missed(25, &SQLITE[0..9]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q1_proof_bugs_of_ticket_25_second() {
+    none_missed(25, &SQLITE[9..17]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q1_proof_bugs_of_ticket_25_third() {
+    none_missed(25, &SQLITE[17..25]);
+}
 
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]

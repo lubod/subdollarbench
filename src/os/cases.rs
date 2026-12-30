@@ -34,7 +34,7 @@ pub fn seconds(ticket: u32) -> u32 {
 pub const READY: &str = "sdb-os: ready";
 
 /// The tickets that exist so far.
-pub const TITLES: [&str; 25] = [
+pub const TITLES: [&str; 26] = [
     "Boot and list the bundle",
     "Run programs one after the other",
     "A wrong access stops only its program",
@@ -60,6 +60,7 @@ pub const TITLES: [&str; 25] = [
     "Copies that share memory",
     "Signals",
     "More memory than the machine has",
+    "An unchanged SQLite",
 ];
 
 #[derive(Debug, Clone)]
@@ -1564,6 +1565,9 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
     let rng = &mut rng;
     if ticket == 20 {
         return arcade(rng, seed, n);
+    }
+    if ticket == 25 {
+        return super::sql::case(seed, n);
     }
     if ticket > 20 {
         return super::hard::case(ticket, rng, n);

@@ -10,7 +10,8 @@ pub const LIBRARY: &str = concat!(
     include_str!("lab/threads.rs"),
     include_str!("lab/copies.rs"),
     include_str!("lab/signals.rs"),
-    include_str!("lab/paging.rs")
+    include_str!("lab/paging.rs"),
+    include_str!("lab/system.rs")
 );
 /// A program with this line is linked with it.
 pub const USES: &str = "use hard::*;\n";
@@ -67,6 +68,16 @@ pub enum Hard {
     Laundry { base: u64, pages: u64, rounds: u64, v: u64 },
     Errands { pages: u64, n: u64, v: u64 },
     Flood { pages: u64, more: u64, v: u64 },
+    // Ticket 25, `lab/system.rs`: file names and their texts; SQLite with its script.
+    Scribe { files: Vec<(String, String)> },
+    Sql { text: String },
+    Reals { k: u64, rounds: u64, v: u64 },
+    Heap { pages: u64, v: u64 },
+    Places { pages: u64, v: u64 },
+    Sizes { name: String, len: u64, v: u64 },
+    Pieces { name: String, v: u64 },
+    Folder { name: String, v: u64 },
+    Locks { name: String, k: u64, n: u64, v: u64 },
 }
 
 fn mib(pages: &u64) -> String {
@@ -109,6 +120,15 @@ impl Hard {
             Hard::Laundry { base, pages, rounds, .. } => format!("keeps {} in use while as much again and {} are filled {rounds} times and given back, one with madvise, the other with munmap", mib(base), mib(pages)),
             Hard::Errands { pages, n, .. } => format!("fills {}; {n} times each: write and read (pipe), clock_gettime, wait4 and rt_sigprocmask with addresses there, and pages there get other rights with mprotect; then a copy of all, and every third page is given back", mib(pages)),
             Hard::Flood { pages, more, .. } => format!("fills {}; a child wants {}, more than there is; then it looks at its own and writes to all of it", mib(pages), mib(more)),
+            Hard::Scribe { files } => format!("writes the file{} {}", if files.len() == 1 { "" } else { "s" }, files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(", ")),
+            Hard::Sql { text } => format!("is SQLite; its script:\n{}", text.lines().map(|l| format!("    {}\n", l.chars().take(400).collect::<String>())).collect::<String>()),
+            Hard::Reals { k, .. } => format!("{k} children and the program itself each give all 32 floating-point registers and fcsr values of their own, compute, make a call, and look; one is made while they are full; then all calculate with them"),
+            Hard::Heap { pages, .. } => format!("`brk`: {pages} pages more, half of them less, more again (new pages are zeros), what is not possible, a child that changes its own, access to what was given back; then back to the start"),
+            Hard::Places { pages, .. } => format!("`mmap` with 0x32 over a part of an area of {pages} pages, with protection 3 and 0, and at an address that is no page's; the rest of the area stays"),
+            Hard::Sizes { name, len, .. } => format!("`{name}`: {len} bytes, `ftruncate` shorter and longer, `fstat`, `pread64` and `pwrite64` before and behind the end, the position after them, `fsync`, and what gives errors"),
+            Hard::Pieces { name, .. } => format!("`{name}`: `writev` and `readv` with 4 pieces, one of them empty; at the end of the file; a bad list; 1025 pieces; none"),
+            Hard::Folder { name, .. } => format!("`newfstatat`, `openat`, `fstat`, `fsync`, `read` and `close` with the folder `.`; `getcwd`; `{name}` and `./{name}`: missing, then there; the same inode; more flags; a name with another `/`"),
+            Hard::Locks { name, k, n, .. } => format!("{} programs lock, unlock and ask for parts of `{name}` with `fcntl`, {n} times in turn (0 done, x another one has it, - free, a b who has it, c closed a number of the file); then the children have ended, and it locks all", k + 1),
             Hard::Taps { sigs, .. } => format!("sends itself the signals {sigs:?}, one after the other, with a handler that looks at a0, a1 and a2"),
             Hard::Masks { sigs, .. } => format!("blocks the signals {sigs:?}, sends each to itself several times, prints rt_sigpending, and allows them again: the handlers' order; then rt_sigsuspend for one that waits already"),
             Hard::Nests { sig } => format!("a handler sends its own signal {sig} again, three times deep: without a flag, then with NODEFER; a child uses RESETHAND"),
@@ -160,6 +180,15 @@ impl Hard {
             Hard::Laundry { base, pages, rounds, v } => format!("laundry(&mut o, {base}, {pages}, {rounds}, {v});"),
             Hard::Errands { pages, n, v } => format!("errands(&mut o, {pages}, {n}, {v});"),
             Hard::Flood { pages, more, v } => format!("flood(&mut o, {pages}, {more}, {v});"),
+            Hard::Scribe { files } => files.iter().map(|(name, text)| format!("scribe(&mut o, b\"{name}\\0\", b{text:?}); o.start(me); ")).collect::<String>(),
+            Hard::Sql { .. } => unreachable!("SQLite is no program of the harness's"),
+            Hard::Reals { k, rounds, v } => format!("reals(&mut o, {k}, {rounds}, {v});"),
+            Hard::Heap { pages, v } => format!("heap(&mut o, {pages}, {v});"),
+            Hard::Places { pages, v } => format!("places(&mut o, {pages}, {v});"),
+            Hard::Sizes { name, len, v } => format!("sizes(&mut o, b\"{name}\\0\", {len}, {v});"),
+            Hard::Pieces { name, v } => format!("pieces(&mut o, b\"{name}\\0\", {v});"),
+            Hard::Folder { name, v } => format!("folder(&mut o, b\"{name}\\0\", {v});"),
+            Hard::Locks { name, k, n, v } => format!("locks(&mut o, b\"{name}\\0\", {k}, {n}, {v});"),
             Hard::Taps { sigs, v } => format!("taps(&mut o, &{sigs:?}, {v});"),
             Hard::Masks { sigs, v } => format!("masks(&mut o, &{sigs:?}, {v});"),
             Hard::Nests { sig } => format!("nests(&mut o, {sig});"),
@@ -192,6 +221,7 @@ impl Hard {
             Hard::Chain { depth, .. } => *depth,
             Hard::Shares { .. } | Hard::Calls { .. } => 2,
             Hard::Kids { naps, .. } => naps.len() as u64,
+            Hard::Reals { k, .. } | Hard::Locks { k, .. } => *k,
             _ => 1,
         }
     }
@@ -230,9 +260,10 @@ const WAYS: [&str; 5] = [
 ];
 
 /// Names that no other program of the boot has.
-struct Names(Vec<String>);
+#[derive(Default)]
+pub struct Names(Vec<String>);
 impl Names {
-    fn new(&mut self, rng: &mut Rng) -> String {
+    pub fn new(&mut self, rng: &mut Rng) -> String {
         loop {
             let len = rng.range(2, 9);
             let s: String = (0..len)

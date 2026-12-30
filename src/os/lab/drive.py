@@ -89,6 +89,8 @@ USES_LAB = ["--extern", f"lab={LAB}/lib/liblab.rlib"]
 TALKS = "use talk::*;"
 # One of tickets 21 and later.
 HARD = "use hard::*;"
+# One that is SQLite as the image has it.
+SQLITE, SQL = "// SQLite\n", "/usr/local/share/sdb-os/sql"
 
 
 def library(name, out, *flags):
@@ -112,6 +114,10 @@ def build(work):
     number, name = work
     base = f"{LAB}/programs/{name}"
     text = open(base + ".rs").read()
+    if text == SQLITE:
+        shutil.copyfile(SQL, base + ".elf")
+        os.chmod(base + ".elf", 0o755)
+        return
     talks = TALKS in text
     hard = ["--extern", f"hard={LAB}/lib/libhard.rlib"] if HARD in text else []
     for elf, talk in [(base + ".elf", "kernel")] + ([(base + ".twin", "twin")] if talks else []):
