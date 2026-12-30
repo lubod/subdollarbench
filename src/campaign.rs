@@ -1046,6 +1046,24 @@ pub fn chain_rules<'a>(
         .map_or(current, |c| c.rules.as_str())
 }
 
+/// R164 Q1: a career that goes on under newer rules (`chain_rules`) also takes the newer
+/// image, which has what the new tickets need. The rules that it comes from, or `None`:
+/// it goes on as always, on the image that it began with.
+pub fn goes_on(
+    spec: &CampaignSpec,
+    prev: &mut CampaignRollup,
+    phase: u32,
+    current: &str,
+    image: Option<&str>,
+) -> Option<String> {
+    let from = chain_rules(spec, &prev.rules_version, phase, current).to_string();
+    if from == current {
+        return None;
+    }
+    prev.sandbox_image = image.map(str::to_string);
+    Some(from)
+}
+
 /// Validate a career chain and return its ladder state (P1). The previous
 /// cell must be the immediately preceding phase, the same model/harness/
 /// effort/rules, finished, and carry a ladder state.
