@@ -2789,13 +2789,16 @@ fn r165_v1_proof_a_slower_kernel_has_worse_figures() {
     let slow = with("ten", copy, ten);
     assert!(times(&slow, 1) > 1.5, "{slow:?}");
     assert!((0.9..1.1).contains(&times(&slow, 5)), "{slow:?}");
-    // A copy of a program copies all of its pages.
+    // A copy of a program copies all of its pages. The reference copies the stack, 1 MiB,
+    // each time, so what the other MiB adds is compared.
+    let more = |f: &[Option<u64>; 6]| (f[3].unwrap() - f[2].unwrap()) as f64;
     let all = with(
         "all",
         "if level == 0 && e & ASKED != 0 {",
         "if level == 5 {",
     );
-    assert!(times(&all, 3) > 3.0, "{all:?}");
+    assert!(more(&all) > 10.0 * more(&one), "{all:?}");
+    assert!((0.9..1.1).contains(&times(&all, 2)), "{all:?}");
     assert!((0.9..1.1).contains(&times(&all, 0)), "{all:?}");
     let none = with(
         "none",
@@ -2803,7 +2806,9 @@ fn r165_v1_proof_a_slower_kernel_has_worse_figures() {
         "502 => -38, 500 | 508 => match send(*p)",
     );
     assert_eq!((none[0], none[1]), (None, None));
-    assert_eq!(none[2..4], one[2..4]);
+    for n in 2..6 {
+        assert!((0.9..1.1).contains(&times(&none, n)), "{none:?}");
+    }
     let hangs = with(
         "hangs",
         "124 => { p.f[10] = ",
