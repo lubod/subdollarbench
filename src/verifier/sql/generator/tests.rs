@@ -1369,16 +1369,15 @@ fn two_row_insert(sql: &str) -> Option<(String, String, String)> {
 use serde_json::{json, Value as JsonValue};
 use std::path::PathBuf;
 
+/// A name of its own for each call: tests run side by side, and two of them
+/// once got the same clock reading and read each other's file.
 fn tmp(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!(
-        "sdb-contract-{tag}-{}-{}.json",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    p
+    static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "sdb-contract-{tag}-{}-{n}.json",
+        std::process::id()
+    ))
 }
 
 fn run_checker(passed: &[u32], statements: &[(String, String)]) -> Vec<JsonValue> {
