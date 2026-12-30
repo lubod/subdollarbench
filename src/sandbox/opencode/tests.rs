@@ -730,6 +730,41 @@ fn r84_f1_cost_counts_the_summary_call() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// R160 M1: the live spend adds up every session of the run; a db that is
+/// missing, locked by a writer or not a database gives none, at once.
+#[test]
+fn r160_m1_the_live_spend_counts_every_session() {
+    let dir = r79_temp_dir("r160-m1");
+    let (db, model) = (dir.join("opencode.db"), "openai/gpt-6-luna");
+    let cost = |db: &std::path::Path| OpenCodeRunner::db_cost(db, model);
+    assert_eq!(cost(&db), None);
+    r84_make_db(&db, 150, 30, 7, 10, 0);
+    let con = rusqlite::Connection::open(&db).unwrap();
+    con.pragma_update(None, "journal_mode", "wal").unwrap();
+    let price = |fresh, cached, completion| {
+        crate::cost::ModelPricing::for_model(model)
+            .compute_cost_with_cache_and_write(fresh, cached, completion, 0)
+            .total_cost_usd
+    };
+    assert_eq!(cost(&db), Some(price(150, 10, 37)));
+    // The helper's row, while opencode has the db open.
+    con.execute(
+        "insert into session_v2 values ('ses_helper', 'm', 0, 5000, 400, 100, 900, 0, null, 2)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(cost(&db), Some(price(5150, 910, 537)));
+    con.pragma_update(None, "journal_mode", "delete").unwrap();
+    con.execute_batch("begin exclusive").unwrap();
+    let t = std::time::Instant::now();
+    assert_eq!(cost(&db), None);
+    assert!(t.elapsed() < std::time::Duration::from_secs(2));
+    let odd = dir.join("odd.db");
+    std::fs::write(&odd, "not a database").unwrap();
+    assert_eq!(cost(&odd), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// R84 F1: equal totals add nothing; a missing db leaves the events and
 /// says why; a db with fewer tokens never lowers the events' count.
 #[test]
@@ -2312,7 +2347,7 @@ case "$1" in
             ;;
         esac
         ;;
-      reconcile)
+      reconcile|helper|helper_odd)
         data=""
         prev=""
         for arg in "$@"; do
@@ -2324,6 +2359,12 @@ case "$1" in
           fi
           prev="$arg"
         done
+        if [ "$scenario" = helper_odd ]; then
+          echo "not a database" > "$data/opencode.db"
+          printf '%s\n' '{"type":"step_start"}' '{"type":"tool_use","part":{"tool":"subagent"}}'
+          sleep 1
+          exit 0
+        fi
         if [ -n "$data" ]; then
           python3 - "$data/opencode.db" <<'PY'
 import sqlite3, sys
@@ -2337,6 +2378,21 @@ con.execute("insert into session_v2 values (?,?,?,?,?,?,?,?,?,?)",
 con.commit()
 con.close()
 PY
+        fi
+        if [ "$scenario" = helper ]; then
+          printf '%s\n' \
+            '{"type":"step_start"}' \
+            '{"type":"step_finish","part":{"tokens":{"input":100,"output":20,"reasoning":5,"cache":{"read":7,"write":0}}}}' \
+            '{"type":"step_start"}' '{"type":"tool_use","part":{"tool":"read"}}'
+          python3 - "$data/opencode.db" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("insert into session_v2 values (?,?,?,?,?,?,?,?,?,?)",
+            ("ses_helper", "covtest/model", 0.0, 20000, 500, 0, 0, 0, None, 2))
+con.commit()
+con.close()
+PY
+          wait_for_kill
         fi
         printf '%s\n' \
           '{"type":"step_start","sessionID":"ses_covtest"}' \
@@ -2738,6 +2794,37 @@ fn oc_driver() {
                 .any(|l| l.contains("[COST] reconciled: +62 tokens")),
             "{logs:?}"
         );
+        passed += 1;
+    }
+
+    // 19. R160 M1: a helper agent's calls pass the budget while the main
+    //     session waits for it. No event says so; the agent is stopped, and
+    //     the record counts each call once.
+    {
+        let price = |fresh, cached, completion| {
+            crate::cost::ModelPricing::for_model("covtest/model")
+                .compute_cost_with_cache_and_write(fresh, cached, completion, 0)
+                .total_cost_usd
+        };
+        let (main, all) = (price(150, 10, 37), price(20150, 10, 537));
+        let budget = (main + all) / 2.0;
+        let t = std::time::Instant::now();
+        let (res, logs) = run_oc_scenario("helper", &root, covtest_limits(10, budget, 30), None);
+        let st = res.expect("a budget stop is a normal conclusion");
+        assert_eq!(st.stop_reason.as_deref(), Some("dollars"), "{logs:?}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(8), "{logs:?}");
+        assert!(logs.iter().any(|l| l.contains("with helper agents")));
+        assert!((st.cost_usd - all).abs() < 1e-12, "{} {all}", st.cost_usd);
+        assert_eq!((st.prompt_tokens, st.completion_tokens), (20150, 537));
+        passed += 1;
+    }
+
+    // 20. R160 M1: a db that can't be read is no fault and stops nothing.
+    {
+        let (res, logs) = run_oc_scenario("helper_odd", &root, covtest_limits(10, 0.001, 10), None);
+        let st = res.expect("a clean exit with an odd db must be Ok");
+        assert_eq!(st.stop_reason.as_deref(), Some("ready"), "{logs:?}");
+        assert!(logs.iter().any(|l| l.contains("reconcile skipped: cannot")));
         passed += 1;
     }
 

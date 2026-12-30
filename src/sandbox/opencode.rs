@@ -141,61 +141,14 @@ impl OpenCodeRunner {
         model: &str,
         log: &mut dyn FnMut(String),
     ) {
-        // READ_ONLY: a missing file must not be created, and a live run's
-        // db is never written by the runner. R108 S2: only a regular file
-        // is opened; a link is refused by SQLITE_OPEN_NOFOLLOW, and the
-        // metadata check keeps a FIFO from blocking the runner.
-        let regular = std::fs::symlink_metadata(db_path)
-            .map(|m| m.file_type().is_file())
-            .unwrap_or(false);
-        if !regular {
-            log(format!(
-                "[COST] reconcile skipped: {} is not a regular file",
-                db_path.display()
-            ));
-            return;
-        }
-        let conn = match rusqlite::Connection::open_with_flags(
-            db_path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        ) {
-            Ok(c) => c,
-            Err(e) => {
-                log(format!(
-                    "[COST] reconcile skipped: cannot open {}: {e}",
-                    db_path.display()
-                ));
-                return;
-            }
-        };
-        let totals: rusqlite::Result<(i64, i64, i64, i64, i64)> = conn.query_row(
-            "select coalesce(sum(tokens_input), 0), coalesce(sum(tokens_output), 0), \
-             coalesce(sum(tokens_reasoning), 0), coalesce(sum(tokens_cache_read), 0), \
-             coalesce(sum(tokens_cache_write), 0) from session_v2",
-            [],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            },
-        );
-        let (input, output, reasoning, cached, write) = match totals {
-            Ok(v) => v,
-            Err(e) => {
-                log(format!(
-                    "[COST] reconcile skipped: cannot read session_v2: {e}"
-                ));
-                return;
-            }
-        };
-        let db_fresh = input.max(0) as u64;
-        let db_completion = (output.max(0) + reasoning.max(0)) as u64;
-        let db_cached = cached.max(0) as u64;
-        let db_write = write.max(0) as u64;
+        let (db_fresh, db_completion, db_cached, db_write) =
+            match Self::db_usage(db_path, Duration::from_secs(5)) {
+                Ok(v) => v,
+                Err(e) => {
+                    log(format!("[COST] reconcile skipped: {e}"));
+                    return;
+                }
+            };
         let fresh = db_fresh.saturating_sub(stats.prompt_tokens);
         let completion = db_completion.saturating_sub(stats.completion_tokens);
         let cached_delta = db_cached.saturating_sub(stats.cached_tokens);
@@ -227,6 +180,66 @@ impl OpenCodeRunner {
         if lowered {
             log("[COST] reconcile: the step events show more tokens than the session db in some kinds; kept the events' counts".to_string());
         }
+    }
+
+    /// The tokens of every session in the session db: fresh input,
+    /// completion, cache reads and cache writes.
+    fn db_usage(
+        db_path: &std::path::Path,
+        busy: Duration,
+    ) -> std::result::Result<(u64, u64, u64, u64), String> {
+        // READ_ONLY: a missing file must not be created, and a live run's
+        // db is never written by the runner. R108 S2: only a regular file
+        // is opened; a link is refused by SQLITE_OPEN_NOFOLLOW, and the
+        // metadata check keeps a FIFO from blocking the runner.
+        let regular = std::fs::symlink_metadata(db_path)
+            .map(|m| m.file_type().is_file())
+            .unwrap_or(false);
+        if !regular {
+            return Err(format!("{} is not a regular file", db_path.display()));
+        }
+        let conn = rusqlite::Connection::open_with_flags(
+            db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(|e| format!("cannot open {}: {e}", db_path.display()))?;
+        let _ = conn.busy_timeout(busy);
+        let totals: rusqlite::Result<(i64, i64, i64, i64, i64)> = conn.query_row(
+            "select coalesce(sum(tokens_input), 0), coalesce(sum(tokens_output), 0), \
+             coalesce(sum(tokens_reasoning), 0), coalesce(sum(tokens_cache_read), 0), \
+             coalesce(sum(tokens_cache_write), 0) from session_v2",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        );
+        let (input, output, reasoning, cached, write) =
+            totals.map_err(|e| format!("cannot read session_v2: {e}"))?;
+        let count = |n: i64| n.max(0) as u64;
+        Ok((
+            count(input),
+            count(output) + count(reasoning),
+            count(cached),
+            count(write),
+        ))
+    }
+
+    /// R160 M1: the list price of every call so far. A helper agent
+    /// (opencode's `subagent` tool) has a session of its own, which the
+    /// event stream never shows; the db has it after each call. None when
+    /// the db can't be read: the events alone count then.
+    fn db_cost(db_path: &std::path::Path, model: &str) -> Option<f64> {
+        let (fresh, completion, cached, write) =
+            Self::db_usage(db_path, Duration::from_millis(200)).ok()?;
+        let cost = crate::cost::ModelPricing::for_model(model)
+            .compute_cost_with_cache_and_write(fresh, cached, completion, write);
+        Some(cost.total_cost_usd)
     }
 
     /// R82 F4: the `--format json` event -> bench log line mapping, out
@@ -1461,6 +1474,12 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
         const TRANSPORT_PAUSE_SECS: u64 = if cfg!(test) { 0 } else { 30 };
         let mut attempt: u32 = 0;
         let mut transport_attempt: u32 = 0;
+        // R160 M1: the live spend of all sessions, helper agents included.
+        const LIVE_SPEND_EVERY: Duration =
+            Duration::from_millis(if cfg!(test) { 200 } else { 5000 });
+        let session_db = run_dirs.data.join("opencode.db");
+        let mut all_sessions = 0.0f64;
+        let mut last_look = Instant::now();
         let outcome: Result<OmpSessionStats> = loop {
             let rate_limited = Arc::new(AtomicBool::new(false));
             let transport_failed = Arc::new(AtomicBool::new(false));
@@ -1669,6 +1688,25 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                                 .output();
                             break None;
                         }
+                        if last_look.elapsed() >= LIVE_SPEND_EVERY {
+                            last_look = Instant::now();
+                            let seen = Self::db_cost(&session_db, &effective_model);
+                            all_sessions = all_sessions.max(seen.unwrap_or(0.0));
+                            let max_budget = limits.max_budget_usd.unwrap_or(f64::MAX);
+                            if all_sessions > max_budget {
+                                let msg = format!(
+                                    "budget ${max_budget:.2} exceeded: ${all_sessions:.4} with helper agents"
+                                );
+                                let _ = tx.send(format!("[COST] {msg}"));
+                                *limit_msg.lock().unwrap() = Some(msg);
+                                limit_hit.store(true, Ordering::SeqCst);
+                                running.store(false, Ordering::SeqCst);
+                                let _ = Command::new("docker")
+                                    .args(["rm", "-f", &container_name])
+                                    .output();
+                                break None;
+                            }
+                        }
                         // Campaign cap headroom: the compute floor grows
                         // between calls, so check it in the wait loop rather
                         // than only on a step event (round-17 P0).
@@ -1688,7 +1726,7 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                             let total = st.prompt_tokens + st.completion_tokens + st.cached_tokens;
                             if let Some(msg) = crate::sandbox::agent::cap_headroom_reason(
                                 max_eff,
-                                *spent.lock().unwrap(),
+                                spent.lock().unwrap().max(all_sessions),
                                 elapsed,
                                 total,
                                 st.cached_tokens,
@@ -1721,17 +1759,17 @@ impl crate::sandbox::AgentRunner for OpenCodeRunner {
                 .args(["rm", "-f", &container_name])
                 .output();
             // R84 F1: after every attempt and resume, add the calls the
-            // step events missed (the end-of-run summary call). The
-            // budget above stays on the events during the run; the
-            // reconciled stats are what the phase records and scores.
+            // step events missed (the end-of-run summary call, and the
+            // helper agents' calls, which the budget above has counted
+            // since round 160); the reconciled stats are what the phase
+            // records and scores.
             {
-                let db_path = run_dirs.data.join("opencode.db");
                 let mut reconcile_log = |line: String| {
                     let _ = retry_tx.send(line);
                 };
                 let mut stats_guard = stats.lock().unwrap();
                 Self::reconcile_db_usage(
-                    &db_path,
+                    &session_db,
                     &mut stats_guard,
                     &effective_model,
                     &mut reconcile_log,
