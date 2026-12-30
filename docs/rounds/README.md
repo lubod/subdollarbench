@@ -161,3 +161,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [159](159.md) | sdb-os's proofs run in lanes, and all of them belong to `ready` | merged |
 | [160](160.md) | A ticket's money counts its helper agents, and a phase stays out of peak hours | merged |
 | [161](161.md) | Finished sdb-os careers can go on into a fifth phase | open |
+| [162](162.md) | sdb-os, tickets 21 and 22: threads, and copies that share memory | open |
