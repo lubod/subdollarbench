@@ -359,11 +359,13 @@ impl Lab {
                 }
                 if let Some(cut) = case.disk.as_ref().and_then(|d| d.cut.as_ref()) {
                     cuts.push_str(&format!(
-                        "{ticket}-{c} {} {} {} {}\n",
+                        "{ticket}-{c} {} {} {} {}{}{}\n",
                         u8::from(cut.early),
                         cut.after,
                         cut.place,
-                        cut.eighths
+                        cut.eighths,
+                        if case.counted.is_empty() { "" } else { "\t" },
+                        case.counted
                     ));
                 }
                 if let Some(d) = case.disk.as_ref().filter(|d| !d.kept) {

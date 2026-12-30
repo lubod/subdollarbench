@@ -260,14 +260,14 @@ impl Exam {
                 continue;
             }
             let mut error = None;
-            // Ticket 16: how the files may be at the next start; `None` after a
+            // Tickets 16 and 26: how the files may be at the next start; `None` after a
             // boot that failed.
             let mut before: Option<Vec<String>> = None;
             let mut power = String::new();
             for (c, case) in cs.iter().enumerate() {
                 let Some(boot) = &boots[t][c] else { continue };
                 let (answer, disk) = (&answers[t][c], case.disk.as_ref());
-                let verdict = if *ticket != 16 {
+                let verdict = if !matches!(*ticket, 16 | 26) {
                     cases::judge(case, answer, &boot.serial, &boot.ended)
                 } else if disk.is_some_and(|d| d.kept) && before.is_none() {
                     continue;
@@ -279,7 +279,12 @@ impl Exam {
                         cases::power(how)
                             .map_or(String::new(), |p| format!("\n  in the boot before, {p}")),
                     );
-                    cases::judge_cut(case, &answer[0], &boot.serial, how, known.as_deref())
+                    let verdict = if *ticket == 16 {
+                        cases::judge_cut(case, &answer[0], &boot.serial, how, known.as_deref())
+                    } else {
+                        sql::judge(case, answer, &boot.serial, how, known.as_deref())
+                    };
+                    verdict
                         .map(|next| before = Some(next))
                         .map_err(|e| format!("{e}{last}"))
                 };

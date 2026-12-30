@@ -721,7 +721,8 @@ fn step() -> bool { let s = find("init").expect("no init"); unsafe {
         Some(c @ ("run" | "server" | "keep")) => { SERVERS = (c != "run", c == "keep"); WAITING = line.trim_start().strip_prefix(c).unwrap_or("") } Some("together") => for n in w { start(n, false, false) }, Some(c) => { say!("init: unknown command {}", c); } } } true }
 fn ready() { unsafe { asm!("csrw stvec, {}", "csrs sie, {}", "csrc sstatus, {}", in(reg) trap as usize, in(reg) 0x220usize, in(reg) 0x100usize); COUNT += 1 } }
 /// The processors that the first one started; `wfi` lets them wait for work.
-#[no_mangle] extern "C" fn joined(h: usize) -> ! { lock(h); ready(); tick(); next() }
+/// The firmware clears what may interrupt a processor when it starts it.
+#[no_mangle] extern "C" fn joined(h: usize) -> ! { lock(h); ready(); if h == 0 { for (a, v) in [(0x2080, 6), (0x20_1000, 0)] { poke(PLIC - DEVICES + a, v) } } tick(); next() }
 #[no_mangle] extern "C" fn kmain(h: usize) -> ! { let _ = RAM_END; lock(h); ready();
     unsafe { OPEN[0].kind = Kind::Console } for (a, v) in [(4, 1), (8, 1), (0x2080, 6), (0x20_1000, 0)] { poke(PLIC - DEVICES + a, v) } unsafe { KERNEL = space().unwrap(); asm!("csrw satp, {}", "sfence.vma", in(reg) 8usize << 60 | KERNEL >> 12) } say!("sdb-os: ready"); tick();
     // Those that do not exist give an error.

@@ -2,9 +2,10 @@
 //! runs: whatever they print is the same on every machine that calculates and keeps files as
 //! Linux does. One row of a result is one line, `NAME: a|b|c`.
 
-use super::cases::{Case, Disk, Order, Server};
+use super::cases::{Answer, Case, Cut, Disk, Order, Server, READY};
 use super::hard::{Hard, Names};
 use super::programs::{Program, Rng, Step};
+use std::collections::BTreeMap;
 
 /// The text of a program that is SQLite itself (`lab/drive.py`, `Dockerfile.os`).
 pub const SQLITE: &str = "// SQLite\n";
@@ -19,6 +20,8 @@ pub struct Book {
     made: u64,
     /// Whether it has the tables that several programs change at the same time.
     counted: bool,
+    /// Ticket 26: the file that a program of the boot before worked in: name, rounds, values.
+    steady: Option<(String, u64, u64)>,
 }
 
 fn few(rng: &mut Rng) -> u64 {
@@ -61,6 +64,7 @@ impl Book {
             items: 0,
             made: 0,
             counted: false,
+            steady: None,
         }
     }
 
@@ -207,6 +211,342 @@ impl Book {
     pub fn total(&self, rng: &mut Rng) -> String {
         format!("--db {}\nselect who, count(*), sum(n), sum(r) from tally group by who order by who;\nselect * from sums order by id;\nselect (select sum(n) from tally) = (select n from sums where id = 1), (select sum(r) from tally) = (select r from sums where id = 1);\n{}\npragma integrity_check;\n", self.name, alone(rng))
     }
+
+    /// Ticket 26: the first script. One transaction changes a row of `sums`, all rows of
+    /// `wide`, which are on several pages, and adds one to `tally`.
+    fn begin(&mut self, rng: &mut Rng) -> String {
+        self.items = rng.range(300, 700);
+        // `wide` has 5 to 8 pages, whatever their size: a transaction makes some 150 writes.
+        let (page, pad) = (rng.pick(&[512, 1024, 4096]), rng.range(60, 120));
+        format!(
+            "--db {}\npragma page_size={};\nbegin;\n\
+             create table items(id integer primary key, a int, b text, c real);\n\
+             create table log(k text primary key, n int, w real) without rowid;\n\
+             create table tally(who text, i int, n int, r real);\n\
+             create table sums(id integer primary key, n int, r real);\n\
+             create table wide(id integer primary key, n int, pad text);\n\
+             with recursive n(i) as (values(1) union all select i + 1 from n where i < {}) insert into items select i, i * 7919 % 499, 'row ' || (i * 31 % 977), i / 7.0 from n;\n\
+             insert into log select 'k' || id, id, c * 1.5 from items where id <= 90;\n\
+             insert into sums values(1, 0, 0.0), (2, 100, 0.5);\n\
+             insert into wide select id, 0, hex(zeroblob({})) from items where id <= {};\n\
+             commit;\nselect 'ready';\n",
+            self.name,
+            page,
+            self.items,
+            pad,
+            rng.range(5, 8) * page / (2 * pad),
+        )
+    }
+
+    /// Ticket 26: transactions one after the other, and a line as soon as one is done.
+    fn note(&self, rng: &mut Rng, who: &str, times: u64) -> String {
+        // The calls of these two may be done twice, when a server is killed.
+        let mode = rng.pick(&["truncate", "persist"]);
+        let mut s = format!(
+            "--db {}\npragma busy_timeout=60000;\npragma journal_mode={mode};\n",
+            self.name
+        );
+        for i in 1..=times {
+            let (n, r) = (rng.range(1, 99), rng.range(1, 64));
+            s.push_str(&format!("begin immediate; insert into tally values('{who}', {i}, {n}, {r} / 64.0); update sums set n = n + {n}, r = r + {r} / 64.0 where id = 1; update wide set n = n + 1; update sums set n = n - {n} where id = 2; commit; {DONE} {i};\n"));
+        }
+        s
+    }
+
+    /// Ticket 26: questions beside them, about what nobody changes.
+    fn read(&self, rng: &mut Rng) -> String {
+        let mut s = format!("--db {}\npragma busy_timeout=60000;\n", self.name);
+        for i in 0..rng.range(4, 6) {
+            let line = match i % 2 {
+                0 => self.ask(rng),
+                _ => picture(rng),
+            };
+            // The number of pages is no question for now.
+            s.push_str(line.split(" pragma page_count").next().unwrap_or(""));
+            s.push('\n');
+        }
+        s
+    }
+
+    /// Ticket 26: whether every transaction is there whole or not at all; and how many of
+    /// whom, which [`judge`] compares with what they said.
+    fn check(&self, rng: &mut Rng) -> String {
+        format!(
+            "--db {}\npragma integrity_check;\n\
+             select count(distinct n), max(n) = (select count(*) from tally) from wide;\n\
+             select s.n = (select coalesce(sum(n), 0) from tally), s.r = (select total(r) from tally), s.n + t.n from sums s, sums t where s.id = 1 and t.id = 2;\n\
+             select count(*) from (select 1 from tally group by who having max(i) <> count(*) or min(i) <> 1);\n\
+             {HAS}, who, count(*) from tally group by who order by who;\n{}\n",
+            self.name,
+            alone(rng)
+        )
+    }
+}
+
+const DONE: &str = "select 'done',";
+/// What such a line has in it.
+const SAYS: &str = ": done|";
+const HAS: &str = "select 'has'";
+
+/// What a program of ticket 26 is there for.
+enum Role {
+    /// It does so many transactions.
+    Notes(u64),
+    /// It says how many are there.
+    Checks,
+    Other,
+}
+
+fn role(p: &Program) -> Role {
+    let text = script_of(p);
+    match text.matches(DONE).count() {
+        0 if text.contains(HAS) => Role::Checks,
+        0 => Role::Other,
+        n => Role::Notes(n as u64),
+    }
+}
+
+/// Ticket 26. Like `cases::judge`, but how many transactions a check finds depends on when
+/// the power went: each one that was said to be done, and at most one more of each program.
+/// `before`: "NAME LOW HIGH" for each program of the boots before on this disk. Returns the
+/// same for the next one.
+pub fn judge(
+    case: &Case,
+    answers: &[Answer],
+    serial: &[u8],
+    ended: &str,
+    before: Option<&[String]>,
+) -> Result<Vec<String>, String> {
+    use super::cases::{blame, judge as compare};
+    let mut known: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for line in before.unwrap_or_default() {
+        let mut w = line.split(' ');
+        let who = w.next().unwrap_or_default().to_string();
+        let mut n = || w.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        known.insert(who, (n(), n()));
+    }
+    let cut = ended.starts_with("cut");
+    let text = String::from_utf8_lossy(serial).replace("\r\n", "\n");
+    let ready = format!("{READY}\n");
+    let from = text.find(&ready).map_or(text.len(), |at| at + ready.len());
+    // A line that the power cut off says nothing.
+    let to = text.rfind('\n').map_or(from, |at| (at + 1).max(from));
+    let lines: Vec<&str> = text[from..to].lines().collect();
+    let own = |p: &Program| -> Vec<&str> {
+        let (says, ends) = (format!("{}: ", p.name), format!("[{}] ", p.name));
+        let mine = |l: &&&str| l.starts_with(&says) || l.starts_with(&ends);
+        lines.iter().filter(mine).copied().collect()
+    };
+    let found = |p: &Program, l: &str| -> Option<(String, u64)> {
+        let l = l.strip_prefix(&format!("{}: has|", p.name))?;
+        let (who, n) = l.split_once('|')?;
+        Some((who.to_string(), n.parse().ok()?))
+    };
+    // What the others print is Linux's, whenever the power went.
+    let mut want = answers.to_vec();
+    let mut counts: Vec<&str> = Vec::new();
+    for (p, a) in case.programs.iter().zip(&mut want) {
+        let mine = own(p);
+        let over = mine.iter().any(|l| l.starts_with('['));
+        match role(p) {
+            Role::Other => {}
+            Role::Notes(all) => {
+                let done = mine.iter().filter(|l| l.contains(SAYS)).count() as u64;
+                let most = if over { done } else { (done + 1).min(all) };
+                known.insert(p.name.clone(), (done, most));
+            }
+            Role::Checks => {
+                let text = String::from_utf8_lossy(&a.output).into_owned();
+                let kept = text
+                    .split_inclusive('\n')
+                    .filter(|l| found(p, l.trim_end()).is_none());
+                a.output = kept.collect::<String>().into_bytes();
+                let has: Vec<(&str, (String, u64))> = mine
+                    .iter()
+                    .filter_map(|l| Some((*l, found(p, l)?)))
+                    .collect();
+                counts.extend(has.iter().map(|h| h.0));
+                if !over {
+                    continue;
+                }
+                let has: BTreeMap<String, u64> = has.into_iter().map(|h| h.1).collect();
+                for (who, (low, high)) in &mut known {
+                    let n = has.get(who).copied().unwrap_or(0);
+                    if n < *low || n > *high {
+                        let much = if low == high {
+                            format!("{low}")
+                        } else {
+                            format!("{low} or {high}")
+                        };
+                        return Err(format!(
+                            "the database has {n} transactions of {who}, which said that {low} were done: expected {much}\n{}",
+                            blame(case, &format!("{}: ", p.name))
+                        ));
+                    }
+                    (*low, *high) = (n, n);
+                }
+                if let Some(who) = has.keys().find(|w| !known.contains_key(*w)) {
+                    return Err(format!(
+                        "the database has transactions of {who}, which never ran\n{}",
+                        blame(case, &format!("{}: ", p.name))
+                    ));
+                }
+            }
+        }
+    }
+    let next = known
+        .iter()
+        .map(|(who, (low, high))| format!("{who} {low} {high}"))
+        .collect();
+    if !cut {
+        let rest: String = text
+            .split_inclusive('\n')
+            .filter(|l| !counts.contains(&l.trim_end_matches('\n')))
+            .collect();
+        return compare(case, &want, rest.as_bytes(), ended).map(|()| next);
+    }
+    for (p, a) in case.programs.iter().zip(&want) {
+        let all = format!(
+            "{}[{}] {}",
+            String::from_utf8_lossy(&a.output),
+            p.name,
+            a.end
+        );
+        let all: Vec<&str> = all.lines().collect();
+        let mine: Vec<&str> = own(p).into_iter().filter(|l| !counts.contains(l)).collect();
+        if let Some(i) = (0..mine.len()).find(|&i| all.get(i) != Some(&mine[i])) {
+            return Err(format!(
+                "line {} of {} differs\n  expected: {}\n  got:      {}\n{}",
+                i + 1,
+                p.name,
+                all.get(i).unwrap_or(&"(nothing)"),
+                mine[i],
+                blame(case, mine[i])
+            ));
+        }
+    }
+    Ok(next)
+}
+
+/// The boots of ticket 26: four processors, `files` and `disk` are killed while several
+/// SQLites change one database, and in two of three boots the power goes.
+pub fn whole(seed: &str, n: usize) -> Case {
+    let first = n / 3 * 3;
+    let row = &mut Rng::new(seed, 26, 1000 + first);
+    let mut names = Names::default();
+    let mut book = Book::new(names.fresh(row));
+    (first..=n)
+        .map(|m| storm(seed, m, &mut names, &mut book))
+        .last()
+        .expect("one boot at the least")
+}
+
+fn storm(seed: &str, n: usize, names: &mut Names, book: &mut Book) -> Case {
+    let rng = &mut Rng::new(seed, 26, n);
+    let begins = n.is_multiple_of(3);
+    let mut early = vec![program(names, rng, |rng, _| match begins {
+        true => book.begin(rng),
+        false => book.check(rng),
+    })];
+    let writers = rng.range(2, 3);
+    let mut times = 0;
+    let mut all: Vec<Program> = (0..writers)
+        .map(|_| {
+            let each = rng.range(12, 40 / writers + 5);
+            times += each;
+            program(names, rng, |rng, who| book.note(rng, who, each))
+        })
+        .collect();
+    all.push(program(names, rng, |rng, _| book.read(rng)));
+    // Beside them, the calls that a SQLite makes too seldom to be hit by every kill.
+    // And floating-point registers in use on every processor, before and after.
+    let mut reals = || {
+        Step::Hard(Hard::Reals {
+            k: rng.range(3, 5),
+            rounds: rng.range(4, 8) * 1_000_000,
+            v: rng.draw() >> 8,
+        })
+    };
+    let (one, two) = (reals(), reals());
+    let (file, rounds, v) = (names.fresh(rng), rng.range(60, 90), rng.draw() >> 8);
+    let mut steady = vec![one];
+    // What the power left of the last boot's file; then a new one.
+    if let Some((name, rounds, v)) = book.steady.take().filter(|_| !begins) {
+        steady.push(Step::Hard(Hard::Left { name, rounds, v }));
+    }
+    book.steady = Some((file.clone(), rounds, v));
+    let name = file.clone();
+    steady.push(Step::Hard(Hard::Steady { name, rounds, v }));
+    steady.extend([two, super::cases::exit(rng)]);
+    all.push(Program::new(names.fresh(rng), steady, rng));
+    let mut late = Vec::new();
+    if n % 3 == 2 {
+        late.push(program(names, rng, |rng, _| book.check(rng)));
+    }
+    let scripts = early.iter().chain(&all).chain(&late);
+    let files: Vec<(String, String)> = scripts
+        .filter(|p| !script_of(p).is_empty())
+        .map(|p| (format!("{}.sql", p.name), script_of(p).to_string()))
+        .chain([(file, String::new())])
+        .collect();
+    let written = files.len() as u64;
+    let writer = vec![Step::Hard(Hard::Scribe { files }), super::cases::exit(rng)];
+    let writer = Program::new(names.fresh(rng), writer, rng);
+    // Who ends the servers, and when: `kill` after so many microseconds.
+    let strikes = (0..rng.range(6, 14))
+        .map(|_| (rng.pick(&[2, 2, 3]), rng.range(1000, 40_000)))
+        .collect();
+    let killer = vec![Step::Strikes(strikes), super::cases::exit(rng)];
+    all.push(Program::new(names.fresh(rng), killer, rng));
+    let said = |ps: &[Program]| {
+        ps.iter()
+            .map(|p| p.name.clone())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut init = format!(
+        "keep disk files\nrun {} {}\ntogether {}\n",
+        writer.name,
+        said(&early),
+        said(&all)
+    );
+    if !late.is_empty() {
+        init.push_str(&format!("run {}\n", said(&late)));
+    }
+    // Sometimes while the first check puts the database in order again.
+    let (after, counted) = match rng.range(0, 3) {
+        0 if !begins => (written, ""),
+        _ => (rng.range(1, times - writers), SAYS),
+    };
+    let cut = Cut {
+        early: false,
+        after,
+        place: rng.range(0, 148).min(99) + rng.pick(&[0, 100, 100]),
+        // Mostly a part of it: a request has two sectors at the least.
+        eighths: rng.pick(&[0, 4, 5, 6, 7, 7]),
+    };
+    let mut programs = vec![writer];
+    programs.append(&mut early);
+    programs.append(&mut all);
+    programs.append(&mut late);
+    Case {
+        init,
+        programs,
+        files: Vec::new(),
+        order: Order::Free,
+        server: Some(Server::Own),
+        disk: Some(Disk {
+            sectors: 16_384,
+            base: 0,
+            ours: n / 3 == 1,
+            kept: !begins,
+            compared: false,
+            cut: (n % 3 != 2).then_some(cut),
+        }),
+        cores: 4,
+        screen: None,
+        counted,
+    }
 }
 
 /// A program that is SQLite, with its script.
@@ -215,7 +555,7 @@ fn program(
     rng: &mut Rng,
     text: impl FnOnce(&mut Rng, &str) -> String,
 ) -> Program {
-    let name = names.new(rng);
+    let name = names.fresh(rng);
     let text = text(rng, &name);
     Program {
         steps: vec![Step::Hard(Hard::Sql { text })],
@@ -242,26 +582,26 @@ fn calls(rng: &mut Rng, names: &mut Names, kind: u64) -> Hard {
             v,
         },
         3 => Hard::Sizes {
-            name: names.new(rng),
+            name: names.fresh(rng),
             len: rng.range(9000, 30_000),
             v,
         },
         4 => Hard::Pieces {
-            name: names.new(rng),
+            name: names.fresh(rng),
             v,
         },
         5 => Hard::Folder {
-            name: names.new(rng),
+            name: names.fresh(rng),
             v,
         },
         6 => Hard::Locks {
-            name: names.new(rng),
+            name: names.fresh(rng),
             k: 1,
             n: rng.range(90, 140),
             v,
         },
         _ => Hard::Locks {
-            name: names.new(rng),
+            name: names.fresh(rng),
             k: 2,
             n: rng.range(90, 140),
             v,
@@ -276,7 +616,7 @@ pub fn case(seed: &str, n: usize) -> Case {
     let mut kinds: Vec<u64> = (0..16).collect();
     row.shuffle(&mut kinds);
     let mut names = Names::default();
-    let mut books: Vec<Book> = (0..3).map(|_| Book::new(names.new(row))).collect();
+    let mut books: Vec<Book> = (0..3).map(|_| Book::new(names.fresh(row))).collect();
     // The boots before this one have changed the databases.
     (first..=n)
         .map(|m| boot(seed, m, &mut names, &mut books, &kinds[2 * m..2 * m + 2]))
@@ -342,7 +682,7 @@ fn boot(seed: &str, n: usize, names: &mut Names, books: &mut [Book], kinds: &[u6
         steps.push(Step::Hard(calls(rng, names, *kind)));
     }
     steps.push(super::cases::exit(rng));
-    let writer = Program::new(names.new(rng), steps, rng);
+    let writer = Program::new(names.fresh(rng), steps, rng);
     let mut init = format!("server disk files\nrun {}\n", writer.name);
     let order = if lines.iter().any(|l| l.0) {
         Order::Free
@@ -366,12 +706,13 @@ fn boot(seed: &str, n: usize, names: &mut Names, books: &mut [Book], kinds: &[u6
             sectors: 16_384,
             base: 0,
             ours: matches!(n, 3..=5),
-            kept: n % 3 > 0,
+            kept: !n.is_multiple_of(3),
             compared: false,
             cut: None,
         }),
         cores: 1,
         screen: None,
+        counted: "",
     }
 }
 
