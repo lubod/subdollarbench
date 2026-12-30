@@ -159,4 +159,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [157](157.md) | sdb-os, tickets 18 and 19: hostile programs, and four processors | merged |
 | [158](158.md) | sdb-os, ticket 20: a 3D game | merged |
 | [159](159.md) | sdb-os's proofs run in lanes, and all of them belong to `ready` | merged |
-| [160](160.md) | A ticket's money counts its helper agents, and a phase stays out of peak hours | draft |
+| [160](160.md) | A ticket's money counts its helper agents, and a phase stays out of peak hours | open |
