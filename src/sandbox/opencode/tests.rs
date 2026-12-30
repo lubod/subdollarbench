@@ -1177,6 +1177,7 @@ fn r90_m4_in_flight_call_is_billed() {
         start_offset: 0,
         url: String::new(),
         stale: Vec::new(),
+        _alive: None,
     };
     let writer = {
         let log = sim_log.clone();
@@ -2873,6 +2874,83 @@ fn r90_m4_inspect_blip_is_not_a_death() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// R161 E3: a harness that is killed takes its agent's way to the provider
+/// with it; while it lives, a busy one too, the way stays open. The harness is
+/// a process of its own here (the driver below), killed with SIGKILL.
+#[test]
+fn r161_e3_an_agent_ends_with_its_harness() {
+    let _env = r85_env_lock();
+    let base = r79_temp_dir("r161-e3");
+    let id = format!("r161-e3-{}", std::process::id());
+    let mgr = crate::sandbox::docker::SandboxManager::with_id(&id);
+    std::env::set_var("SDB_EGRESS_FILTER", "1");
+    mgr.ensure_network().expect("the run network");
+    let mut harness = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "sandbox::opencode::tests::r161_e3_driver"])
+        .env("SDB_R161_NET", mgr.network_name())
+        .env(WORK_ENV, &base)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("start the harness");
+    let running = || {
+        let out = std::process::Command::new("docker")
+            .args([
+                "inspect",
+                "-f",
+                "{{.State.Running}}",
+                &mgr.egress_proxy_name(),
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim() == "true"
+    };
+    let up = Instant::now();
+    while !base.join("up").exists() && up.elapsed() < Duration::from_secs(40) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let started = base.join("up").exists() && running();
+    // Longer than a dead one is given (3 s old, seen three times).
+    std::thread::sleep(Duration::from_secs(10));
+    let kept = running();
+    harness.kill().unwrap();
+    harness.wait().unwrap();
+    let dead = Instant::now();
+    while running() && dead.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let gone = !running();
+    let logs = std::process::Command::new("docker")
+        .args(["logs", &mgr.egress_proxy_name()])
+        .output()
+        .unwrap();
+    std::env::remove_var("SDB_EGRESS_FILTER");
+    mgr.cleanup();
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(started, "the sidecar did not start");
+    assert!(kept, "the sidecar ended while its harness was alive");
+    assert!(
+        gone,
+        "an agent could still spend 30 s after its harness was killed"
+    );
+    let logs = String::from_utf8_lossy(&logs.stderr).to_string();
+    assert!(
+        logs.contains("the harness is gone: no more calls"),
+        "{logs}"
+    );
+}
+
+/// The harness of `r161_e3_an_agent_ends_with_its_harness`.
+#[test]
+fn r161_e3_driver() {
+    let Ok(net) = std::env::var("SDB_R161_NET") else {
+        return;
+    };
+    let work = PathBuf::from(std::env::var(WORK_ENV).expect("work"));
+    let _proxy = BillingProxy::start(Some(&net), &work, "http://127.0.0.1:9").expect("the sidecar");
+    std::fs::write(work.join("up"), "").unwrap();
+    std::thread::sleep(Duration::from_secs(120));
+}
+
 /// The child entry of `r90_m4_inspect_blip_is_not_a_death`.
 #[test]
 fn r90_m4_inspect_driver() {
@@ -2892,6 +2970,7 @@ fn r90_m4_inspect_driver() {
         start_offset: 0,
         url: String::new(),
         stale: Vec::new(),
+        _alive: None,
     };
     assert!(
         !proxy.exited(),
@@ -2904,6 +2983,7 @@ fn r90_m4_inspect_driver() {
         start_offset: 0,
         url: String::new(),
         stale: Vec::new(),
+        _alive: None,
     };
     assert!(dead.exited(), "a running=false inspect is a death");
     std::env::set_var("SDB_COVTEST_SCENARIO", "inspect_removed");
@@ -2913,6 +2993,7 @@ fn r90_m4_inspect_driver() {
         start_offset: 0,
         url: String::new(),
         stale: Vec::new(),
+        _alive: None,
     };
     assert!(removed.exited(), "a removed sidecar is a death");
     println!("inspect blip scenarios passed");
