@@ -194,6 +194,12 @@ pub struct CampaignSpec {
     /// field is missing (sdb-sql, whose rules are frozen).
     #[serde(default)]
     pub leftover_retry: bool,
+    /// R160 M3: a phase starts no ticket once the provider's bill is over
+    /// this. The cap counts the list price, and a provider may charge more
+    /// (peak hours). The launcher sets it (`SDB_BILL_CAP_USD`); none for
+    /// sdb-sql, whose rules are frozen.
+    #[serde(default)]
+    pub bill_cap_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -2334,6 +2340,7 @@ fn live_rollup_stub_at_with(
         over_budget: false,
         cap_reached: false,
         over_wall: false,
+        over_bill: false,
         rules_version: crate::report::rules::RULES_VERSION.to_string(),
         sqlite_version: Some(crate::report::rules::sqlite_version().to_string()),
         cap_price_basis: Some(crate::report::rules::CAP_PRICE_BASIS.to_string()),
@@ -2869,6 +2876,10 @@ pub struct CampaignRollup {
     /// Optional wall-clock cap reached before the ladder finished.
     #[serde(default)]
     pub over_wall: bool,
+    /// R160 M3: the phase stopped at the limit of its bill. The tickets it
+    /// left are not the model's failures.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over_bill: bool,
     /// The grading rule set this cell was measured under (cells from
     /// different versions never rank on one board).
     #[serde(default)]
@@ -3466,6 +3477,7 @@ where
         over_budget: false,
         cap_reached: false,
         over_wall: false,
+        over_bill: false,
         rules_version: rules_version_of(&lc.spec.task).to_string(),
         sqlite_version: (lc.spec.task == "sql")
             .then(|| crate::report::rules::sqlite_version().to_string()),
@@ -3514,7 +3526,9 @@ where
     if let Some(phase) = phase {
         let slots = CATCH_UP_SLOTS.max(replay_left.len());
         for _slot in 0..slots {
-            if !cap_allows(opts.budget_usd, total_cost, largest_call_usd) {
+            if !cap_allows(opts.budget_usd, total_cost, largest_call_usd)
+                || bill_reached(&lc.spec, &rollup)
+            {
                 break;
             }
             let targets = if replay_mode {
@@ -3719,10 +3733,12 @@ where
         };
         let over_wall_now =
             wall_too_late(wall_start.elapsed(), opts.wall_min, rollup.grading_wait_s);
-        if over_budget_now || floor_now || over_wall_now {
+        let over_bill_now = bill_reached(&lc.spec, &rollup);
+        if over_budget_now || floor_now || over_wall_now || over_bill_now {
             rollup.over_budget |= over_budget_now;
             rollup.cap_reached |= floor_now && !over_budget_now;
             rollup.over_wall |= over_wall_now;
+            rollup.over_bill |= over_bill_now;
             // R89 F7: the tickets the stop leaves unrun are recorded as
             // not reached, so a later phase catches them up instead of
             // skipping everything that needs them for the rest of the
@@ -4021,7 +4037,10 @@ where
         let Some((stage, weight)) = leftover_next(&stage_list, &outcomes, &tried) else {
             break;
         };
-        if !cap_allows(opts.budget_usd, total_cost, largest_call_usd)
+        // A lost ticket's second try is an extra: without it the phase is
+        // complete, so the bill's limit is no flag here.
+        if bill_reached(&lc.spec, &rollup)
+            || !cap_allows(opts.budget_usd, total_cost, largest_call_usd)
             || wall_too_late(wall_start.elapsed(), opts.wall_min, rollup.grading_wait_s)
         {
             break;
@@ -4157,6 +4176,12 @@ where
     rollup.finished_at = chrono::Utc::now().to_rfc3339();
     rollup.billed_usd = rollup.stages.iter().map(|r| r.billed_usd).sum();
     Ok(rollup)
+}
+
+/// R160 M3: the provider has charged more than the phase may cost.
+fn bill_reached(spec: &CampaignSpec, rollup: &CampaignRollup) -> bool {
+    let billed: f64 = rollup.stages.iter().map(|r| r.billed_usd).sum();
+    spec.bill_cap_usd.is_some_and(|cap| billed > cap)
 }
 
 /// Round-14 N2: record why the ladder stopped on a harness fault and settle

@@ -367,6 +367,9 @@ if [[ "$REHEARSAL" != "1" ]]; then
     [[ "$SMOKE" == "1" ]] && EFFORT_SOFT=(--soft)
     "$ROOT/scripts/effort-check.sh" "$MODEL" "$EFFORT" "${EFFORT_SOFT[@]}" || exit 1
     peak_gate "$MODEL" || exit 1
+    # R160 M3: the cap counts the list price; this one counts the bill. Not
+    # for sdb-sql, whose rules are frozen.
+    [[ "$CAMPAIGN" == sdb-sql ]] || export SDB_BILL_CAP_USD="${SDB_BILL_CAP_USD:-1.25}"
 fi
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
@@ -503,6 +506,7 @@ d = {
     "points": 0.0,
     "over_budget": False,
     "over_wall": False,
+    "over_bill": False,
     "harness_fault": None,
     "infra_error": False,
     "wall_stop": False,
@@ -530,10 +534,11 @@ if m:
             points=float(r.get("points") or 0.0),
             over_budget=bool(r.get("over_budget")),
             over_wall=bool(r.get("over_wall")),
+            over_bill=bool(r.get("over_bill")),
             harness_fault=r.get("harness_fault"),
             infra_error=any(s.get("status") == "fault" for s in r.get("stages", [])),
             wall_stop=bool(r.get("over_wall")),
-            phase_complete=not r.get("harness_fault") and not r.get("over_wall"),
+            phase_complete=not (r.get("harness_fault") or r.get("over_wall") or r.get("over_bill")),
             rehearsal=bool(r.get("rehearsal")),
             smoke=bool(r.get("smoke")),
             error=None,
