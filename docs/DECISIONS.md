@@ -1597,3 +1597,30 @@ at list price, $23.76 in all.
 - **The agents' containers went on for 33 s without a meter**, until the reviewer stopped them
   (R160-5, next: an agent must not outlive the program that counts its money).
 - Phase 3 again, for each of the three, needs the operator's word.
+
+## 74. sdb-os gets a fifth phase with six harder tickets (2026-12-30)
+
+Operator, 2026-12-30: "sdb-os looks OK for the models, prepare a plan to make it harder"
+(in Slovak), then "plan s ami pozdava" to the plan.
+
+- **Tickets 0-20 stay.** Phase 5 adds: 21 threads that wait with `futex`; 22 memory on first
+  use and copies that share pages; 23 signals; 24 more memory than the machine has, on the
+  disk; 25 an unchanged SQLite, built for Linux; 26 SQLite on four processors through power
+  cuts and a killed server. 21-25 do not need ticket 19.
+- **Careers of `os.2` may go on into phase 5** (round 161 E1). This is an exception from
+  "a bump restarts careers at phase 1", only when the older tickets are proved unchanged.
+- **Points by phase:** 1, 2, 3, 4 and 5 a ticket, 82 in all.
+- **Speed** (instructions per message, copy and file read) is shown beside the points and
+  does not count, because the models of #72 and #73 were not told.
+- **Rounds:** 161 the way into phase 5; 162-164 two tickets each, with the reference kernel
+  and kernels that must fail; 165 speed. Then the 20-pass check and a rehearsal.
+- **Paid, on its own word:** phase 5 after career 1 of the three models, at most $2.97, then
+  after careers 2 and 3, at most $5.94.
+- **Aim:** the best model wins 60-80 % of phase 5. A ticket that all or none of them win is
+  changed before careers 2 and 3.
+- **Left out:** fewer hints or harder checks in old tickets (all nine careers again, up to
+  $44.55), less money a phase (it measures thrift), a network with TCP (too much for one
+  ticket).
+- **Tried ($0):** SQLite 3.46.0, the version that grades sdb-sql, builds unchanged as a static
+  RISC-V program of 0.9 MB that keeps ticket 1's rules for programs. A small transaction
+  makes 20 different Linux calls.
