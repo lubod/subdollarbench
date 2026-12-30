@@ -6,6 +6,9 @@
 Follows each career back through `chain_from`, takes the best result of every ticket, and
 counts it as often as its phase says (`points` in campaigns/sdb-os/campaign.json). The cells'
 own records are only read. A career that ended before a phase is counted without it.
+
+R165 V2: under it, how many instructions its last kernel needs for a few things, when
+scripts/os-speed.sh has measured them. They do not count.
 """
 import argparse
 import json
@@ -37,6 +40,16 @@ def points(spec, cells):
     return round(won, 2), sum(count.values()), best
 
 
+def speed(runs, cell):
+    """The figures of a career's last kernel, one line each; none when nobody measured them."""
+    file = runs / "os-speed" / f"{cell}.json"
+    if not file.exists():
+        return []
+    figures = json.loads(file.read_text())
+    lines = [f"    {n:>12,}  {what}" if n is not None else f"    {'-':>12}  {what}" for what, n in figures.items()]
+    return ["  instructions (does not count):", *lines]
+
+
 def main():
     ask = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ask.add_argument("--runs", type=pathlib.Path, default=ROOT / "runs")
@@ -50,6 +63,8 @@ def main():
         lost = " ".join(f"{t}:{v:g}" for t, v in sorted(best.items()) if v < 1)
         bill = sum(c.get("billed_usd") or 0 for c in cells)
         print(f"{cells[0]['model']} {won:g} of {most:g}, billed ${bill:.2f}, not won in full: {lost or 'none'}")
+        for line in speed(args.runs, cell):
+            print(line)
 
 
 if __name__ == "__main__":

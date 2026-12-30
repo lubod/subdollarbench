@@ -3365,6 +3365,46 @@ fn r161_e2_points_by_phase() {
     assert_eq!(text, want);
 }
 
+/// R165 V2: the figures of speed stand under a career's points and change none.
+#[test]
+fn r165_v2_speed_does_not_count() {
+    let runs = std::env::temp_dir().join(format!("r165-v2-{}", std::process::id()));
+    let cell = serde_json::json!({"model": "m", "phase": 1, "billed_usd": 0.25,
+        "stages": [{"id": 0, "points": 1.0}, {"id": 1, "points": 0.5}]});
+    std::fs::create_dir_all(runs.join("one")).unwrap();
+    std::fs::write(runs.join("one/campaign.json"), cell.to_string()).unwrap();
+    let report = || {
+        let script = crate::config::get_repo_root().join("scripts/os-points.py");
+        let out = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(script)
+            .arg("--runs")
+            .arg(&runs)
+            .arg("one")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let before = report();
+    assert!(before.starts_with("m 1.5 of 5, billed $0.25"), "{before}");
+    std::fs::create_dir_all(runs.join("os-speed")).unwrap();
+    let figures = serde_json::json!({"message": 12345, "copy": null});
+    std::fs::write(runs.join("os-speed/one.json"), figures.to_string()).unwrap();
+    let after = report();
+    let _ = std::fs::remove_dir_all(&runs);
+    let more = after
+        .strip_prefix(&before)
+        .expect("the points stay as they are");
+    assert!(more.contains("does not count"), "{more}");
+    assert!(more.contains("12,345  message"), "{more}");
+    assert!(more.contains("-  copy"), "{more}");
+}
+
 /// R49 F5 (kept current by round 75): a `.44` phase never chains into the
 /// current `.47` rules; a current phase chains normally.
 #[test]
