@@ -132,8 +132,13 @@ def linux(group):
         elf = base + (".twin" if os.path.exists(base + ".twin") else ".elf")
         # argv[0] is the name before the first dot; the rest numbers the case.
         pressed = open(base + ".keys", "rb") if os.path.exists(base + ".keys") else None
-        out, how = limited(["qemu-riscv64", "-0", name.split(".")[0], elf], 30,
-                           None if folder == "-" else f"{LAB}/{folder}", keys=pressed)
+        # The emulator can hang when a program with threads copies itself (a lock of its
+        # own stays taken in the copy). Those programs make their files anew: once more.
+        for seconds in [15, 30, 30] if HARD in open(base + ".rs").read() else [30]:
+            out, how = limited(["qemu-riscv64", "-0", name.split(".")[0], elf], seconds,
+                               None if folder == "-" else f"{LAB}/{folder}", keys=pressed)
+            if how != "hang":
+                break
         open(base + ".out", "wb").write(out)
         lines.append(f"{name} {how}")
     return "\n".join(lines)

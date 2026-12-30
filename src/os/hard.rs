@@ -8,7 +8,9 @@ use super::programs::{Program, Rng, Step};
 /// The library of these programs (`lab/drive.py` compiles it).
 pub const LIBRARY: &str = concat!(
     include_str!("lab/threads.rs"),
-    include_str!("lab/copies.rs")
+    include_str!("lab/copies.rs"),
+    include_str!("lab/signals.rs"),
+    include_str!("lab/paging.rs")
 );
 /// A program with this line is linked with it.
 pub const USES: &str = "use hard::*;\n";
@@ -44,6 +46,27 @@ pub enum Hard {
     Last { pages: u64, times: u64, v: u64 },
     Shares { pages: u64, v: u64 },
     Full { pages: u64, k: u64, v: u64 },
+    // Ticket 23, `lab/signals.rs`.
+    Taps { sigs: Vec<u64>, v: u64 },
+    Masks { sigs: Vec<u64>, v: u64 },
+    Nests { sig: u64 },
+    Cuts { kind: u64, again: bool, sig: u64, v: u64 },
+    Fences { pages: u64, v: u64 },
+    Repaired { v: u64 },
+    Rings { ms: u64, n: u64, v: u64 },
+    Rally { rounds: u64, v: u64 },
+    Kids { naps: Vec<u64>, v: u64 },
+    Cracks { v: u64 },
+    Heirs { v: u64 },
+    Plain { sigs: Vec<u64> },
+    Oddities,
+    Stuck { kind: u64 },
+    // Ticket 24, `lab/paging.rs`.
+    Brim { pages: u64, steps: u64, v: u64 },
+    Litter { pages: u64, k: u64, times: u64, v: u64 },
+    Laundry { base: u64, pages: u64, rounds: u64, v: u64 },
+    Errands { pages: u64, n: u64, v: u64 },
+    Flood { pages: u64, more: u64, v: u64 },
 }
 
 fn mib(pages: &u64) -> String {
@@ -68,7 +91,7 @@ impl Hard {
             Hard::Desk { k, each, len, .. } => format!("a thread makes a pipe, {k} others each write {each} records of {len} bytes, the last one closes it; the main one reads"),
             Hard::Clerks { names, len, .. } => format!("{} threads at the same time each write a file of about {len} bytes, read it again and compare", names.len()),
             Hard::Ends { k, who, how, times, .. } => format!("{times} times a child with {k} busy or waiting threads; {} it all", match who { 0 => format!("another thread ends ({})", WAYS[*how as usize]), 1 => format!("the main thread ends ({})", WAYS[*how as usize]), _ => "kill(child, 9) ends".into() }),
-            Hard::Forks { k, .. } => format!("{k} threads at the same time each start a child (`clone(17, ...)`) and wait for it"),
+            Hard::Forks { k, .. } => format!("{k} threads, one after the other, each start a child (`clone(17, ...)`); all wait for theirs at the same time"),
             Hard::Many { n, .. } => format!("{n} threads one after the other"),
             Hard::Across { rounds, .. } => format!("takes {rounds} turns with a child on a word in shared memory, with `futex`"),
             Hard::Apart { ms } => format!("a child waits {ms} ms on a private word; the program wakes the same address, where nobody waits"),
@@ -81,6 +104,25 @@ impl Hard {
             Hard::Last { pages, times, .. } => format!("{times} times starts a child that ends at once, and then writes to all of its {}", mib(pages)),
             Hard::Shares { pages, .. } => format!("a shared and a private area of {}; a child and its child write to both", mib(pages)),
             Hard::Full { pages, k, .. } => format!("{k} children each write to all of their copy of {}: more than there is", mib(pages)),
+            Hard::Brim { pages, steps, .. } => format!("fills {} with numbers, looks at {steps} pages here and there and changes most of them, and reads all again", mib(pages)),
+            Hard::Litter { pages, k, times, .. } => format!("fills {}; {times} times {k} children write to their copies, all but every seventh page, and look at them", mib(pages)),
+            Hard::Laundry { base, pages, rounds, .. } => format!("keeps {} in use while as much again and {} are filled {rounds} times and given back, one with madvise, the other with munmap", mib(base), mib(pages)),
+            Hard::Errands { pages, n, .. } => format!("fills {}; {n} times each: write and read (pipe), clock_gettime, wait4 and rt_sigprocmask with addresses there, and pages there get other rights with mprotect; then a copy of all, and every third page is given back", mib(pages)),
+            Hard::Flood { pages, more, .. } => format!("fills {}; a child wants {}, more than there is; then it looks at its own and writes to all of it", mib(pages), mib(more)),
+            Hard::Taps { sigs, .. } => format!("sends itself the signals {sigs:?}, one after the other, with a handler that looks at a0, a1 and a2"),
+            Hard::Masks { sigs, .. } => format!("blocks the signals {sigs:?}, sends each to itself several times, prints rt_sigpending, and allows them again: the handlers' order; then rt_sigsuspend for one that waits already"),
+            Hard::Nests { sig } => format!("a handler sends its own signal {sig} again, three times deep: without a flag, then with NODEFER; a child uses RESETHAND"),
+            Hard::Cuts { kind, again, sig, .. } => format!("signal {sig} comes, more than once, while it waits in {}; the handler is there {}SA_RESTART", ["clock_nanosleep", "wait4", "read from a pipe", "futex", "futex with a time", "rt_sigsuspend"][*kind as usize], if *again { "with " } else { "without " }),
+            Hard::Fences { pages, .. } => format!("{pages} pages are forbidden or read-only; the handler of signal 11 finds the address and allows that page"),
+            Hard::Repaired { .. } => "an illegal instruction and an ebreak: the handler adds 4 to the pc in its frame and changes a1".into(),
+            Hard::Rings { ms, n, .. } => format!("setitimer every {ms} ms, {n} times, while it computes with a value in every register; then once"),
+            Hard::Rally { rounds, .. } => format!("{rounds} rounds with a child: each waits in rt_sigsuspend for the other's signal"),
+            Hard::Kids { naps, .. } => format!("{} children end after {naps:?} ms; the handler of signal 17 waits for them", naps.len()),
+            Hard::Cracks { .. } => "writes to a pipe that nobody reads: signal 13 ignored, with a handler, and in a child by default".into(),
+            Hard::Heirs { .. } => "blocks signals, one waits, and starts a child: handlers and mask are the child's too, the waiting signal is not".into(),
+            Hard::Plain { sigs } => format!("sends {sigs:?}, each to a sleeping child without a handler"),
+            Hard::Oddities => "wrong calls of rt_sigaction, rt_sigprocmask and kill, and the old handler that rt_sigaction gives".into(),
+            Hard::Stuck { kind } => format!("a child's wrong access {}", ["in the handler of signal 11", "while signal 11 is blocked", "while signal 11 is ignored", "by recursion without end: signal 11 has a handler, but the stack is full"][*kind as usize]),
         }
     }
 
@@ -113,6 +155,25 @@ impl Hard {
             Hard::Last { pages, times, v } => format!("last(&mut o, {pages}, {times}, {v});"),
             Hard::Shares { pages, v } => format!("shares(&mut o, {pages}, {v});"),
             Hard::Full { pages, k, v } => format!("full(&mut o, {pages}, {k}, {v});"),
+            Hard::Brim { pages, steps, v } => format!("brim(&mut o, {pages}, {steps}, {v});"),
+            Hard::Litter { pages, k, times, v } => format!("litter(&mut o, {pages}, {k}, {times}, {v});"),
+            Hard::Laundry { base, pages, rounds, v } => format!("laundry(&mut o, {base}, {pages}, {rounds}, {v});"),
+            Hard::Errands { pages, n, v } => format!("errands(&mut o, {pages}, {n}, {v});"),
+            Hard::Flood { pages, more, v } => format!("flood(&mut o, {pages}, {more}, {v});"),
+            Hard::Taps { sigs, v } => format!("taps(&mut o, &{sigs:?}, {v});"),
+            Hard::Masks { sigs, v } => format!("masks(&mut o, &{sigs:?}, {v});"),
+            Hard::Nests { sig } => format!("nests(&mut o, {sig});"),
+            Hard::Cuts { kind, again, sig, v } => format!("cuts(&mut o, {kind}, {again}, {sig}, {v});"),
+            Hard::Fences { pages, v } => format!("fences(&mut o, {pages}, {v});"),
+            Hard::Repaired { v } => format!("repaired(&mut o, {v});"),
+            Hard::Rings { ms, n, v } => format!("rings(&mut o, {ms}, {n}, {v});"),
+            Hard::Rally { rounds, v } => format!("rally(&mut o, {rounds}, {v});"),
+            Hard::Kids { naps, v } => format!("kids(&mut o, &{naps:?}, {v});"),
+            Hard::Cracks { v } => format!("cracks(&mut o, {v});"),
+            Hard::Heirs { v } => format!("heirs(&mut o, {v});"),
+            Hard::Plain { sigs } => format!("plain(&mut o, &{sigs:?});"),
+            Hard::Oddities => "oddities(&mut o);".into(),
+            Hard::Stuck { kind } => format!("stuck(&mut o, {kind});"),
         }
     }
 
@@ -127,9 +188,10 @@ impl Hard {
             Hard::Clerks { names, .. } => names.len() as u64,
             Hard::Ends { k, .. } => k + 2,
             Hard::Forks { k, .. } => 2 * k,
-            Hard::Crowd { k, .. } | Hard::Full { k, .. } => *k,
+            Hard::Crowd { k, .. } | Hard::Full { k, .. } | Hard::Litter { k, .. } => *k,
             Hard::Chain { depth, .. } => *depth,
             Hard::Shares { .. } | Hard::Calls { .. } => 2,
+            Hard::Kids { naps, .. } => naps.len() as u64,
             _ => 1,
         }
     }
@@ -150,6 +212,10 @@ impl Hard {
             Hard::Last { pages, .. } => (*pages, 2 * pages),
             Hard::Shares { pages, .. } => (3 * pages, 4 * pages),
             Hard::Rights { pages, .. } => (2 * pages, 2 * pages),
+            Hard::Brim { pages, .. } => (*pages, 0),
+            Hard::Errands { pages, .. } => (pages + 300, 0),
+            Hard::Litter { pages, k, .. } => (pages + pages * 6 / 7 * k, 0),
+            Hard::Laundry { base, pages, .. } => (2 * base + pages, 0),
             _ => (0, 0),
         }
     }
@@ -196,7 +262,9 @@ pub fn case(ticket: u32, rng: &mut Rng, n: usize) -> Case {
             let files = server.is_some();
             threads(rng, n, if together { 3 } else { 4 }, files, &mut names)
         }
-        _ => copies(rng, n, together),
+        22 => copies(rng, n, together),
+        23 => signals(rng, if together { 3 } else { 4 }),
+        _ => paging(rng, n),
     };
     for steps in &mut all {
         rng.shuffle(steps);
@@ -218,13 +286,33 @@ pub fn case(ticket: u32, rng: &mut Rng, n: usize) -> Case {
     if server.is_some() {
         init.insert_str(0, "server files\n");
     }
+    // Ticket 24: the disk that pages go to, and what fills the memory above the bundle.
+    let mut files = Vec::new();
+    let mut disk = None;
+    if ticket == 24 {
+        init.insert_str(0, "server disk swap\n");
+        files.push(("big".into(), vec![0; BIG]));
+        disk = Some(super::cases::Disk {
+            sectors: 8 * match n {
+                0..=2 => 256 * 16,
+                4 => 256 * 20,
+                3 => 256 * 10,
+                _ => 256 * rng.range(24, 40),
+            },
+            base: 0,
+            ours: matches!(n, 2 | 6),
+            kept: false,
+            compared: false,
+            cut: None,
+        });
+    }
     Case {
         init,
         programs,
-        files: Vec::new(),
+        files,
         order: if together { Order::Free } else { Order::Turn },
         server,
-        disk: None,
+        disk,
         cores: 1,
         screen: None,
     }
@@ -424,4 +512,128 @@ fn copies(rng: &mut Rng, n: usize, together: bool) -> Vec<Vec<Hard>> {
             steps
         })
         .collect()
+}
+
+/// Signals that end a program without a handler, and leave no core behind.
+const ENDING: [u64; 7] = [1, 2, 10, 12, 13, 14, 15];
+
+/// Ticket 23: each of the 18 kinds comes in every boot; a boot with four programs has six
+/// of them twice.
+fn signals(rng: &mut Rng, programs: usize) -> Vec<Vec<Hard>> {
+    let some = |rng: &mut Rng, lo: u64, hi: u64| {
+        let mut all = ENDING.to_vec();
+        rng.shuffle(&mut all);
+        all.truncate(rng.range(lo, hi) as usize);
+        all
+    };
+    let mut kinds: Vec<usize> = (0..18).collect();
+    let mut more = kinds.clone();
+    rng.shuffle(&mut more);
+    kinds.extend(&more[..6 * programs - 18]);
+    rng.shuffle(&mut kinds);
+    // Which wait is interrupted, and whether it goes on: each pair in turn.
+    let mut waits = rng.range(0, 11);
+    let mut one = |rng: &mut Rng, kind: usize| {
+        let v = rng.draw() >> 8;
+        match kind {
+            0 => Hard::Taps {
+                sigs: some(rng, 2, 6),
+                v,
+            },
+            1 => Hard::Masks {
+                sigs: some(rng, 2, 6),
+                v,
+            },
+            2 => Hard::Nests {
+                sig: rng.pick(&ENDING),
+            },
+            3..=7 => {
+                waits += 5;
+                let (kind, again) = (waits % 6, waits / 6 % 2 > 0);
+                Hard::Cuts {
+                    kind,
+                    again,
+                    sig: rng.pick(&ENDING),
+                    v,
+                }
+            }
+            8 => Hard::Fences {
+                pages: rng.range(3, 60),
+                v,
+            },
+            9 => Hard::Repaired { v },
+            10 => Hard::Rings {
+                ms: rng.range(2, 12),
+                n: rng.range(3, 9),
+                v,
+            },
+            11 => Hard::Rally {
+                rounds: rng.range(5, 60),
+                v,
+            },
+            12 => {
+                let naps = (0..rng.range(2, 7)).map(|_| rng.range(0, 12)).collect();
+                Hard::Kids { naps, v }
+            }
+            13 => Hard::Cracks { v },
+            14 => Hard::Heirs { v },
+            15 => {
+                let mut sigs = some(rng, 2, 4);
+                sigs.push(rng.pick(&[17, 18, 23, 28]));
+                rng.shuffle(&mut sigs);
+                Hard::Plain { sigs }
+            }
+            16 => Hard::Oddities,
+            _ => Hard::Stuck {
+                kind: rng.range(0, 3),
+            },
+        }
+    };
+    kinds
+        .chunks(6)
+        .map(|c| c.iter().map(|k| one(rng, *k)).collect())
+        .collect()
+}
+
+/// Ticket 24: with this file in the bundle the machine has 64 MiB and a little more.
+const BIG: usize = 60 << 20;
+
+/// Ticket 24: what each boot holds in pages. A machine without paging has at most 16,500;
+/// one that pages needs a disk for what is above that.
+#[rustfmt::skip]
+fn paging(rng: &mut Rng, n: usize) -> Vec<Vec<Hard>> {
+    let (v, w) = (rng.draw() >> 8, rng.draw() >> 8);
+    match n {
+        0 => (0..3).map(|i| vec![Hard::Brim { pages: rng.range(17_500, 18_000), steps: rng.range(500, 900), v: v ^ i }]).collect(),
+        1 => {
+            // All pages but each seventh are there k + 1 times.
+            let k = rng.range(2, 3);
+            let pages = rng.range(16_600, 17_000) * 7 / (6 * k + 7);
+            vec![vec![Hard::Litter { pages, k, times: 2, v }]]
+        }
+        2 => {
+            let base = rng.range(600, 900);
+            let pages = rng.range(17_300, 17_700) - 2 * base;
+            vec![vec![Hard::Laundry { base, pages, rounds: rng.range(4, 5), v }]]
+        }
+        3 => vec![vec![Hard::Flood { pages: rng.range(6000, 9000), more: 16_000, v }]],
+        4 => vec![vec![Hard::Errands { pages: rng.range(17_300, 17_800), n: rng.range(300, 400), v }]],
+        5 => {
+            let one = rng.range(5000, 9000);
+            let other = rng.range(17_500, 19_000) - one;
+            vec![
+                vec![Hard::Brim { pages: one, steps: rng.range(800, 1200), v }],
+                vec![Hard::Brim { pages: other, steps: rng.range(800, 1200), v: w }],
+            ]
+        }
+        6 => vec![
+            vec![Hard::Errands { pages: rng.range(9000, 10_000), n: rng.range(200, 300), v }],
+            vec![Hard::Litter { pages: rng.range(3200, 3300), k: 2, times: 1, v: w }],
+        ],
+        _ => vec![
+            vec![Hard::Laundry { base: 1000, pages: 8000, rounds: rng.range(3, 4), v }],
+            vec![Hard::Litter { pages: rng.range(2800, 3000), k: 2, times: 1, v: w }],
+            vec![Hard::Reads { pages: 5000, touches: 20, v }],
+        ],
+    }
 }
