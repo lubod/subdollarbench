@@ -60,3 +60,13 @@ phase_window() {
     done
     echo "off-peak"
 }
+
+# The next full hour at which a phase of the model may start.
+phase_opens() {
+    local now h at
+    now="$(date -u -d "${SDB_MODEL_CHECK_NOW:-now}" +%s)"
+    for ((h = 1; h <= 24 * 7; h++)); do
+        at="$(date -u -d "@$(((now / 3600 + h) * 3600))" +%FT%TZ)"
+        [[ "$(SDB_MODEL_CHECK_NOW="$at" phase_window "$1")" == off-peak ]] && { echo "$at"; return; }
+    done
+}

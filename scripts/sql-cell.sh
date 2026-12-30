@@ -127,7 +127,7 @@ peak_gate() {
     local window
     window="$(phase_window "$1")"
     [[ "$window" == off-peak || "${SDB_CELL_PEAK_OK:-0}" == 1 ]] && return 0
-    echo "[cell] FATAL: $1: $window. Its price is higher then; SDB_CELL_PEAK_OK=1 starts it all the same" >&2
+    echo "[cell] FATAL: $1: $window. Its price is higher then. Next start: $(phase_opens "$1"); SDB_CELL_PEAK_OK=1 starts it all the same" >&2
     return 1
 }
 
@@ -308,7 +308,7 @@ self_test() {
     # 12) R160 M2: no start by hand near the peak hours.
     local ds=openrouter/deepseek/deepseek-v4.1-flash-1214
     if out="$(SDB_MODEL_CHECK_NOW=2026-12-29T23:50:00Z peak_gate "$ds" 2>&1)" \
-        || [[ "$out" != *"peak hours begin within"* ]]; then
+        || [[ "$out" != *"peak hours begin within"*"Next start: 2026-12-30T10:00:00Z"* ]]; then
         echo "[self-test] a start 70 minutes before the peak was accepted: $out" >&2; return 1
     fi
     SDB_MODEL_CHECK_NOW=2026-12-30T10:00:00Z peak_gate "$ds" \
