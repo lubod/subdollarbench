@@ -1526,7 +1526,6 @@ mod tests {
                     phase: None,
                     chain: None,
                     refork: None,
-                    continued_rules: None,
                     worker: 0,
                 },
             },
