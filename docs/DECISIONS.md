@@ -1569,3 +1569,23 @@ check passes.
     never written.
   - The new meter stopped a ticket with a helper three times, within $0.004 of its share.
   - On four new seeds the new kernel passed its 18 tickets again, 72 of 72, $0.
+
+## 73. The second and third sdb-os careers on `os.2` (2026-12-30)
+
+Operator, 2026-12-30: "ano, spusti obe kariéry pre všetky tri modely", at most $0.99 a phase
+at list price, $23.76 in all.
+
+- **What:** careers 2 and 3, phases 1-4, for `deepseek-v4.1-flash-1214`, `gpt-6-luna` and
+  `mistral-5-nano`, at high. The models run side by side, the careers of one model one after
+  the other. Career 1 is #72.
+- **Expected:** about $9-10 billed, from career 1. A phase's own bill stops it at $1.25
+  before its next ticket (round 160 M3), so only deepseek in its peak hours can pass the list.
+- **Career 1 was audited first (#43):** deepseek's lost ticket 19 is in #72. Mistral's
+  tickets 17 and 19 fail again on four new seeds, at the same boot, and ticket 20 has no
+  screen driver. All are the models' own.
+- **Stops:** at a fault of the harness, the provider, the time limit or the bill no lane
+  starts another phase until the reviewer has looked. A rerun needs the operator's word.
+- **The result** is the mean of the three careers, with the best and the worst beside it.
+  Luna and deepseek are one ticket apart after career 1, so a tie is possible.
+- **Started** 11:41 UTC, `runs/os-careers.sh`, on `a8cb330`: bar `a2db5c16772b` and
+  rehearsal `dae5ac61d8f3` PASS, model checks of 2026-12-28.
