@@ -87,3 +87,27 @@ pub fn locks(o: &mut Line, name: &[u8], k: usize, n: usize, v: usize) { let b = 
             else { open(7, name, 0); shut(7); b'c' }; say(t).store(c, SeqCst); b[0].store(t as u32 + 1, SeqCst); }
     if me > 0 { sys(94, 0, 0, 0); } for i in 1..=k { wait(p[i], 0); } let f = [1usize, 0, 0, 0]; let r = sys(25, fd(8), 6, f.as_ptr() as usize); let odd = [3usize, 0, 0, 0]; let r2 = sys(25, fd(8), 6, odd.as_ptr() as usize); open(7, name, 0); let r3 = sys(25, fd(7), 6, f.as_ptr() as usize); shut(7); let r4 = sys(25, 60, 6, f.as_ptr() as usize); let r5 = sys(25, fd(8), 1, 0) + sys(25, fd(8), 2, 1); shut(8);
     o.s(b"locks "); for t in 0..n.min(150) { o.s(&[say(t).load(SeqCst)]); } o.s(b" then ").d(r).s(b" ").d(r2).s(b" ").d(r3).s(b" ").d(r4).s(b" ").d(r5).s(b" ").d(remove(name)).end(); give_back(b as *const _ as usize, PAGE); }
+
+/// Ticket 26: what round `j` of `steady` does: its bytes, how many go where, the size after
+/// `ftruncate`, and the two pieces that follow.
+fn turn(v: usize, j: usize) -> [usize; 6] { let x = v.wrapping_mul(j * 2 + 3); let (n, off) = (4200 + (x >> 20) % 4000, (x >> 40) % 3000); [x | 1, n, off, off + (x >> 7) % n, 1 + (x >> 9) % 3000, 4100 + (x >> 30) % 1000] }
+/// A file's calls again and again while its server is killed, each after a short sleep, so
+/// that the server can be away when it is made. Each may be sent twice. The file is there,
+/// and empty. Wrong ones by kind: write, read, cut, size, pieces, position.
+pub fn steady(o: &mut Line, name: &[u8], rounds: usize, v: usize) { let mut bad = [(open(8, name, 2) < 0) as isize, 0, 0, 0, 0, 0]; let rest = || { nap(0, 1_000_000); }; let at = |n: usize, a: usize, off: usize, w: bool| sys6(if w { 68 } else { 67 }, [fd(8), a, n, off, 0, 0]) == n as isize;
+    for j in 0..rounds { let [x, n, off, less, a, b] = turn(v, j); seek(8, j as isize, 0); fill(big(0), n.max(a + b), x);
+        rest(); if !at(n, big(0), off, true) { bad[0] += 1 } fill(big(20_000), n, 77); rest(); if !at(n, big(20_000), off, false) || sum(big(0), n) != sum(big(20_000), n) { bad[1] += 1 }
+        rest(); if sys(46, fd(8), less, 0) != 0 { bad[2] += 1 } let mut s = [7u32; 32]; rest(); if sys(80, fd(8), s.as_mut_ptr() as usize, 0) != 0 || black_box(s)[12] as usize != less { bad[3] += 1 } if seek(8, 0, 1) != j as isize { bad[5] += 1 }
+        let list = |from: usize| [[big(from), a], [big(from + a), b]]; seek(8, off as isize, 0); let w = list(0); rest(); if sys(66, fd(8), w.as_ptr() as usize, 2) != (a + b) as isize { bad[4] += 1 }
+        seek(8, off as isize, 0); fill(big(20_000), a + b, 77); let w = list(20_000); rest(); if sys(65, fd(8), w.as_ptr() as usize, 2) != (a + b) as isize || sum(big(0), a + b) != sum(big(20_000), a + b) { bad[4] += 1 } if seek(8, 0, 1) != (off + a + b) as isize { bad[5] += 1 } }
+    o.s(b"steady"); for x in bad { o.s(b" ").d(x); } o.s(b" ").d(shut(8)).end(); }
+/// Ticket 26: the file of `steady` in the next boot, after the power went or not. It is as
+/// after some of its calls; of the one that was under way the first bytes may be there.
+pub fn left(o: &mut Line, name: &[u8], rounds: usize, v: usize) { const ROOM: usize = 12_288; let at = area(3 * ROOM, false); let part = |i: usize| unsafe { core::slice::from_raw_parts_mut((at + i * ROOM) as *mut u8, ROOM) }; let (old, new, got) = (part(0), part(1), part(2));
+    let r = open(8, name, 0); let mut size = 0; if r >= 0 { loop { let n = sys(63, fd(8), at + 2 * ROOM + size, ROOM - size); if n <= 0 { break } size += n as usize } shut(8); }
+    let mut had = 0; let mut good = r >= 0 && size == 0;
+    for j in 0..rounds { let [x, n, off, less, a, b] = turn(v, j); for (cut, len) in [(false, n), (true, 0), (false, a + b)] { new.copy_from_slice(old); let has;
+            if cut { new[less..].fill(0); has = less; good |= size == has && got == new }
+            else { for i in 0..len { new[off + i] = (i.wrapping_mul(x) >> 5) as u8 } has = had.max(off + len); let same = (0..off + len).find(|&i| got[i] != new[i]).unwrap_or(off + len); good |= same >= off && got[same..] == old[same..] && (size == had || size > had && size <= same) }
+            old.copy_from_slice(new); had = has; } }
+    o.s(b"left ").s(if good { b"whole" } else { b"a mix" }); if !good { o.s(b", ").d(if r < 0 { r } else { size as isize }); } o.end(); give_back(at, 3 * ROOM); }

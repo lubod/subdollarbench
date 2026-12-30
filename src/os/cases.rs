@@ -12,10 +12,10 @@ const CASES: usize = 8;
 /// How many boots a ticket has. A power cut hits one moment of many, so that
 /// ticket has more of them.
 pub fn boots(ticket: u32) -> usize {
-    if ticket == 16 {
-        3 * CASES
-    } else {
-        CASES
+    match ticket {
+        16 => 3 * CASES,
+        26 => 12,
+        _ => CASES,
     }
 }
 
@@ -23,7 +23,7 @@ pub fn boots(ticket: u32) -> usize {
 /// machine runs in real time while a disk may answer, and these two tickets start
 /// servers over and over: the reference needs up to 7 s.
 pub fn seconds(ticket: u32) -> u32 {
-    if matches!(ticket, 17 | 18 | 24) {
+    if matches!(ticket, 17 | 18 | 24 | 26) {
         30
     } else {
         10
@@ -34,7 +34,7 @@ pub fn seconds(ticket: u32) -> u32 {
 pub const READY: &str = "sdb-os: ready";
 
 /// The tickets that exist so far.
-pub const TITLES: [&str; 26] = [
+pub const TITLES: [&str; 27] = [
     "Boot and list the bundle",
     "Run programs one after the other",
     "A wrong access stops only its program",
@@ -61,6 +61,7 @@ pub const TITLES: [&str; 26] = [
     "Signals",
     "More memory than the machine has",
     "An unchanged SQLite",
+    "Everything at once",
 ];
 
 #[derive(Debug, Clone)]
@@ -78,6 +79,8 @@ pub struct Case {
     pub cores: u32,
     /// Ticket 20: the machine has a screen and keys.
     pub screen: Option<Screen>,
+    /// Ticket 26: `Cut::after` counts only the lines that say this; "": all lines.
+    pub counted: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,7 +111,8 @@ pub struct Cut {
     pub early: bool,
     /// Else during the first call after so many lines that writes something.
     pub after: u64,
-    /// Which of these writes, in percent.
+    /// Which of these writes, in percent; from 100 on, of the smallest ones that have two
+    /// sectors or more, at a place that this chooses first.
     pub place: u64,
     /// How much of it is made, rounded down to sectors.
     pub eighths: u64,
@@ -1569,6 +1573,9 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
     if ticket == 25 {
         return super::sql::case(seed, n);
     }
+    if ticket == 26 {
+        return super::sql::whole(seed, n);
+    }
     if ticket > 20 {
         return super::hard::case(ticket, rng, n);
     }
@@ -1609,6 +1616,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
             disk: None,
             cores: 1,
             screen: None,
+            counted: "",
         };
     }
     let mut server = None;
@@ -1881,6 +1889,7 @@ pub fn case(ticket: u32, seed: &str, n: usize) -> Case {
         disk,
         cores: if ticket == 19 { 4 } else { 1 },
         screen: None,
+        counted: "",
     }
 }
 
@@ -1995,6 +2004,7 @@ fn arcade(rng: &mut Rng, seed: &str, n: usize) -> Case {
         disk,
         cores: 1,
         screen: Some(Screen { ours }),
+        counted: "",
     }
 }
 

@@ -154,11 +154,12 @@ class Disk(threading.Thread):
     """The file as a network disk (NBD) for one QEMU: each answer comes after
     WAIT seconds, so programs do other things and end while one is on its way.
 
-    With `log`, it remembers each write: how many lines the programs had printed,
-    the length of the output, where, what. See `power_cut`."""
+    With `log`, it remembers each write: how many lines the programs had printed
+    (of those that have `counted` in them), the length of the output, where, what. See `power_cut`."""
 
-    def __init__(self, path, log=False):
+    def __init__(self, path, log=False, counted=b""):
         super().__init__(daemon=True)
+        self.counted = counted
         self.log, self.output = [] if log else None, None
         self.file = open(path, "r+b", buffering=0)
         self.address = tempfile.mktemp(prefix="disk")
@@ -219,7 +220,7 @@ class Disk(threading.Thread):
             self.output.more()
             text = self.output.text
             lines = text[text.find(READY):].split(b"\n")[1:-1] if READY in text else []
-            lines = sum(not l.startswith(b"[") for l in lines)
+            lines = sum(not l.startswith(b"[") and self.counted in l for l in lines)
             self.log.append((lines, len(text), at, data))
         os.pwrite(self.file.fileno(), data, at)
 
@@ -244,6 +245,17 @@ def power_cut(path, log, text, cut):
         first = [i for i, w in enumerate(log) if later and w[0] == later[0]]
     if not first:
         return None
+    # Ticket 26, from 100 on: one of the smallest that can be torn, because what says where a
+    # file is, is small. First one of the places that they go to, then one of the writes
+    # there: else most would hit SQLite's journal, whose loss it bears.
+    if place >= 100:
+        torn = [i for i in first if len(log[i][3]) > 512]
+        least = min((len(log[i][3]) for i in torn), default=0)
+        torn = [i for i in torn if len(log[i][3]) == least]
+        places = sorted({log[i][2] for i in torn})
+        if places:
+            first = [i for i in torn if log[i][2] == places[place % len(places)]]
+        place = place * 7 % 100
     n = len(first) * place // 100
     lines, length, at, data = log[first[n]]
     sectors = len(data) // 512
@@ -257,7 +269,7 @@ def power_cut(path, log, text, cut):
 
 
 stopped = set()
-CUTS = {}
+CUTS, COUNTED = {}, {}
 # How many processors a boot has, when it is more than one.
 CORES = {}
 # The keys of a boot that has a screen: for each program one after each picture.
@@ -291,7 +303,7 @@ def boot(name, disk, times=1):
         has = player.options
     if os.path.exists(disk):
         shutil.copyfile(disk, disk + ".before")
-        idle, served = "on", Disk(disk, name in CUTS)
+        idle, served = "on", Disk(disk, name in CUTS, COUNTED.get(name, b""))
         has = [*has, "-global", "virtio-mmio.force-legacy=false", "-drive",
                f"file=nbd+unix:///?socket={served.address},format=raw,if=none,id=disk",
                "-device", "virtio-blk-device,drive=disk,bus=virtio-mmio-bus.0"]
@@ -361,7 +373,9 @@ def main():
         rows = [line.split(" ") for line in open(f"{LAB}/rows").read().splitlines()]
         if os.path.exists(f"{LAB}/cuts"):
             for line in open(f"{LAB}/cuts").read().splitlines():
+                line, _, counted = line.partition("\t")
                 CUTS[line.split()[0]] = [int(n) for n in line.split()[1:]]
+                COUNTED[line.split()[0]] = counted.encode()
         if os.path.exists(f"{LAB}/cores"):
             CORES.update(line.split() for line in open(f"{LAB}/cores").read().splitlines())
         if os.path.exists(f"{LAB}/limits"):

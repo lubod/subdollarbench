@@ -76,6 +76,8 @@ pub enum Hard {
     Places { pages: u64, v: u64 },
     Sizes { name: String, len: u64, v: u64 },
     Pieces { name: String, v: u64 },
+    Steady { name: String, rounds: u64, v: u64 },
+    Left { name: String, rounds: u64, v: u64 },
     Folder { name: String, v: u64 },
     Locks { name: String, k: u64, n: u64, v: u64 },
 }
@@ -126,6 +128,8 @@ impl Hard {
             Hard::Heap { pages, .. } => format!("`brk`: {pages} pages more, half of them less, more again (new pages are zeros), what is not possible, a child that changes its own, access to what was given back; then back to the start"),
             Hard::Places { pages, .. } => format!("`mmap` with 0x32 over a part of an area of {pages} pages, with protection 3 and 0, and at an address that is no page's; the rest of the area stays"),
             Hard::Sizes { name, len, .. } => format!("`{name}`: {len} bytes, `ftruncate` shorter and longer, `fstat`, `pread64` and `pwrite64` before and behind the end, the position after them, `fsync`, and what gives errors"),
+            Hard::Left { name, .. } => format!("`{name}`, which a program of the boot before worked in: it must be as after one of that program's calls (`pwrite64`, `ftruncate`, `writev`), or with the first bytes of the next one"),
+            Hard::Steady { name, rounds, .. } => format!("`{name}`, {rounds} times: `pwrite64` of 4200 to 8200 bytes and `pread64` of the same, `ftruncate`, `fstat`, `writev` and `readv` of two pieces, the position after each; prints how many were wrong of each kind"),
             Hard::Pieces { name, .. } => format!("`{name}`: `writev` and `readv` with 4 pieces, one of them empty; at the end of the file; a bad list; 1025 pieces; none"),
             Hard::Folder { name, .. } => format!("`newfstatat`, `openat`, `fstat`, `fsync`, `read` and `close` with the folder `.`; `getcwd`; `{name}` and `./{name}`: missing, then there; the same inode; more flags; a name with another `/`"),
             Hard::Locks { name, k, n, .. } => format!("{} programs lock, unlock and ask for parts of `{name}` with `fcntl`, {n} times in turn (0 done, x another one has it, - free, a b who has it, c closed a number of the file); then the children have ended, and it locks all", k + 1),
@@ -186,6 +190,8 @@ impl Hard {
             Hard::Heap { pages, v } => format!("heap(&mut o, {pages}, {v});"),
             Hard::Places { pages, v } => format!("places(&mut o, {pages}, {v});"),
             Hard::Sizes { name, len, v } => format!("sizes(&mut o, b\"{name}\\0\", {len}, {v});"),
+            Hard::Left { name, rounds, v } => format!("left(&mut o, b\"{name}\\0\", {rounds}, {v});"),
+            Hard::Steady { name, rounds, v } => format!("steady(&mut o, b\"{name}\\0\", {rounds}, {v});"),
             Hard::Pieces { name, v } => format!("pieces(&mut o, b\"{name}\\0\", {v});"),
             Hard::Folder { name, v } => format!("folder(&mut o, b\"{name}\\0\", {v});"),
             Hard::Locks { name, k, n, v } => format!("locks(&mut o, b\"{name}\\0\", {k}, {n}, {v});"),
@@ -263,7 +269,7 @@ const WAYS: [&str; 5] = [
 #[derive(Default)]
 pub struct Names(Vec<String>);
 impl Names {
-    pub fn new(&mut self, rng: &mut Rng) -> String {
+    pub fn fresh(&mut self, rng: &mut Rng) -> String {
         loop {
             let len = rng.range(2, 9);
             let s: String = (0..len)
@@ -305,7 +311,7 @@ pub fn case(ticket: u32, rng: &mut Rng, n: usize) -> Case {
         .map(|steps| {
             let mut steps: Vec<Step> = steps.into_iter().map(Step::Hard).collect();
             steps.push(super::cases::exit(rng));
-            Program::new(names.new(rng), steps, rng)
+            Program::new(names.fresh(rng), steps, rng)
         })
         .collect();
     let started: Vec<String> = programs.iter().map(|p| p.name.clone()).collect();
@@ -346,6 +352,7 @@ pub fn case(ticket: u32, rng: &mut Rng, n: usize) -> Case {
         disk,
         cores: 1,
         screen: None,
+        counted: "",
     }
 }
 
@@ -450,7 +457,7 @@ fn threads(
                 })
                 .collect();
             if files && i < 2 {
-                let names = (0..rng.range(2, 5)).map(|_| names.new(rng)).collect();
+                let names = (0..rng.range(2, 5)).map(|_| names.fresh(rng)).collect();
                 steps.push(Hard::Clerks {
                     names,
                     len: rng.range(2_000, 20_000),
@@ -580,7 +587,7 @@ fn signals(rng: &mut Rng, programs: usize) -> Vec<Vec<Hard>> {
             },
             3..=7 => {
                 waits += 5;
-                let (kind, again) = (waits % 6, waits / 6 % 2 > 0);
+                let (kind, again) = (waits % 6, !(waits / 6).is_multiple_of(2));
                 Hard::Cuts {
                     kind,
                     again,
