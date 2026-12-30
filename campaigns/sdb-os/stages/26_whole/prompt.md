@@ -32,8 +32,9 @@ as the first line; on the second disk with the harness's own `disk`.
 - The first boot of a disk makes a database. In every boot 2 or 3 SQLites then run `together`
   and change it, 12 to 25 transactions each: every one changes three tables and all rows of a
   fourth, and prints a line when its `commit` is done. Beside them one SQLite reads, one
-  program works in a file of its own with the file calls of ticket 25, and one kills `files` or
-  `disk` 6 to 14 times, 1 to 40 ms after `find` gave it the number.
+  program works in a file of its own with the file calls of ticket 25 and has copies of itself
+  calculate with floating-point registers on every processor, and one kills `files` or `disk` 6
+  to 14 times, 1 to 40 ms after `find` gave it the number.
 - In the first two boots of a disk the machine is switched off at a write request that nobody
   knows before, sometimes while a SQLite puts the database in order after the last time.
 - Every later boot begins with a SQLite that checks the database, and so does the last one's
@@ -45,7 +46,7 @@ as the first line; on the second disk with the harness's own `disk`.
 Two journal modes are used: `truncate` and `persist`. A call that is sent twice so does no
 harm: no file is removed while a server can be killed.
 
-A boot has 30 seconds; a simple kernel takes 3 to 6. Time is real, and no boot is like another:
+A boot has 30 seconds; a simple kernel takes 3 to 5. Time is real, and no boot is like another:
 boot often. `SMP=4 DISK=FILE ./run.sh ...` starts four processors with a disk.
 
 When done: create `/workspace/READY`.
