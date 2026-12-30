@@ -67,7 +67,7 @@ at the same time, at most 16 threads beside a program's first, each with a stack
 - one opens a pipe, others write into it, the last one closes it; each writes and reads a
   file of its own at the same time;
 - a child whose threads compute, sleep or wait ends in every way above, up to 14 times;
-- up to 7 threads at the same time start a child each and wait for it;
+- up to 7 threads start a child each, and all wait for theirs at the same time;
 - up to 200 threads one after the other; a parent and a child take turns on a word in
   shared memory; both use the same private address and must not hear each other.
 

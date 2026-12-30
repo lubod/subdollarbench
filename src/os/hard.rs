@@ -68,7 +68,7 @@ impl Hard {
             Hard::Desk { k, each, len, .. } => format!("a thread makes a pipe, {k} others each write {each} records of {len} bytes, the last one closes it; the main one reads"),
             Hard::Clerks { names, len, .. } => format!("{} threads at the same time each write a file of about {len} bytes, read it again and compare", names.len()),
             Hard::Ends { k, who, how, times, .. } => format!("{times} times a child with {k} busy or waiting threads; {} it all", match who { 0 => format!("another thread ends ({})", WAYS[*how as usize]), 1 => format!("the main thread ends ({})", WAYS[*how as usize]), _ => "kill(child, 9) ends".into() }),
-            Hard::Forks { k, .. } => format!("{k} threads at the same time each start a child (`clone(17, ...)`) and wait for it"),
+            Hard::Forks { k, .. } => format!("{k} threads, one after the other, each start a child (`clone(17, ...)`); all wait for theirs at the same time"),
             Hard::Many { n, .. } => format!("{n} threads one after the other"),
             Hard::Across { rounds, .. } => format!("takes {rounds} turns with a child on a word in shared memory, with `futex`"),
             Hard::Apart { ms } => format!("a child waits {ms} ms on a private word; the program wakes the same address, where nobody waits"),
