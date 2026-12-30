@@ -120,6 +120,17 @@ cell_gate() {
     return 0
 }
 
+# R160 M2: a phase started by hand keeps out of the peak hours, as the grid
+# does. The grid has checked by then and sets SDB_CELL_PEAK_OK.
+. "$ROOT/scripts/peak-window.sh"
+peak_gate() {
+    local window
+    window="$(phase_window "$1")"
+    [[ "$window" == off-peak || "${SDB_CELL_PEAK_OK:-0}" == 1 ]] && return 0
+    echo "[cell] FATAL: $1: $window. Its price is higher then. Next start: $(phase_opens "$1"); SDB_CELL_PEAK_OK=1 starts it all the same" >&2
+    return 1
+}
+
 self_test() {
     local dir repo key full record rehearsal_record out rc
     dir="$(mktemp -d /tmp/sdb-cell-self-test.XXXXXX)"
@@ -294,6 +305,18 @@ self_test() {
         echo '[self-test] a grader-key bar record was refused' >&2; return 1; }
     echo '[self-test] a grader-key bar record allows'
 
+    # 12) R160 M2: no start by hand near the peak hours.
+    local ds=openrouter/deepseek/deepseek-v4.1-flash-1214
+    if out="$(SDB_MODEL_CHECK_NOW=2026-12-29T23:50:00Z peak_gate "$ds" 2>&1)" \
+        || [[ "$out" != *"peak hours begin within"*"Next start: 2026-12-30T10:00:00Z"* ]]; then
+        echo "[self-test] a start 70 minutes before the peak was accepted: $out" >&2; return 1
+    fi
+    SDB_MODEL_CHECK_NOW=2026-12-30T10:00:00Z peak_gate "$ds" \
+        && SDB_MODEL_CHECK_NOW=2026-12-29T23:50:00Z peak_gate openrouter/openai/gpt-6-luna \
+        && SDB_CELL_PEAK_OK=1 SDB_MODEL_CHECK_NOW=2026-12-29T23:50:00Z peak_gate "$ds" || {
+        echo '[self-test] a start outside the peak hours was refused' >&2; return 1; }
+    echo '[self-test] a start near the peak hours is refused'
+
     echo 'RESULT: PASS (cell self-test)'
     return 0
 }
@@ -343,6 +366,10 @@ if [[ "$REHEARSAL" != "1" ]]; then
     EFFORT_SOFT=()
     [[ "$SMOKE" == "1" ]] && EFFORT_SOFT=(--soft)
     "$ROOT/scripts/effort-check.sh" "$MODEL" "$EFFORT" "${EFFORT_SOFT[@]}" || exit 1
+    peak_gate "$MODEL" || exit 1
+    # R160 M3: the cap counts the list price; this one counts the bill. Not
+    # for sdb-sql, whose rules are frozen.
+    [[ "$CAMPAIGN" == sdb-sql ]] || export SDB_BILL_CAP_USD="${SDB_BILL_CAP_USD:-1.25}"
 fi
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
@@ -479,6 +506,7 @@ d = {
     "points": 0.0,
     "over_budget": False,
     "over_wall": False,
+    "over_bill": False,
     "harness_fault": None,
     "infra_error": False,
     "wall_stop": False,
@@ -506,10 +534,11 @@ if m:
             points=float(r.get("points") or 0.0),
             over_budget=bool(r.get("over_budget")),
             over_wall=bool(r.get("over_wall")),
+            over_bill=bool(r.get("over_bill")),
             harness_fault=r.get("harness_fault"),
             infra_error=any(s.get("status") == "fault" for s in r.get("stages", [])),
             wall_stop=bool(r.get("over_wall")),
-            phase_complete=not r.get("harness_fault") and not r.get("over_wall"),
+            phase_complete=not (r.get("harness_fault") or r.get("over_wall") or r.get("over_bill")),
             rehearsal=bool(r.get("rehearsal")),
             smoke=bool(r.get("smoke")),
             error=None,

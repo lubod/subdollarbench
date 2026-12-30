@@ -537,8 +537,12 @@ def idle_reason(item, live):
             held.append((idx, model))
             continue
         fam = model_family(model)
-        if fam and model_peak(fam, dt):
-            offpeak.append((idx, model, next_transition(fam, dt, False)))
+        # R160 M2: a phase starts only with 6 off-peak hours ahead.
+        fits = lambda t: not any(model_peak(fam, t + datetime.timedelta(hours=h)) for h in range(7))
+        if fam and not fits(dt):
+            hour = dt.replace(minute=0, second=0, microsecond=0)
+            later = (hour + datetime.timedelta(hours=h) for h in range(1, 24 * 8))
+            offpeak.append((idx, model, next((t for t in later if fits(t)), None)))
         else:
             runnable.append((idx, model))
     return runnable, offpeak, held

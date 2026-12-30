@@ -425,6 +425,7 @@ fn backfill_reads_rounds_from_the_console_and_classifies_the_failure() {
         over_budget: false,
         cap_reached: false,
         over_wall: false,
+        over_bill: false,
         rules_version: String::new(),
         sqlite_version: None,
         cap_price_basis: None,
@@ -905,6 +906,7 @@ fn ladder_derives_every_ticket() {
         ],
         phases: Vec::new(),
         leftover_retry: false,
+        bill_cap_usd: None,
     };
     let record = |id: u32, passed: bool, variant: &str, status: &str| StageRecord {
         id,
@@ -965,6 +967,7 @@ fn ladder_derives_every_ticket() {
         over_budget: true,
         cap_reached: false,
         over_wall: false,
+        over_bill: false,
         rules_version: crate::report::rules::RULES_VERSION.to_string(),
         sqlite_version: None,
         cap_price_basis: None,
@@ -1128,6 +1131,7 @@ fn fixture_campaign() -> LoadedCampaign {
         ],
         phases: Vec::new(),
         leftover_retry: false,
+        bill_cap_usd: None,
     };
     std::fs::write(
         dir.join("campaign.json"),
@@ -2632,6 +2636,7 @@ fn ladder_fixture() -> LoadedCampaign {
         ],
         phases: Vec::new(),
         leftover_retry: false,
+        bill_cap_usd: None,
     };
     std::fs::write(
         dir.join("campaign.json"),
@@ -2729,6 +2734,7 @@ fn chain_rollup(phase: u32, finished: bool) -> CampaignRollup {
         over_budget: false,
         cap_reached: false,
         over_wall: false,
+        over_bill: false,
         rules_version: crate::report::rules::RULES_VERSION.to_string(),
         sqlite_version: None,
         cap_price_basis: None,
@@ -5454,6 +5460,12 @@ fn r125_g1_shared_queue() {
     r90_grid_case("r125_g1_shared_queue");
 }
 
+/// R160 M2: a phase starts only when it can end before the peak hours.
+#[test]
+fn r160_m2_a_phase_ends_before_the_peak() {
+    r90_grid_case("r160_m2_a_phase_ends_before_the_peak");
+}
+
 /// R125 G2: a guard hold released with the row marked ok continues the
 /// career's next phase in the same grid run; unchanged, the lane skips it.
 #[test]
@@ -6268,6 +6280,16 @@ async fn r148_phase(
     play: impl Fn(u32, usize) -> StageOutcome,
 ) -> (CampaignRollup, Vec<Seen>) {
     let lc = load_campaign(campaign).expect("the campaign loads");
+    played(&lc, phase, state, cost, play).await
+}
+
+async fn played(
+    lc: &LoadedCampaign,
+    phase: u32,
+    state: Option<&LadderState>,
+    cost: f64,
+    play: impl Fn(u32, usize) -> StageOutcome,
+) -> (CampaignRollup, Vec<Seen>) {
     let phase = lc.spec.phases.iter().find(|p| p.id == phase).unwrap();
     let opts = CampaignRunOptions {
         campaign_id: "r148".into(),
@@ -6282,7 +6304,7 @@ async fn r148_phase(
     };
     let seen = std::cell::RefCell::new(Vec::<Seen>::new());
     let rollup = run_campaign_phase(
-        &lc,
+        lc,
         &opts,
         Some(phase),
         state,
@@ -6461,6 +6483,46 @@ async fn r148_m2_a_fault_in_a_second_try_stops_the_cell() {
         Some("ticket 2: the proxy died")
     );
     assert_eq!(rollup.stages.last().unwrap().status, "fault");
+}
+
+/// R160 M3: a provider that charges twice the list price. The cap does not
+/// see it; the phase stops between two tickets when the bill passes its
+/// limit, says so, and leaves the rest for a later phase.
+#[tokio::test]
+async fn r160_m3_a_phase_stops_at_its_bill() {
+    let mut lc = load_campaign("sdb-os").unwrap();
+    assert_eq!(lc.spec.bill_cap_usd, None);
+    assert_eq!(load_campaign("sdb-sql").unwrap().spec.bill_cap_usd, None);
+    let play = |id, _| {
+        let mut out = r148_verdict(id, id != 1);
+        out.billed_usd = 0.5;
+        out
+    };
+    let (rollup, seen) = played(&lc, 1, None, 0.5, play).await;
+    assert_eq!(r148_ids(&seen)[..3], [0, 1, 1]);
+    assert!(!rollup.over_bill);
+    assert!(!serde_json::to_string(&rollup)
+        .unwrap()
+        .contains("over_bill"));
+
+    lc.spec.bill_cap_usd = Some(1.25);
+    let mut state = phase_state_with_failed(&[]);
+    state.outcomes.retain(|id, _| *id < 5);
+    state.passed.retain(|id| *id < 5);
+    let play = |id, _| {
+        let mut out = r148_verdict(id, true);
+        out.billed_usd = 0.5;
+        out
+    };
+    let (rollup, seen) = played(&lc, 2, Some(&state), 0.5, play).await;
+    assert_eq!(r148_ids(&seen), [5, 6, 7]);
+    assert!(rollup.over_bill && !rollup.over_budget && !rollup.cap_reached);
+    assert_eq!(rollup.harness_fault, None);
+    assert!((rollup.billed_usd - 1.5).abs() < 1e-9);
+    let outcomes = rollup.ladder_state.unwrap().outcomes;
+    for id in [8, 9, 10] {
+        assert_eq!(outcomes[&id], LadderOutcome::NotReached, "{id}");
+    }
 }
 
 /// R148 M3: the note says that this is the second try, that the first one's

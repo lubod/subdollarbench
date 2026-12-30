@@ -522,6 +522,10 @@ pub async fn run(
     let mut lc = campaign::load_campaign(&name).context("load campaign")?;
     // R148 M2: a regrade measures saved work; there is no money to spend.
     lc.spec.leftover_retry &= !eval_only;
+    if let Ok(cap) = std::env::var("SDB_BILL_CAP_USD") {
+        let cap = cap.parse::<f64>().ok().filter(|c| *c > 0.0);
+        lc.spec.bill_cap_usd = Some(cap.context("SDB_BILL_CAP_USD is not a sum of money")?);
+    }
     // R23 D3: dollars are the denominator; a paid launch without a list
     // price has no dollar bound. Eval-only runs do not spend.
     if !rehearsal {
@@ -1774,6 +1778,13 @@ fn print_rollup(r: &CampaignRollup) {
             println!("{stopped}");
         }
     }
+    if r.over_bill {
+        println!(
+            "{}",
+            "stopped: the provider's bill reached its limit (over_bill), not the model's failure"
+                .yellow()
+        );
+    }
     if r.over_budget {
         println!(
             "{}",
@@ -1921,6 +1932,7 @@ mod tests {
     ) -> CampaignRollup {
         CampaignRollup {
             over_wall: false,
+            over_bill: false,
             rules_version: subdollarbench::report::rules::RULES_VERSION.to_string(),
             sqlite_version: None,
             cap_price_basis: None,
@@ -2187,6 +2199,7 @@ mod tests {
                 stages: Vec::new(),
                 phases: Vec::new(),
                 leftover_retry: false,
+                bill_cap_usd: None,
             },
             root: dir.clone(),
         };
