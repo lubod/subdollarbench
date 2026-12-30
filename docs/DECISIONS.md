@@ -1598,6 +1598,25 @@ at list price, $23.76 in all.
   (R160-5, next: an agent must not outlive the program that counts its money).
 - Phase 3 again, for each of the three, needs the operator's word. It came at 15:15 UTC
   ("pamat rioesim ide, pokracuj"); `runs/os-careers-b.sh` has run each lane in a unit of its own since.
+- **Finished** 2026-12-30, 21:42 UTC. Points of 52, and what was billed:
+
+  | | career 1 | career 2 | career 3 | mean | best | worst |
+  |---|---:|---:|---:|---:|---:|---:|
+  | deepseek-v4.1-flash-1214 | 48 ($2.07) | 52 ($0.94) | 52 ($0.99) | **50.7** | 52 | 48 |
+  | gpt-6-luna | 52 ($1.25) | 46.2 ($1.91) | 40 ($2.27) | **46.1** | 52 | 40 |
+  | mistral-5-nano | 38.2 ($1.56) | 30 ($1.35) | 7 ($0.87) | **25.1** | 38.2 | 7 |
+
+  Careers 2 and 3: $8.33, and $0.53 lost in the crash; $23.76 at most were approved for them.
+- **One career says little:** the same model and prompts gave 7 and 38 points, or 40 and 52.
+- **What Luna lost in career 3 is its own** (audited on its kernels, $0): the kernel that passed
+  ticket 17 hangs in 3 of 8 boots of other seeds, also when a boot gets 70 s instead of 10, and
+  ticket 17 failed in every check of tickets 18 and 20. Ticket 19 did not build in the end.
+- **But the same checks also blamed ticket 9 wrongly.** Its boots take that kernel 7-10 s alone,
+  of 10 allowed, and longer beside seven others; only a ticket's first slow boot gets a second
+  try. No score of the nine careers rests on it. The other tickets whose last check
+  ended for lack of time: Luna's 15 in career 2 needs 21-26 s alone, and the two 19s of career 1
+  failed on new seeds too (#72).
+  Round 166 (draft) changes it, before phase 5.
 
 ## 74. sdb-os gets a fifth phase with six harder tickets (2026-12-30)
 
