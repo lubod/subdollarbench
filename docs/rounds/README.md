@@ -165,4 +165,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [163](163.md) | sdb-os, tickets 23 and 24: signals, and more memory than the machine has | merged |
 | [164](164.md) | sdb-os, tickets 25 and 26: an unchanged SQLite, and the power goes while it works | merged |
 | [165](165.md) | sdb-os: how fast a kernel is, shown beside its points | merged |
-| [166](166.md) | sdb-os: every slow boot gets a second try | open |
+| [166](166.md) | sdb-os: every slow boot gets a second try | merged |
