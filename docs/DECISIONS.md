@@ -1657,3 +1657,12 @@ merge and push it when its checks pass, and start the long check.
 - **The long check waits for round 166**, because a change of the check makes it void. It takes
   about 11 h now (110 proofs, the heavy ones three at a time), not 4.
 - The paid pilot of phase 5 (at most $2.97) still needs its own word.
+- **Merged the same day:** round 166, with one exception that the operator confirmed ("ano"):
+  ticket 19 keeps its 10 seconds in a second run, because time is what it measures.
+- **The long check passed** on 2026-12-31 (`flake-a435f076e773`): 115 proofs, 20 of 20 each, no
+  rerun, 10 h 44 min. It was stopped once after 3 passes to split two proofs that came near
+  their 300 seconds (`309a86c`); the graded content is the same.
+- **The $0 rehearsal passed** for `017a72045edc`, phases 1-5 in a chain.
+- **An `os.2` career does go on** (tried at $0 on a copy of Luna's first one, without a model):
+  phase 5 takes it under `os.3` on the new image, tickets 0-20 still pass, 21, 22,
+  23 and 25 fail as long as nobody has written them, and 24 and 26 wait for 22 and 25.
