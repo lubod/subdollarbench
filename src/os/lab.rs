@@ -424,7 +424,7 @@ impl Lab {
             .iter()
             .map(|(t, _)| {
                 let seconds = self.boot_seconds.unwrap_or(super::cases::seconds(*t));
-                format!("{t} {seconds}\n")
+                format!("{t} {seconds} {}\n", super::cases::second_run(*t))
             })
             .collect();
         self.put("limits", limits.as_bytes())?;

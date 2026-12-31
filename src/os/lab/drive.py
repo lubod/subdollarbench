@@ -31,6 +31,8 @@ WAIT = 0.0001
 READY = b"sdb-os: ready"
 # How long one boot may take: a ticket's own limit, or this one.
 SECONDS, LIMITS = float(os.environ.get("SDB_OS_BOOT_SECONDS", "10")), {}
+# How many times as long its second run may take, when it is not twice.
+SECOND = {}
 # After so many seconds no boot gets a second run; the harness waits a little longer.
 TRIES, STARTED = float(os.environ.get("SDB_OS_TRIES_SECONDS", "900")), time.monotonic()
 
@@ -339,7 +341,7 @@ def row(names, results):
 
 def again(rows, results):
     """A slow kernel, or a loaded host, can look like a hang (R166 F1): every boot that ran
-    out of time gets a second run, alone and with twice the time, and then what was skipped
+    out of time gets a second run, alone and mostly with twice the time, and then what was skipped
     after them. The first one that runs out of time again settles it: its ticket has failed,
     and its other slow boots are `slow`, which says nothing about them. A boot for which no
     time is left is `late`."""
@@ -356,7 +358,7 @@ def again(rows, results):
                 if kind == "hang" and os.path.exists(disk):
                     shutil.copyfile(disk + ".before", disk)
                 stopped.discard(ticket)
-                results[name] = boot(name, disk, 2)
+                results[name] = boot(name, disk, SECOND.get(ticket, 2))
                 if results[name] == "hang":
                     settled.add(ticket)
                     slow = [n for n in results if results[n] == "hang" and n != name and of(n) == ticket]
@@ -389,7 +391,8 @@ def main():
             CORES.update(line.split() for line in open(f"{LAB}/cores").read().splitlines())
         if os.path.exists(f"{LAB}/limits"):
             for line in open(f"{LAB}/limits").read().splitlines():
-                LIMITS[line.split()[0]] = float(line.split()[1])
+                ticket, seconds, second = line.split()
+                LIMITS[ticket], SECOND[ticket] = float(seconds), int(second)
         sys.path.append(LAB)
         sys.dont_write_bytecode = True
         if os.path.exists(f"{LAB}/keys"):

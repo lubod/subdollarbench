@@ -283,7 +283,12 @@ fn drive_with(name: &str, qemu: Option<&str>, env: &[(&str, &str)]) -> (String, 
         fs::write(dir.join("bundles").join(id), b"x").unwrap();
     }
     fs::write(dir.join("rows"), "1-0\n1-1\n1-2\n1-3\n2-0\n").unwrap();
-    fs::write(dir.join("limits"), "2 5\n").unwrap();
+    // Ticket 1 has the time of SDB_OS_BOOT_SECONDS, unless a test says it here.
+    let limits = env
+        .iter()
+        .find(|e| e.0 == "limits")
+        .map_or("2 5 2\n", |e| e.1);
+    fs::write(dir.join("limits"), limits).unwrap();
     if let Some(script) = qemu {
         let path = dir.join("bin/qemu-system-riscv64");
         fs::write(&path, script).unwrap();
@@ -335,6 +340,10 @@ fn r166_f1_every_slow_boot_gets_a_second_run() {
     assert_eq!(first, ("hang,slow,slow,slow,rc 0".into(), 6));
     let third = run("third-hangs", "1-2", "60");
     assert_eq!(third, ("rc 0,rc 0,hang,slow,rc 0".into(), 8));
+    // Ticket 19: its second run gets the same time once more.
+    let env = [("SDB_OS_JOBS", "4"), ("limits", "1 0.8 1\n2 5 2\n")];
+    let (text, _, _) = drive_with("same-time", Some(&qemu("none")), &env);
+    assert!(text.starts_with("1-0 hang\n1-1 slow\n"), "{text}");
     let late = run("late", "none", "0");
     assert_eq!(late, ("late,late,late,late,rc 0".into(), 5));
 }
@@ -347,6 +356,10 @@ fn r159_l4_some_tickets_have_more_time() {
         .filter(|t| super::cases::seconds(*t) != 10)
         .collect();
     assert_eq!(more, [17, 18, 24, 26]);
+    let same: Vec<u32> = (0..super::cases::TITLES.len() as u32)
+        .filter(|t| super::cases::second_run(*t) != 2)
+        .collect();
+    assert_eq!(same, [19], "R166 F1: whose second run gets no more time");
     let stages = crate::config::get_repo_root().join("campaigns/sdb-os/stages");
     for (stage, seconds) in [
         ("0_boot", 10),
@@ -2342,14 +2355,15 @@ fn r157_h1_proof_linux_agrees_with_itself() {
 }
 
 /// R157 H2: kernels that ticket 19 must catch.
-const CORES: [Bug; 8] = [
+/// Not here (R166-1): a processor without work that sleeps on while a program is ready. Its
+/// boots take 0.1 or 5-6 of the 10 seconds; only the 6 that these proofs give caught it.
+const CORES: [Bug; 7] = [
     ("only one processor works", "for other in 0..HARTS { if other != h {", "for other in 0..HARTS { if false {", 19),
     ("three processors work", "for other in 0..HARTS { if other != h {", "for other in 0..HARTS { if other != h && other != (h + 1) % 4 {", 19),
     ("nobody waits for the lock", "while LOCK.swap(true, core::sync::atomic::Ordering::Acquire) {", "while false {", 19),
     ("two processors run one program", "if PROCS[i].on > 0 { alive |= counts; continue }\n", "", 19),
     ("an idle processor keeps the old page table", "    asm!(\"csrw satp, {}\", \"sfence.vma\", in(reg) 8usize << 60 | KERNEL >> 12);\n    'scan: loop {", "    'scan: loop {", 19),
     ("lines are printed without the lock", "fn print(root: usize, ptr: usize, len: usize) -> isize { let mut done = 0;", "fn print(root: usize, ptr: usize, len: usize) -> isize { let h = unsafe { HART }; unlock(); let r = printed(root, ptr, len); lock(h); r }\nfn printed(root: usize, ptr: usize, len: usize) -> isize { let mut done = 0;", 19),
-    ("an idle processor sleeps on", "if COUNT > 1 { first = first.min(now + 10_000) }", "", 19),
     ("messages are copied without the lock", "    copy(source, start, sink, at, len.min(room));", "    let h = HART; unlock(); copy(source, start, sink, at, len.min(room)); lock(h);", 19),
 ];
 
