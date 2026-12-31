@@ -231,9 +231,9 @@ impl Exam {
         if let lab::Built::Failed(why) = self.lab.build(workdir)? {
             return Ok(all(&format!("[BUILD] {why}")));
         }
-        // Tickets 12, 14 to 20 also need programs of the model's.
+        // Tickets 12, 14 to 20 and 24 also need programs of the model's.
         let mut missing: Vec<(&str, String)> = Vec::new();
-        for name in ["disk", "files", "screen"] {
+        for name in ["disk", "files", "screen", "swap"] {
             let needs = |c: &cases::Case| c.own_servers().contains(&name);
             if self.work.iter().any(|w| w.1.iter().any(needs)) {
                 if let Some(why) = self.lab.server(workdir, name)? {

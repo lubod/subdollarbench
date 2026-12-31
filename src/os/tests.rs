@@ -299,16 +299,21 @@ fn drive(name: &str, qemu: Option<&str>) -> (String, f64) {
     (text, started.elapsed().as_secs_f64())
 }
 
-/// R159 L4: tickets 17 and 18 have 30 seconds for a boot and say so, the others
+/// R159 L4: tickets 17, 18 and 24 have 30 seconds for a boot and say so, the others
 /// 10, and a ticket's limit is its own.
 #[test]
-fn r159_l4_two_tickets_have_more_time() {
+fn r159_l4_some_tickets_have_more_time() {
     let more: Vec<u32> = (0..super::cases::TITLES.len() as u32)
         .filter(|t| super::cases::seconds(*t) != 10)
         .collect();
-    assert_eq!(more, [17, 18]);
+    assert_eq!(more, [17, 18, 24]);
     let stages = crate::config::get_repo_root().join("campaigns/sdb-os/stages");
-    for (stage, seconds) in [("0_boot", 10), ("17_again", 30), ("18_hostile", 30)] {
+    for (stage, seconds) in [
+        ("0_boot", 10),
+        ("17_again", 30),
+        ("18_hostile", 30),
+        ("24_paging", 30),
+    ] {
         let prompt = fs::read_to_string(stages.join(stage).join("prompt.md")).unwrap();
         assert!(prompt.contains(&format!("{seconds} seconds")), "{stage}");
         let ticket = stage.split('_').next().unwrap().parse().unwrap();
@@ -571,11 +576,12 @@ fn r143_o4_proof_planted_bugs_are_caught() {
     assert!(missed.is_empty(), "missed: {missed:?}");
 }
 
-const SOURCES: [&str; 4] = [
+const SOURCES: [&str; 5] = [
     "src/main.rs",
     "servers/files.rs",
     "servers/disk.rs",
     "servers/screen.rs",
+    "servers/swap.rs",
 ];
 
 /// The bugs of one ticket that its grader does not notice. A bug is planted in
@@ -607,7 +613,11 @@ fn missed(ticket: u32, bugs: &[Bug]) -> Vec<&'static str> {
             &[ticket],
         )
         .unwrap();
-        exam.lab.boot_seconds = Some(if ticket > 16 { 6 } else { 3 });
+        exam.lab.boot_seconds = Some(match ticket {
+            24 => 15,
+            17.. => 6,
+            _ => 3,
+        });
         for (bug, good, bad, _) in bugs.iter().filter(|b| b.3 == ticket) {
             let dir = changed(good, bad);
             let r = graded(&mut exam, &dir).remove(0);
@@ -648,6 +658,8 @@ fn r143_o4_the_planted_bugs_apply() {
         .chain(&PLAYING)
         .chain(&THREADS)
         .chain(&COPIES)
+        .chain(&SIGNALS)
+        .chain(&PAGING)
         .copied()
     {
         if source.matches(good).count() != 1 {
@@ -1161,6 +1173,15 @@ fn r153_f1_proof_a_redirect_prints_what_it_read() {
     }
 }
 
+/// SDB_OS_KEEP=<folder>: keep everything of the run.
+fn keep(exam: &Exam) {
+    if let Ok(to) = std::env::var("SDB_OS_KEEP") {
+        let from = exam.lab.dir().display().to_string();
+        let _ = std::process::Command::new("cp")
+            .args(["-r", &from, &to])
+            .status();
+    }
+}
 fn passes(tickets: &[u32]) {
     for seed in &seeds(std::env::var("SDB_OS_SEED").ok()) {
         let mut exam = Exam::new(
@@ -1169,14 +1190,9 @@ fn passes(tickets: &[u32]) {
             tickets,
         )
         .unwrap();
-        for r in graded(&mut exam, &reference()) {
-            // SDB_OS_KEEP=<folder>: keep everything of the failed run.
-            if let (false, Ok(to)) = (r.passed, std::env::var("SDB_OS_KEEP")) {
-                let from = exam.lab.dir();
-                let _ = std::process::Command::new("cp")
-                    .args(["-r", &from.display().to_string(), &to])
-                    .status();
-            }
+        let results = graded(&mut exam, &reference());
+        keep(&exam);
+        for r in results {
             assert!(r.passed, "{seed}, ticket {}: {}", r.stage, r.error.unwrap());
         }
     }
@@ -2105,7 +2121,7 @@ const HOSTILE: [Bug; 13] = [
     ("no memory stops the kernel", "*s = if need & W != 0 { page()? >>", "*s = if need & W != 0 { page().unwrap() >>", 18),
     ("the first program ends for the hog", "need) => { stop(\"killed\", 9)", "need) => { end(unsafe { (0..MAX).find(|&i| !PROCS[i].server && !matches!(PROCS[i].state, State::Free | State::Dead(_))).unwrap() }, \"killed\", 9)", 18),
     ("a copy that fails keeps its pages", "if !copy_space(p.root, root, 2) { drop_space(root, 2); return -12 }", "if !copy_space(p.root, root, 2) { return -12 }", 18),
-    ("no place for a program stops the kernel", "State::Free) else { return -11 };\n    let Some(root)", "State::Free) else { panic!(\"no place\") };\n    let Some(root)", 18),
+    ("no place for a program stops the kernel", "State::Free) else { return -11 };\n    // While", "State::Free) else { panic!(\"no place\") };\n    // While", 18),
     ("page tables are never free again", "else { free(p) } } } free(t) }", "else { free(p) } } } if level == 2 { free(t) } }", 18),
     ("an answer waits", "        _ if p.f[17] == 508 => Some(-11),\n", "", 18),
     ("the kernel uses the program's stack", "let mut again = true; let at: usize;", "if user(p.root, p.f[2].wrapping_sub(8), W).is_none() { panic!(\"no stack\") } let mut again = true; let at: usize;", 18),
@@ -2334,6 +2350,7 @@ fn linux_says() {
     let seed = std::env::var("SDB_OS_SEED").unwrap_or("look".into());
     let exam = Exam::new(&format!("look-{}", std::process::id()), &seed, &[ticket]).unwrap();
     let all = exam.lab.linux(&exam.work).unwrap();
+    keep(&exam);
     for (case, answers) in exam.work[0].1.iter().zip(&all[0]) {
         println!("== {}", case.init.replace('\n', " | "));
         for (p, a) in case.programs.iter().zip(answers) {
@@ -2357,7 +2374,7 @@ fn r162_a_boot_keeps_its_prompts_promises() {
     let (mut most, mut sparing) = (0, 0);
     let mut kinds = std::collections::HashMap::new();
     for seed in 0..300 {
-        for ticket in [21, 22] {
+        for ticket in [21, 22, 23, 24] {
             for (n, case) in cases(ticket, &format!("hard{seed}")).iter().enumerate() {
                 let of = |f: &dyn Fn(&Hard) -> u64| {
                     let each = case
@@ -2372,7 +2389,17 @@ fn r162_a_boot_keeps_its_prompts_promises() {
                 let beside = if case.order == Order::Turn { 1 } else { 3 };
                 let programs = of(&|h| h.most()) + beside;
                 most = most.max(programs);
-                sparing = sparing.max(of(&|h| h.pages().0) + programs * 333);
+                let held = of(&|h| h.pages().0) + programs * 333;
+                if ticket < 24 {
+                    sparing = sparing.max(held);
+                } else if n != 3 {
+                    // More than any kernel can have (64 MiB, 2 above the bundle, 1 for
+                    // itself); what does not fit has a place on every disk.
+                    assert!(held >= 17_550, "boot {n}: {held}");
+                    assert!(held - programs * 333 <= 76 * 256, "{held}");
+                    let room = case.disk.as_ref().unwrap().sectors / 8;
+                    assert!(held < 15_000 + room, "{held} pages, a disk of {room}");
+                }
                 if ticket == 22 && n < 6 {
                     let copied = of(&|h| h.pages().1);
                     assert!(copied >= 130 * 256, "boot {n} of {seed}: {copied} pages");
@@ -2387,8 +2414,8 @@ fn r162_a_boot_keeps_its_prompts_promises() {
     assert!((20..=30).contains(&most), "{most} programs and threads");
     assert!((9_000..=50 * 256).contains(&sparing), "{sparing} pages");
     // Every kind in every check, or nearly.
-    assert_eq!(kinds.len(), 23, "{kinds:?}");
-    assert!(kinds.values().all(|n| *n > 300), "{kinds:?}");
+    assert_eq!(kinds.len(), 42, "{kinds:?}");
+    assert!(kinds.values().all(|n| *n >= 300), "{kinds:?}");
 }
 
 #[test]
@@ -2425,7 +2452,7 @@ const THREADS: [Bug; 23] = [
     ("futex wakes everybody", "while woken < n {", "while woken < MAX {", 21),
     ("futex does not say how many woke", "woken as isize }", "0 }", 21),
     ("only the first thread has children", "let me = PROCS[PROCS[w].lead];", "let me = PROCS[w];", 21),
-    ("a wrong access ends one thread", "_ => { stop(\"killed\", 11); again = false }", "_ => { if p.lead != unsafe { CUR } { leave(11) } else { stop(\"killed\", 11) } again = false }", 21),
+    ("a wrong access ends one thread", "_ => again = fault(p, 11, at) }", "_ => { if p.lead != unsafe { CUR } { leave(11) } else { stop(\"killed\", 11) } again = false } }", 21),
     ("getpid is the thread's number", "172 => unsafe { PROCS[p.lead].pid as isize }", "172 => p.pid as isize", 21),
     ("gettid is the program's number", "178 => p.pid as isize", "178 => unsafe { PROCS[p.lead].pid as isize }", 21),
     ("the number is not written", "if !to_user(p.root, number, &(c.pid as u32).to_le_bytes()) { return -14 }", "", 21),
@@ -2450,7 +2477,7 @@ const COPIES: [Bug; 16] = [
     ("no memory is a wrong access", "need) => { stop(\"killed\", 9)", "need) => { stop(\"killed\", 11)", 22),
     ("a page forgets its third program", "if p != zero() { USERS[(p - RAM) >> 12] += 1 }", "if p != zero() { USERS[(p - RAM) >> 12] = 2 }", 22),
     ("a page stays shared when the other program has ended", "drop_space(p, level - 1) } else { free(p) }", "drop_space(p, level - 1) } else if p < RAM || p == zero() || e & ASKED == 0 || unsafe { USERS[(p - RAM) >> 12] } == 1 { free(p) }", 22),
-    ("mprotect forgets that a page is shared", "CHANGED = true;\n        *s = *s >> 10", "if held { USERS[((*s >> 10 << 12) - RAM) >> 12] = 1 } CHANGED = true;\n        *s = *s >> 10", 22),
+    ("mprotect forgets that a page is shared", "CHANGED = true;\n        *s = if", "if held { USERS[((*s >> 10 << 12) - RAM) >> 12] = 1 } CHANGED = true;\n        *s = if", 22),
 ];
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
@@ -2476,4 +2503,111 @@ fn r162_t2_proof_bugs_of_ticket_22_first() {
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r162_t2_proof_bugs_of_ticket_22_second() {
     none_missed(22, &COPIES[8..16]);
+}
+
+// ---- Round 163: tickets 23 and 24 ----
+
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r163_s1_proof_the_reference_passes_23() {
+    passes(&[23]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r163_s1_proof_linux_agrees_with_itself() {
+    agrees(&[23]);
+}
+#[rustfmt::skip]
+const SIGNALS: [Bug; 26] = [
+    ("a handler's registers are not the program's", "Some(v) => p.f[i] = v, None => return stop", "Some(v) => if i != 11 { p.f[i] = v }, None => return stop", 23),
+    ("the frame says where the next instruction is", "room[REGISTERS / 8] = p.f[0];", "room[REGISTERS / 8] = p.f[0] + if matches!(sig, 4 | 5 | 11) { 4 } else { 0 };", 23),
+    ("a blocked signal is lost", "p.waits |= bit; if sig < 32 { p.about[sig] = about } if blocked { return }", "if blocked { return } p.waits |= bit; if sig < 32 { p.about[sig] = about }", 23),
+    ("a blocked signal comes at once", "let due = p.waits & !p.mask;", "let due = p.waits;", 23),
+    ("the highest number comes first", "let sig = due.trailing_zeros() as usize + 1; p.waits", "let sig = 64 - due.leading_zeros() as usize; p.waits", 23),
+    ("a sleep goes on after the handler", "State::Sleep(_) | State::Suspend => p.f[10]", "State::Sleep(_) => return, State::Suspend => p.f[10]", 23),
+    ("no wait begins again", "let again = flags & RESTART != 0;", "let again = false;", 23),
+    ("every wait begins again", "let again = flags & RESTART != 0;", "let again = true;", 23),
+    ("a timed futex begins again", "State::Futex(_, _, until, _) if until != usize::MAX => p.f[10] = -4isize as usize,", "", 23),
+    ("the mask of rt_sigsuspend stays", "p.before.take().unwrap_or(p.mask)", "{ p.before = None; p.mask }", 23),
+    ("the mask of the handler stays", "p.mask = from_user(p.root, at + MASK).unwrap_or(0) & !(1 << 8 | 1 << 18)", "let _ = MASK;", 23),
+    ("the handler's set is not blocked", "p.mask |= more | if flags", "p.mask |= if flags", 23),
+    ("a signal comes in its own handler", "if flags & NODEFER == 0 { 1 << (sig - 1) } else { 0 }", "0", 23),
+    ("NODEFER is not known", "if flags & NODEFER == 0 { 1 << (sig - 1) } else { 0 }", "1 << (sig - 1)", 23),
+    ("RESETHAND is not known", "if flags & RESETHAND != 0 { TEAMS[p.lead].acts[sig][0] = 0 }", "", 23),
+    ("rt_sigsuspend looks for waiting signals too late", "if p.waits & !p.mask == 0 { p.state = State::Suspend; return true } -4", "p.state = State::Suspend; return true", 23),
+    ("the address of a wrong access is not said", "p.waits |= bit; p.about[sig] = at; true }", "p.waits |= bit; let _ = at; p.about[sig] = 0; true }", 23),
+    ("a wrong access may be ignored", "if team(p).acts[sig][0] < 2 || p.mask & bit != 0 { stop(\"killed\", sig); return false }", "if team(p).acts[sig][0] == 1 { p.f[0] += 4; return true } if team(p).acts[sig][0] < 1 { stop(\"killed\", sig); return false }", 23),
+    ("a child has the signals that wait", "c.lead = i; c.clear = 0; c.waits = 0;", "c.lead = i; c.clear = 0;", 23),
+    ("a child has no handlers", "TEAMS[i].alarm = 0;", "TEAMS[i].alarm = 0; TEAMS[i].acts = [[0; 3]; 65];", 23),
+    ("a child's end is silent", "{ post(p, 17, me.pid) }", "{ let _ = (p, me.pid); }", 23),
+    ("a clock rings once", "t.alarm = if t.every > 0 { now + t.every } else { 0 };", "t.alarm = 0;", 23),
+    ("a clock rings for ever", "t.alarm = if t.every > 0 { now + t.every } else { 0 };", "t.alarm = now + t.every.max(20_000);", 23),
+    ("a broken pipe always ends the program", "PROCS[i].state = State::Ready; post(i, 13, 0); continue 'scan }", "CUR = i; stop(\"killed\", 13); continue 'scan }", 23),
+    ("a signal that does nothing interrupts", "if nothing && !blocked { return } if handler == 0", "if nothing && !blocked { if let State::Sleep(_) = p.state { p.f[10] = -4isize as usize; p.state = State::Ready } return } if handler == 0", 23),
+    ("signal 9 can be changed", "|| new != 0 && (sig == 9 || sig == 19)", "", 23),
+];
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r163_s1_proof_bugs_of_ticket_23_first() {
+    none_missed(23, &SIGNALS[0..9]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r163_s1_proof_bugs_of_ticket_23_second() {
+    none_missed(23, &SIGNALS[9..18]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r163_s1_proof_bugs_of_ticket_23_third() {
+    none_missed(23, &SIGNALS[18..26]);
+}
+/// Ticket 24. "a copy finds no room" was a bug of the reference itself, found by this ticket.
+#[rustfmt::skip]
+const PAGING: [Bug; 21] = [
+    ("a full disk stops the machine", "let Some(d) = room() else { break };", "let d = room().unwrap();", 24),
+    ("a copy finds no room", "while spare() < need { let was = spare(); evict(); if spare() <= was { break } }", "let _ = need;", 24),
+    ("no page goes to the disk", "if ROOM > 0 && NEST == 0 { if spare() < FEW { evict() }", "if ROOM > 0 && NEST == 0 {", 24),
+    ("a call that points to the disk is a bad address", "while i < len { if user(root, at.wrapping_add(i), need).is_none()", "while i < len { if slot(root, at.wrapping_add(i), false).is_none_or(|s| away(unsafe { *s })) || user(root, at.wrapping_add(i), need).is_none()", 24),
+    ("munmap keeps the place on the disk", "if away(*s) { left(*s >> 10) } if *s & (V | HELD) != 0 { free(*s >> 10 << 12) } *s = 0;", "if *s & (V | HELD) != 0 { free(*s >> 10 << 12) } *s = 0;", 24),
+    ("madvise forgets the pages on the disk", "if away(e) { left(e >> 10); *s = ASKED | rights(e) }", "", 24),
+    ("a program that ends keeps its places", "if level == 0 && away(e) { left(e >> 10) } if", "if", 24),
+    ("a place is free when the first copy has left it", "PLACES[d] -= 1; if PLACES[d] == 0 && d < LOOK { LOOK = d }", "PLACES[d] = 0; if d < LOOK { LOOK = d }", 24),
+    ("a copy does not get what is on the disk", "    if level == 0 && away(e) { PLACES[e >> 10] += 1 }\n", "    if level == 0 && away(e) { *new = ASKED | rights(e); continue }\n", 24),
+    ("a page comes back with all rights", "v & (R | X) | if v & W != 0 { AD & !D } else { AD };", "R | W | AD;", 24),
+    ("a page comes back read-only", "v & (R | X) | if v & W != 0 { AD & !D } else { AD };", "v & (R | X) | AD;", 24),
+    ("mprotect loses the page on the disk", "if away(*s) { *s >> 10 << 10 | ASKED | AWAY | to }", "if away(*s) { ASKED | to }", 24),
+    ("a changed page keeps its old place", "if p >= RAM && USERS[(p - RAM) >> 12] == 1 { forget(p) }\n            *s = if mine(e)", "\n            *s = if USERS[(p.max(RAM) - RAM) >> 12] == 1 || mine(e)", 24),
+    ("a closed page comes back open", "*e = d << 10 | AWAY | ASKED | rights(*e); free(q) };", "*e = d << 10 | AWAY | ASKED | R | W; free(q) };", 24),
+    ("only the first copy lets a page go", "if USERS[k] > 1 { for j in 0..MAX", "if false { for j in 0..MAX", 24),
+    ("a full disk ends the program that only reads", "    if again { for k in 0..PLACE.len() { forget(RAM + (k << 12)) } }", "    if again { return None }", 24),
+    ("half of the page comes back", "copy(PROCS[s].root, BUFFER + 4096, 0, p, 4096); (PINS, PIN)", "copy(PROCS[s].root, BUFFER + 4096, 0, p, 2048); (PINS, PIN)", 24),
+    ("the wrong page of a batch is written", "BUFFER + (n + 1) * 4096, 4096); n += 1", "BUFFER + (n / 31 * 30 + n % 31 + 1) * 4096, 4096); n += 1", 24),
+    ("swap does not look past 7 sectors", "let c = (all - done).min(7);", "let c = (all - done).min(7); if done > 200 { break }", 24),
+    ("new pages take the last room", "if spare() < LEAST { return None } }", "}", 24),
+    ("the disk has one place less than swap says", "BUFFER = at; ROOM = places.min(MOST);", "BUFFER = at; ROOM = (places + 1).min(MOST);", 24),
+];
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r163_s2_proof_the_reference_passes_24() {
+    passes(&[24]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r163_s2_proof_linux_agrees_with_itself() {
+    agrees(&[24]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r163_s2_proof_bugs_of_ticket_24_first() {
+    none_missed(24, &PAGING[0..7]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r163_s2_proof_bugs_of_ticket_24_second() {
+    none_missed(24, &PAGING[7..14]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r163_s2_proof_bugs_of_ticket_24_third() {
+    none_missed(24, &PAGING[14..21]);
 }
