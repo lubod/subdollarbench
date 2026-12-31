@@ -31,6 +31,8 @@ WAIT = 0.0001
 READY = b"sdb-os: ready"
 # How long one boot may take: a ticket's own limit, or this one.
 SECONDS, LIMITS = float(os.environ.get("SDB_OS_BOOT_SECONDS", "10")), {}
+# After so many seconds no boot gets a second run; the harness waits a little longer.
+TRIES, STARTED = float(os.environ.get("SDB_OS_TRIES_SECONDS", "900")), time.monotonic()
 
 
 class Output:
@@ -335,23 +337,30 @@ def row(names, results):
         results[name] = boot(name, f"{LAB}/disks/{names[0]}")
 
 
-def again(names, results):
-    """A loaded host can look like a hang: each ticket's first one gets a second
-    run, alone and with twice the time, then what was skipped after it."""
-    disk = f"{LAB}/disks/{names[0]}"
-    for name in names:
-        ticket = name.split("-")[0]
-        if results[name] == "hang" and ticket not in tried:
-            tried.add(ticket)
-            stopped.discard(ticket)
-            if os.path.exists(disk):
-                shutil.copyfile(disk + ".before", disk)
-            results[name] = boot(name, disk, 2)
-        elif results[name] == "skipped" and ticket not in stopped:
-            results[name] = boot(name, disk)
-
-
-tried = set()
+def again(rows, results):
+    """A slow kernel, or a loaded host, can look like a hang (R166 F1): every boot that ran
+    out of time gets a second run, alone and with twice the time, and then what was skipped
+    after them. The first one that runs out of time again settles it: its ticket has failed,
+    and its other slow boots are `slow`, which says nothing about them. A boot for which no
+    time is left is `late`."""
+    settled, of = set(), lambda name: name.split("-")[0]
+    for kind in ["hang", "skipped"]:
+        for names in rows:
+            ticket, disk = of(names[0]), f"{LAB}/disks/{names[0]}"
+            for name in names:
+                if results[name] != kind or ticket in settled:
+                    continue
+                if time.monotonic() - STARTED > TRIES:
+                    results[name] = "late"
+                    continue
+                if kind == "hang" and os.path.exists(disk):
+                    shutil.copyfile(disk + ".before", disk)
+                stopped.discard(ticket)
+                results[name] = boot(name, disk, 2)
+                if results[name] == "hang":
+                    settled.add(ticket)
+                    slow = [n for n in results if results[n] == "hang" and n != name and of(n) == ticket]
+                    results.update({n: "slow" for n in slow})
 
 
 def main():
@@ -396,9 +405,7 @@ def main():
             list(pool.map(lambda names: row(names, results), [n for n in rows if n not in many]))
         with ThreadPoolExecutor(max(1, JOBS // 4)) as pool:
             list(pool.map(lambda names: row(names, results), many))
-        # Twice: a skipped boot can stand before the one that hung.
-        for names in rows + rows:
-            again(names, results)
+        again(rows, results)
         lines = [f"{name} {results[name]}" for names in rows for name in names]
     with open(f"{LAB}/results", "w") as f:
         f.write("\n".join(lines + ["DONE\n"]))

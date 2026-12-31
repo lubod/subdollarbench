@@ -267,6 +267,13 @@ impl Exam {
             let mut power = String::new();
             for (c, case) in cs.iter().enumerate() {
                 let Some(boot) = &boots[t][c] else { continue };
+                // Nobody knows whether it is wrong, so it does not come again.
+                if boot.ended == lab::LATE {
+                    before = None;
+                    let n = self.from[t][c].boot + 1;
+                    error = error.or(Some(format!("boot {n} of {}: no time was left for it, because this kernel's boots take too long: a boot that does not end within its time gets twice the time, alone, but only in the first 15 minutes of a check", cases::boots(*ticket))));
+                    continue;
+                }
                 let (answer, disk) = (&answers[t][c], case.disk.as_ref());
                 let verdict = if !matches!(*ticket, 16 | 26) {
                     cases::judge(case, answer, &boot.serial, &boot.ended)
