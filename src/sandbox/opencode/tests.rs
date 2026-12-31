@@ -1441,7 +1441,8 @@ async fn r88_f2_billed_counts_every_round() {
     assert_eq!(
         billed_lines.len(),
         2,
-        "two rounds, two bills: {billed_lines:?}"
+        "two rounds, two bills: {billed_lines:?}; the log:\n{}",
+        logger.0.lock().unwrap().join("\n")
     );
     let lines_calls: u64 = billed_lines.iter().map(|(c, _)| *c).sum();
     let lines_sum: f64 = billed_lines.iter().map(|(_, s)| *s).sum();

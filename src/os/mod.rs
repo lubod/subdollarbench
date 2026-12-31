@@ -10,6 +10,7 @@ pub mod cases;
 pub mod hard;
 pub mod lab;
 pub mod programs;
+pub mod speed;
 pub mod sql;
 
 use crate::pipeline::{PipelineLogger, VerificationOutcome};

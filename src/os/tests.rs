@@ -2810,6 +2810,93 @@ fn r164_q2_the_boots_are_as_their_prompt_says() {
     // Every fourth of the second boots of a disk.
     assert!((60..=140).contains(&recovers), "{recovers}");
 }
+
+fn measured(name: &str, dir: &std::path::Path) -> [Option<u64>; 6] {
+    super::speed::measure(&format!("proof-speed-{name}-{}", std::process::id()), dir).unwrap()
+}
+
+/// R165 V1: every figure, and the same ones again.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r165_v1_proof_the_figures_repeat() {
+    let one = measured("one", &reference());
+    println!("{one:?}");
+    assert!(one.iter().all(Option::is_some), "{one:?}");
+    assert_eq!(one, measured("two", &reference()));
+}
+
+/// R165 V1: a slower kernel is seen where it is slower, and one that cannot do a thing, or
+/// hangs in it, loses that figure only.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r165_v1_proof_a_slower_kernel_has_worse_figures() {
+    let one = measured("one", &reference());
+    let with = |name: &str, from: &str, to: &str| {
+        let dir = workspace(name, &planted(&[(name, from, to)]), None);
+        for f in &SOURCES[1..] {
+            fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            fs::copy(reference().join(f), dir.join(f)).unwrap();
+        }
+        let figures = measured(name, &dir);
+        let _ = fs::remove_dir_all(&dir);
+        println!("{name}: {figures:?}");
+        figures
+    };
+    let times =
+        |other: &[Option<u64>; 6], n: usize| other[n].unwrap() as f64 / one[n].unwrap() as f64;
+    // Each piece of a message is copied ten times.
+    let copy = "unsafe { core::ptr::copy(s as *const u8, d as *mut u8, n) } i += n } }";
+    let ten = "for _ in 0..10 { core::hint::black_box(()); unsafe { core::ptr::copy(s as *const u8, d as *mut u8, n) } } i += n } }";
+    let slow = with("ten", copy, ten);
+    assert!(times(&slow, 1) > 1.5, "{slow:?}");
+    assert!((0.9..1.1).contains(&times(&slow, 5)), "{slow:?}");
+    // A copy of a program copies all of its pages. The reference copies the stack, 1 MiB,
+    // each time, so what the other MiB adds is compared.
+    let more = |f: &[Option<u64>; 6]| (f[3].unwrap() - f[2].unwrap()) as f64;
+    let all = with(
+        "all",
+        "if level == 0 && e & ASKED != 0 {",
+        "if level == 5 {",
+    );
+    assert!(more(&all) > 10.0 * more(&one), "{all:?}");
+    assert!((0.9..1.1).contains(&times(&all, 2)), "{all:?}");
+    assert!((0.9..1.1).contains(&times(&all, 0)), "{all:?}");
+    let none = with(
+        "none",
+        "500 | 502 | 508 => match send(*p)",
+        "502 => -38, 500 | 508 => match send(*p)",
+    );
+    assert_eq!((none[0], none[1]), (None, None));
+    for n in 2..6 {
+        assert!((0.9..1.1).contains(&times(&none, n)), "{none:?}");
+    }
+    let hangs = with(
+        "hangs",
+        "124 => { p.f[10] = ",
+        "124 => { loop {} p.f[10] = ",
+    );
+    assert_eq!(hangs[5], None);
+    assert!(hangs[1].is_some() && hangs[3].is_some(), "{hangs:?}");
+}
+
+/// R165 V2: the kernels of `SDB_OS_KERNELS` ("NAME=FOLDER ..."), for `scripts/os-speed.sh`.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r165_v2_proof_the_figures_of_kernels() {
+    for one in std::env::var("SDB_OS_KERNELS")
+        .unwrap_or_default()
+        .split_whitespace()
+    {
+        let (name, dir) = one.split_once('=').expect("NAME=FOLDER");
+        let figures = measured("kernel", std::path::Path::new(dir));
+        let named: serde_json::Map<String, serde_json::Value> = super::speed::FIGURES
+            .iter()
+            .zip(figures)
+            .map(|(what, n)| (what.to_string(), n.into()))
+            .collect();
+        println!("SPEED {name} {}", serde_json::Value::Object(named));
+    }
+}
 /// What the prompt of ticket 25 says about its boots.
 #[test]
 fn r164_q1_the_boots_of_sqlite_are_as_their_prompt_says() {
