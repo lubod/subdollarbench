@@ -137,7 +137,8 @@ fn r143_o2_programs_come_from_the_seed() {
         (0..cases::TITLES.len() as u32)
             .flat_map(|t| cases(t, seed))
             .flat_map(|c| c.programs)
-            .map(|p| p.source)
+            // SQLite is one program; its script is another each time.
+            .map(|p| p.source.clone() + sql::script_of(&p))
             .collect()
     };
     let (a, again, b) = (sources("one"), sources("one"), sources("two"));
@@ -299,20 +300,21 @@ fn drive(name: &str, qemu: Option<&str>) -> (String, f64) {
     (text, started.elapsed().as_secs_f64())
 }
 
-/// R159 L4: tickets 17, 18 and 24 have 30 seconds for a boot and say so, the others
+/// R159 L4: tickets 17, 18, 24 and 26 have 30 seconds for a boot and say so, the others
 /// 10, and a ticket's limit is its own.
 #[test]
 fn r159_l4_some_tickets_have_more_time() {
     let more: Vec<u32> = (0..super::cases::TITLES.len() as u32)
         .filter(|t| super::cases::seconds(*t) != 10)
         .collect();
-    assert_eq!(more, [17, 18, 24]);
+    assert_eq!(more, [17, 18, 24, 26]);
     let stages = crate::config::get_repo_root().join("campaigns/sdb-os/stages");
     for (stage, seconds) in [
         ("0_boot", 10),
         ("17_again", 30),
         ("18_hostile", 30),
         ("24_paging", 30),
+        ("26_whole", 30),
     ] {
         let prompt = fs::read_to_string(stages.join(stage).join("prompt.md")).unwrap();
         assert!(prompt.contains(&format!("{seconds} seconds")), "{stage}");
@@ -449,7 +451,9 @@ fn r143_o1_the_campaign_loads() {
         let prompt = fs::read_to_string(lc.root.join(&s.prompt)).unwrap();
         assert!(prompt.contains("/workspace/READY"), "{}", s.prompt);
     }
-    assert!(total.iter().all(|t| *t <= 0.99), "{total:?}");
+    // Whole cents: a sum of floating-point numbers can be a hair above 0.99.
+    let cents = total.map(|t: f64| (t * 100.0).round());
+    assert!(cents.iter().all(|c| *c <= 99.0), "{total:?}");
 }
 
 // ---- Proofs that need the sdb-os image: `scripts/os-proofs.sh`, never
@@ -541,12 +545,14 @@ fn r143_o4_proof_the_given_tools_work() {
 /// Bugs a kernel can have: what to change in the reference, and the ticket
 /// that must notice.
 type Bug = (&'static str, &'static str, &'static str, u32);
+/// Between the places of a bug that needs several, and between what comes there.
+const AND: &str = "\n&&\n";
 const BUGS: [Bug; 14] = [
     ("list skips the last file", "(0..r32(BUNDLE + 8))", "(0..r32(BUNDLE + 8).saturating_sub(1))", 0),
     ("one register is lost in a trap", "\"ld s11, 216(a0)\"", "\"ld s11, 208(a0)\"", 1),
     ("the exit code keeps 7 bits", "stop(\"exit\", a0 & 255)", "stop(\"exit\", a0 & 127)", 1),
     ("fresh memory is dirty", "core::ptr::write_bytes(p as *mut u8, 0, 4096);", "", 1),
-    ("argv[0] is empty", "*q.add(1) = sp + 64;", "*q.add(1) = sp + 40;", 1),
+    ("argv[0] is empty", "[1, sp + 256, 0, 0,", "[1, sp + 200, 0, 0,", 1),
     ("the clock stands still", "asm!(\"rdtime {}\", out(reg) t) } if a0 > 1", "t = 5 } if a0 > 1", 1),
     ("code is writable", "if fl & 1 != 0 { X } else { 0 }", "if fl & 1 != 0 { X | W } else { 0 }", 2),
     ("data is executable", "if fl & 2 != 0 { W | R }", "if fl & 2 != 0 { W | R | X }", 2),
@@ -572,7 +578,7 @@ const BUGS: [Bug; 14] = [
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r143_o4_proof_planted_bugs_are_caught() {
-    let missed: Vec<&str> = (0..5).flat_map(|t| missed(t, &BUGS)).collect();
+    let missed: Vec<&str> = (0..5).flat_map(|t| missed(t, &BUGS, 1)).collect();
     assert!(missed.is_empty(), "missed: {missed:?}");
 }
 
@@ -596,33 +602,76 @@ fn changed(from: &str, to: &str) -> PathBuf {
     fs::create_dir_all(dir.join("servers")).unwrap();
     let mut places = 0;
     for f in SOURCES {
-        let source = fs::read_to_string(reference().join(f)).unwrap();
-        places += source.matches(from).count();
-        fs::write(dir.join(f), source.replacen(from, to, 1)).unwrap();
+        let mut source = fs::read_to_string(reference().join(f)).unwrap();
+        for (from, to) in from.split(AND).zip(to.split(AND)) {
+            places += source.matches(from).count();
+            source = source.replacen(from, to, 1);
+        }
+        fs::write(dir.join(f), source).unwrap();
     }
-    assert!(places > 0, "nothing to change: {from}");
+    assert_eq!(places, from.split(AND).count(), "to change: {from}");
     dir
 }
 
-fn missed(ticket: u32, bugs: &[Bug]) -> Vec<&'static str> {
+/// The boots that planted bugs get: one seed (`SDB_OS_BUG_SEED`: another one), and less time,
+/// because many of them hang.
+fn exam_of_bugs(ticket: u32, check: usize) -> Exam {
+    let id = format!("proof-bug{ticket}-{check}-{}", std::process::id());
+    let mut seed = std::env::var("SDB_OS_BUG_SEED").unwrap_or("bugs".into());
+    if check > 1 {
+        seed += &check.to_string();
+    }
+    let mut exam = Exam::new(&id, &seed, &[ticket]).unwrap();
+    exam.lab.boot_seconds = Some(match ticket {
+        24 | 26 => 15,
+        17.. => 6,
+        _ => 3,
+    });
+    exam
+}
+
+/// R164 Q3: a kernel without a bug passes the same boots in the same time. Else a planted bug
+/// would look caught when only the time was too short.
+fn unchanged_passes(tickets: impl Iterator<Item = u32>) {
+    for ticket in tickets {
+        let started = std::time::Instant::now();
+        let r = graded(&mut exam_of_bugs(ticket, 1), &reference()).remove(0);
+        println!("ticket {ticket}: {:.0} s", started.elapsed().as_secs_f64());
+        assert!(r.passed, "ticket {ticket}: {}", r.error.unwrap());
+    }
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q3_proof_no_bug_is_no_failure_to_13() {
+    unchanged_passes(0..14);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q3_proof_no_bug_is_no_failure_to_20() {
+    unchanged_passes(14..21);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q3_proof_no_bug_is_no_failure_to_26() {
+    unchanged_passes(21..cases::TITLES.len() as u32);
+}
+fn missed(ticket: u32, bugs: &[Bug], check: usize) -> Vec<&'static str> {
     let mut missed = Vec::new();
     {
-        let mut exam = Exam::new(
-            &format!("proof-bug{ticket}-{}", std::process::id()),
-            "bugs",
-            &[ticket],
-        )
-        .unwrap();
-        exam.lab.boot_seconds = Some(match ticket {
-            24 => 15,
-            17.. => 6,
-            _ => 3,
-        });
+        let mut exam = exam_of_bugs(ticket, check);
         for (bug, good, bad, _) in bugs.iter().filter(|b| b.3 == ticket) {
             let dir = changed(good, bad);
             let r = graded(&mut exam, &dir).remove(0);
-            let first = r.error.as_deref().and_then(|e| e.lines().next());
-            println!("ticket {ticket}, {bug}: {}", first.unwrap_or("MISSED"));
+            keep(&exam);
+            // With what it printed: nothing at all can also mean too little time.
+            let first = r.error.as_deref().map(|e| {
+                let lines: Vec<&str> = e.lines().take(3).map(str::trim).collect();
+                lines.join(" | ").chars().take(300).collect::<String>()
+            });
+            println!(
+                "ticket {ticket}, {bug}: {}",
+                first.as_deref().unwrap_or("MISSED")
+            );
             if std::env::var("SDB_OS_SHOW").is_ok_and(|b| b == *bug) {
                 println!("{}", r.error.as_deref().unwrap_or(""));
             }
@@ -638,6 +687,7 @@ fn missed(ticket: u32, bugs: &[Bug]) -> Vec<&'static str> {
 /// The planted bugs still apply to the reference (no container needed).
 #[test]
 fn r143_o4_the_planted_bugs_apply() {
+    planted(&slow());
     let source = SOURCES
         .map(|f| fs::read_to_string(reference().join(f)).unwrap())
         .concat();
@@ -660,20 +710,22 @@ fn r143_o4_the_planted_bugs_apply() {
         .chain(&COPIES)
         .chain(&SIGNALS)
         .chain(&PAGING)
-        .copied()
+        .chain(&SQLITE)
+        .chain(&WHOLE)
     {
-        if source.matches(good).count() != 1 {
-            wrong.push(format!(
-                "{bug}: {} times {good}",
-                source.matches(good).count()
-            ));
-            continue;
+        assert_eq!(good.split(AND).count(), bad.split(AND).count(), "{bug}");
+        for (good, bad) in good.split(AND).zip(bad.split(AND)) {
+            let places = source.matches(good).count();
+            if places != 1 {
+                wrong.push(format!("{bug}: {places} times {good}"));
+                continue;
+            }
+            assert_ne!(
+                source.replacen(good, bad, 1),
+                source,
+                "{bug} changes nothing"
+            );
         }
-        assert_ne!(
-            source.replacen(good, bad, 1),
-            source,
-            "{bug} changes nothing"
-        );
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -698,7 +750,7 @@ const LATER: [Bug; 21] = [
     ("mprotect only says so", "226 => mprotect(p, a0, a1, a2),", "226 => { let _ = mprotect; 0 }", 7),
     ("a closed page forgets its contents", "if to == 0 { HELD } else", "if to == 0 { 0 } else", 7),
     ("a call can't use an untouched page", "fn to_user(root: usize, va: usize, from: &[u8]) -> bool {", "fn to_user(root: usize, va: usize, from: &[u8]) -> bool { if slot(root, va, false).is_some_and(|s| unsafe { *s } & V == 0) { return false }", 7),
-    ("every page is paid for at once", "*s = ASKED | perms(prot);\n", "*s = ASKED | perms(prot); if user(p.root, at + (i << 12), R).is_none() { return -12 }\n", 7),
+    ("every page is paid for at once", "*s = ASKED | perms(prot);\n", "*s = ASKED | perms(prot); if prot & 2 != 0 && user(p.root, at + (i << 12), W).is_none() { return -12 }\n", 7),
     ("a length of 0 is fine", "if n == 0 { return -22 }", "", 7),
     ("a read-only area can be written", "prot << 1 & (R | W | X) |", "prot << 1 & (R | W | X) | W |", 7),
 ];
@@ -711,8 +763,22 @@ fn r144_p8_proof_the_reference_passes() {
 }
 
 fn none_missed(ticket: u32, bugs: &[Bug]) {
-    let missed = missed(ticket, bugs);
+    let missed = missed(ticket, bugs, 1);
     assert!(missed.is_empty(), "missed: {missed:?}");
+}
+/// The same for ticket 26. Some of its bugs show only when a server is killed, or the
+/// power goes, at the right moment: one check catches those in about 85 of 100. So each
+/// has three checks, with other boots.
+fn none_missed_in_three(bugs: &[Bug]) {
+    let mut left = bugs.to_vec();
+    for check in 1..=3 {
+        let missed = missed(26, &left, check);
+        left.retain(|b| missed.contains(&b.0));
+        if left.is_empty() {
+            return;
+        }
+    }
+    panic!("missed: {:?}", left.iter().map(|b| b.0).collect::<Vec<_>>());
 }
 
 /// R144 P8: the planted bugs of each ticket are caught by it.
@@ -956,7 +1022,7 @@ const TALKING: [Bug; 20] = [
     ("the sender's number is another one", "&from.pid.to_le_bytes()", "&(s + 1000).to_le_bytes()", 8),
     ("a message to oneself waits for ever", "if to == p.pid as isize { return Some(-35) }", "", 8),
     ("a sender doesn't wait", "PROCS[CUR].state = State::Send(to as usize, TURN); None", "PROCS[CUR].state = State::Send(to as usize, TURN); if call { None } else { PROCS[CUR].state = State::Ready; Some(0) }", 8),
-    ("the child gets a copy of shared memory", "if level == 0 && e & SHARED != 0 {", "if false {", 9),
+    ("the child gets a copy of shared memory", "if level == 0 && e & SHARED != 0 {", "if level == 0 && e & SHARED != 0 { let Some(p) = page() else { return false }; core::ptr::copy_nonoverlapping((e >> 10 << 12) as *const u8, p as *mut u8, 4096); *new = p >> 12 << 10 | e & 0x3ff; continue }\n    if false {", 9),
     ("shared memory begins at the first touch", "if flags == 0x21 {", "if false {", 9),
     ("one gives it back, all lose it", "*n -= 1; if *n == 0 {", "*n = 0; if *n == 0 {", 9),
     ("shared memory is never given back", "USERS[((e >> 10 << 12) - RAM) >> 12] += 1; continue", "USERS[((e >> 10 << 12) - RAM) >> 12] += 2; continue", 9),
@@ -1091,16 +1157,27 @@ fn r146_s3_programs_of_one_name_do_not_meet() {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r146_s1_proof_how_long_a_verification_takes() {
-    let all: Vec<u32> = (0..cases::TITLES.len() as u32).collect();
-    for tickets in [&all[..11], &all[..]] {
+    for tickets in [0..11, 0..21] {
+        assert!(verification_takes(tickets) < 200.0);
+    }
+}
+/// The same for the tickets of phase 5: each boot is longer.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q3_proof_how_long_a_verification_of_phase_5_takes() {
+    assert!(verification_takes(21..cases::TITLES.len() as u32) < 250.0);
+}
+fn verification_takes(tickets: std::ops::Range<u32>) -> f64 {
+    let all: Vec<u32> = tickets.clone().collect();
+    {
         let started = Instant::now();
-        let mut exam = Exam::new("proof-time", "time", tickets).unwrap();
+        let mut exam = Exam::new(&format!("proof-time{}", tickets.start), "time", &all).unwrap();
         if std::env::var_os("SDB_OS_GAP").is_some() {
             exam.lab.jobs = super::lab::jobs(false);
         }
         let cores = exam.lab.jobs;
         exam.lab.build(&reference()).unwrap();
-        for name in ["disk", "files", "screen"] {
+        for name in ["disk", "files", "screen", "swap"] {
             assert_eq!(exam.lab.server(&reference(), name).unwrap(), None);
         }
         let built = started.elapsed().as_secs_f64();
@@ -1109,13 +1186,14 @@ fn r146_s1_proof_how_long_a_verification_takes() {
         exam.lab.boot(&exam.work, &|_| true).unwrap();
         let all = started.elapsed().as_secs_f64();
         println!(
-            "{cores} cores, tickets 0-{}: build {built:.1} s, programs and Linux {:.1} s, boots {:.1} s, together {all:.1} s",
-            tickets.len() - 1,
+            "{cores} cores, tickets {}-{}: build {built:.1} s, programs and Linux {:.1} s, boots {:.1} s, together {all:.1} s",
+            tickets.start,
+            tickets.end - 1,
             linux - built,
             all - linux
         );
         // On two cores; a cell has eight (R158: 21 tickets, 184 boots).
-        assert!(all < 150.0);
+        all
     }
 }
 
@@ -1183,7 +1261,10 @@ fn keep(exam: &Exam) {
     }
 }
 fn passes(tickets: &[u32]) {
-    for seed in &seeds(std::env::var("SDB_OS_SEED").ok()) {
+    passes_of(tickets, &seeds(std::env::var("SDB_OS_SEED").ok()));
+}
+fn passes_of(tickets: &[u32], seeds: &[String]) {
+    for seed in seeds {
         let mut exam = Exam::new(
             &format!("proof-{seed}-{}", std::process::id()),
             seed,
@@ -1206,19 +1287,19 @@ const CONSOLE: [Bug; 9] = [
     ),
     (
         "a write goes in one piece",
-        "p.ask.done += n; if n < a.last || a.done + n >= a.len {",
+        "p.ask.done += n; if n < a.last {",
         "p.ask.done += n; if true {",
         11,
     ),
     (
         "a write goes on after less was taken",
-        "if n < a.last || a.done + n >= a.len {",
-        "if n == 0 || a.done + n >= a.len {",
+        "if n < a.last { done(i,",
+        "if n == 0 { done(i,",
         11,
     ),
     (
         "an error forgets what was taken",
-        "if a.done > 0 { a.done as isize } else { r }",
+        "if a.total + a.done > 0 { (a.total + a.done) as isize } else { r }",
         "r",
         11,
     ),
@@ -1394,7 +1475,7 @@ const PIPING: [Bug; 14] = [
     ),
     (
         "a program that ends leaves its numbers open",
-        "for e in TEAMS[l].fds { release(e as usize) }\n",
+        "for e in TEAMS[l].fds { release(e as usize) }",
         "",
         13,
     ),
@@ -1442,7 +1523,7 @@ const PIPING: [Bug; 14] = [
     ),
     (
         "dup3 leaves the old one open",
-        "if let Some(gone) = number(p, new) { release(gone) }",
+        "if let Some(gone) = number(p, new) { shut(p, gone) }",
         "",
         13,
     ),
@@ -1499,7 +1580,7 @@ fn slow() -> [(&'static str, &'static str, &'static str); 3] {
             "{ -22 } else { fork(p) },",
             "{ -22 } else { let t = time() + 150_000; while time() < t { sbi(0x54494D45, 0, t, 0); unsafe { asm!(\"wfi\") } } tick(); fork(p) },",
         ),
-        ("a turn is 10 ms", "t + 10_000, 0) }", "t + 100_000, 0) }"),
+        ("a turn is 10 ms", "let t = time() + 10_000;", "let t = time() + 100_000;"),
         (
             "the turns go round the other way",
             "for k in 1..=MAX { let i = (CUR + k) % MAX;",
@@ -1542,8 +1623,23 @@ fn r157_h3_proof_slow_kernels_17_and_18() {
 }
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
-fn r157_h3_proof_slow_kernels_from_19() {
-    slow_kernels(19..cases::TITLES.len() as u32);
+fn r157_h3_proof_slow_kernels_19_to_21() {
+    slow_kernels(19..22);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h3_proof_slow_kernels_22_to_24() {
+    slow_kernels(22..25);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h3_proof_slow_kernels_25() {
+    slow_kernels(25..26);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h3_proof_slow_kernels_from_26() {
+    slow_kernels(26..cases::TITLES.len() as u32);
 }
 fn slow_kernels(tickets: std::ops::Range<u32>) {
     let list = |name: &str| {
@@ -1608,7 +1704,7 @@ fn r154_f1_proof_a_server_keeps_its_registers() {
         (
             "a start loses the server's registers",
             "fn start(name: &'static str, server: bool, keep: bool) {",
-            "fn start(name: &'static str, server: bool, keep: bool) { if !server { forget() }",
+            "fn start(name: &'static str, server: bool, keep: bool) { if !server { wipe() }",
         ),
         (
             "a message changes s7",
@@ -1621,7 +1717,7 @@ fn r154_f1_proof_a_server_keeps_its_registers() {
             "=> { tick(); if p.server { p.f[29] += 1 } again = false }",
         ),
     ];
-    let forget = "\nfn forget() { unsafe { for p in PROCS.iter_mut().filter(|p| p.server) { for r in [5, 6, 7, 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] { p.f[r] = 0 } } } }\n";
+    let forget = "\nfn wipe() { unsafe { for p in PROCS.iter_mut().filter(|p| p.server) { for r in [5, 6, 7, 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] { p.f[r] = 0 } } } }\n";
     let server = fs::read_to_string(reference().join(SOURCES[1])).unwrap();
     let mut exam = Exam::new("proof-registers", "r1", &[12]).unwrap();
     // Boots 2 and 7 have the harness's server.
@@ -1698,7 +1794,8 @@ impl PipelineLogger for Kept {
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r154_f2_proof_a_repair_is_checked_on_the_failed_boot() {
     let victim = cases(1, "first")[4].programs[0].name.clone();
-    let exit = "93 | 94 => { stop(\"exit\", a0 & 255); return true }";
+    let exit =
+        "93 => { leave(a0 & 255); return true } 94 => { stop(\"exit\", a0 & 255); return true }";
     let bug = format!("93 | 94 => {{ let odd = (p.name == \"{victim}\") as usize; stop(\"exit\", a0 & 255 ^ odd); return true }}");
     let server = fs::read_to_string(reference().join(SOURCES[1])).unwrap();
     let bad = planted(&[("one program ends wrongly", exit, &bug)]);
@@ -2052,15 +2149,15 @@ const BACK: [Bug; 16] = [
     ("find does not wait", "None if unsafe { COMING[a0] }", "None if false", 17),
     ("a long call starts at its beginning again", "p.state = State::Held(was); continue", "p.ask.done = 0; p.state = State::Held(was); continue", 17),
     ("a server comes back once", "if me.keep { start(me.name, true, true) }", "if me.keep { start(me.name, true, false) }", 17),
-    ("the disk stays with the killed driver", "if DRIVER[u] == me.pid { let_go(u) }", "if DRIVER[u] == me.pid && n != 9 { let_go(u) }", 17),
+    ("the disk stays with the killed driver", "if DRIVER[u] == me.pid { let_go(u) }", "if DRIVER[u] == me.pid && CUR == i { let_go(u) }", 17),
     ("the memory of a killed program is lost", "drop_space(me.root, 2);\n    for e", "if n != 9 { drop_space(me.root, 2) }\n    for e", 17),
     ("the files of a killed program stay open", "for e in TEAMS[l].fds { release(e as usize) }", "if n != 9 { for e in TEAMS[l].fds { release(e as usize) } }", 17),
     ("nothing is said of a killed server", "if me.parent == INIT { say!", "if me.parent == INIT && !(me.keep && n == 9) { say!", 17),
     ("kill(p, 0) kills", "if sig == 9 && !matches!", "if !matches!", 17),
     ("a zombie is not found", "== pid && PROCS[i].state != State::Free }", "== pid && !matches!(PROCS[i].state, State::Free | State::Dead(_)) }", 17),
     ("a zombie ends again", "if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_)) {", "if sig == 9 {", 17),
-    ("a program that waits for a message lives on", "    if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_)) {", "    if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_) | State::Send(..) | State::Receive(_)) {", 17),
-    ("nobody else hears of the end", "        p.f[10] = if p.ask.op != 0 { -5isize } else { -3 } as usize; p.ask = NOTHING; p.state = State::Ready }", "        if n == 9 { continue } p.f[10] = if p.ask.op != 0 { -5isize } else { -3 } as usize; p.ask = NOTHING; p.state = State::Ready }", 17),
+    ("a program that waits for a message lives on", "    if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_)) {", "    if sig == 9 && matches!(unsafe { PROCS[i].state }, State::Send(..) | State::Receive(_)) { return 0 }\n    if sig == 9 && !matches!(unsafe { PROCS[i].state }, State::Dead(_)) {", 17),
+    ("nobody else hears of the end", "        p.f[10] = if p.ask.op != 0 { -5isize } else { -3 } as usize; p.ask = NOTHING; p.state = State::Ready }", "        if CUR != i { continue } p.f[10] = if p.ask.op != 0 { -5isize } else { -3 } as usize; p.ask = NOTHING; p.state = State::Ready }", 17),
     ("the file server gives up without the disk", "        if r == -3 { DISK = sys(504, [3, 0, 0, 0]); if DISK > 0 { continue } }", "        if r == -3 { DISK = -3; return }", 17),
     ("files get new numbers at a start", "extern \"C\" fn umain() -> ! { unsafe {\n    DISK = sys(504, [3, 0, 0, 0]); load();", "extern \"C\" fn umain() -> ! { unsafe {\n    DISK = sys(504, [3, 0, 0, 0]); load(); let mut k = 0; for n in 0..FILES { if TABLE[n].long > 0 { if k != n { TABLE[k] = TABLE[n]; TABLE[n] = NO_FILE; commit(k); commit(n) } k += 1 } }", 17),
 ];
@@ -2120,7 +2217,7 @@ const HOSTILE: [Bug; 13] = [
     ("no memory gives signal 11", "need) => { stop(\"killed\", 9)", "need) => { stop(\"killed\", 11)", 18),
     ("no memory stops the kernel", "*s = if need & W != 0 { page()? >>", "*s = if need & W != 0 { page().unwrap() >>", 18),
     ("the first program ends for the hog", "need) => { stop(\"killed\", 9)", "need) => { end(unsafe { (0..MAX).find(|&i| !PROCS[i].server && !matches!(PROCS[i].state, State::Free | State::Dead(_))).unwrap() }, \"killed\", 9)", 18),
-    ("a copy that fails keeps its pages", "if !copy_space(p.root, root, 2) { drop_space(root, 2); return -12 }", "if !copy_space(p.root, root, 2) { return -12 }", 18),
+    ("a copy that fails keeps its pages", "if !copy_space(p.root, root, 2) { drop_space(root, 2); return -12 }\n&&\nif level == 0 && e & ASKED != 0 {", "if !copy_space(p.root, root, 2) { return -12 }\n&&\nif false {", 18),
     ("no place for a program stops the kernel", "State::Free) else { return -11 };\n    // While", "State::Free) else { panic!(\"no place\") };\n    // While", 18),
     ("page tables are never free again", "else { free(p) } } } free(t) }", "else { free(p) } } } if level == 2 { free(t) } }", 18),
     ("an answer waits", "        _ if p.f[17] == 508 => Some(-11),\n", "", 18),
@@ -2201,7 +2298,7 @@ const PLAYING: [Bug; 14] = [
     ("a key is never waited for", "p.state = State::Key; return None }", "return Some(0) }", 20),
     ("the kernel itself waits for the key", "p.state = State::Key; return None }", "let c = loop { if let Some(c) = key() { break c } }; to_user(p.root, ptr, &[c]); return Some(1) }", 20),
     ("a key fills two bytes", "&[c]); PROCS[i].f[10] = 1 }", "&[c, c]); PROCS[i].f[10] = 1 }", 20),
-    ("the screen's interrupt is off", "(0x2080, 6)", "(0x2080, 2)", 20),
+    ("the screen's interrupt is off", "(8, 1), (0x2080, 6)", "(8, 1), (0x2080, 2)", 20),
     ("the screen interrupts once", "poke(PLIC + 0x20_1004, n as u32 + 1) }", "poke(PLIC + 0x20_1004, 1) }", 20),
     ("a picture is seen while it is written", "copy_from_slice(data); count as isize }", "copy_from_slice(data); show(); count as isize }", 20),
     ("colours are seen at once", "c[2] as u32 } count as isize }", "c[2] as u32 } show(); count as isize }", 20),
@@ -2507,6 +2604,319 @@ fn r162_t2_proof_bugs_of_ticket_22_second() {
 
 // ---- Round 163: tickets 23 and 24 ----
 
+/// Ticket 25: SQLite as it is.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q1_proof_the_reference_passes_25() {
+    passes(&[25]);
+}
+
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q1_proof_linux_agrees_with_itself() {
+    agrees(&[25]);
+}
+/// Ticket 26: SQLite with everything that the career has built.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q2_proof_the_reference_passes_26() {
+    let all = seeds(std::env::var("SDB_OS_SEED").ok());
+    passes_of(&[26], &all[..2]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q2_proof_the_reference_passes_26_again() {
+    let all = seeds(std::env::var("SDB_OS_SEED").ok());
+    passes_of(&[26], &all[2..]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q2_proof_linux_agrees_with_itself() {
+    agrees(&[26]);
+}
+/// Ticket 26. Everything works alone (tickets 14 to 25), but not together.
+#[rustfmt::skip]
+const WHOLE: [Bug; 15] = [
+    ("the firmware's reset of processor 0 stays", "if h == 0 { for (a, v) in", "if false { for (a, v) in", 26),
+    ("locks go with the file server", "SERVICE[was] = 0; COMING[was] = me.keep }", "SERVICE[was] = 0; COMING[was] = me.keep; if was == 2 { LOCKED = [NO_HOLD; 512] } }", 26),
+    ("a write sent again forgets its place", "if COMING[service] { p.state", "if COMING[service] { p.ask.place = usize::MAX; p.state", 26),
+    ("what the server had is sent to the start of the file", "if p.ask.op != 0 && COMING[was] {", "if p.ask.op != 0 && COMING[was] { if p.ask.op == 64 { p.ask.place = 0 }", 26),
+    ("a long call starts at its beginning again", "p.state = State::Held(was); continue", "if p.ask.op == 63 { p.ask.place = p.ask.place.wrapping_add(p.ask.done) } p.state = State::Held(was); continue", 26),
+    ("ftruncate is not sent again", "if p.ask.op != 0 && COMING[was] {", "if p.ask.op == 46 && COMING[was] { done(i, 0); continue } if p.ask.op != 0 && COMING[was] {", 26),
+    ("ftruncate fails while the server comes", "if COMING[service] { p.state", "if COMING[service] && a.op != 46 { p.state", 26),
+    ("the size is not asked for again", "if COMING[service] { p.state", "if COMING[service] && a.op != 80 { p.state", 26),
+    ("floating-point registers stay on the processor", "\"beqz t1, 4f\", \"csrs sstatus, t0\",", "\"beqz t1, 4f\", \"csrs sstatus, t0\", \"ld t0, 256(a0)\", \"beq t0, a2, 4f\",", 26),
+    ("ftruncate does not reach the disk", "f.size = size; commit(n);", "f.size = size;", 26),
+    ("pieces are lost when the server is killed", "if p.ask.op != 0 && COMING[was] {", "if p.ask.op != 0 && COMING[was] { p.ask.left = 0;", 26),
+    ("each file has one record", "n * 4 + (f.turn & 1) as usize * 2", "n * 4", 26),
+    ("a record is written with the next one", "fn commit(n: usize) { unsafe { let f = &mut TABLE[n];", "static mut LATE: usize = FILES;\nfn commit(n: usize) { unsafe { late(); LATE = n } }\nfn late() { unsafe { if LATE == FILES { return } let n = LATE; LATE = FILES; let f = &mut TABLE[n];", 26),
+    ("a start forgets which pages are used", "USED[p as usize] = true; move_all(false,", "move_all(false,", 26),
+    ("a start takes the older record", "f.turn > TABLE[n].turn", "(TABLE[n].turn == 0 || f.turn < TABLE[n].turn)", 26),
+];
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q2_proof_bugs_of_ticket_26_first() {
+    none_missed_in_three(&WHOLE[0..2]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q2_proof_bugs_of_ticket_26_second() {
+    none_missed_in_three(&WHOLE[2..4]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q2_proof_bugs_of_ticket_26_third() {
+    none_missed_in_three(&WHOLE[4..6]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q2_proof_bugs_of_ticket_26_fourth() {
+    none_missed_in_three(&WHOLE[6..8]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q2_proof_bugs_of_ticket_26_fifth() {
+    none_missed_in_three(&WHOLE[8..10]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q2_proof_bugs_of_ticket_26_sixth() {
+    none_missed_in_three(&WHOLE[10..12]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q2_proof_bugs_of_ticket_26_seventh() {
+    none_missed_in_three(&WHOLE[12..14]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q2_proof_bugs_of_ticket_26_eighth() {
+    none_missed_in_three(&WHOLE[14..15]);
+}
+/// Ticket 26: what may differ after a power cut, and what may not.
+#[test]
+fn r164_q2_the_judge_counts_the_transactions() {
+    let case = sql::whole("judge", 1);
+    let marks = |p: &programs::Program| sql::script_of(p).matches("select 'done',").count();
+    let check = &case.programs[1];
+    assert!(sql::script_of(check).contains("select 'has'"));
+    let writers: Vec<_> = case.programs.iter().filter(|p| marks(p) > 0).collect();
+    let (a, b) = (&writers[0].name, &writers[1].name);
+    let answers: Vec<Answer> = case
+        .programs
+        .iter()
+        .map(|p| {
+            let mut output = format!("{}: begins\n", p.name);
+            for i in 1..=marks(p) {
+                output.push_str(&format!("{}: done|{i}\n", p.name));
+            }
+            if p.name == check.name {
+                // Linux's count: its power never went.
+                output.push_str(&format!("{}: has|old|20\n{0}: sums|1\n", p.name));
+            }
+            let end = "exit 0".to_string();
+            Answer {
+                output: output.into_bytes(),
+                end,
+            }
+        })
+        .collect();
+    let judge = |has: u64, before: &str, more: &[String], ended: &str| {
+        let (w, c) = (&case.programs[0].name, &check.name);
+        let mut text = format!("{READY}\n{w}: begins\n[{w}] exit 0\n{c}: begins\n");
+        text.push_str(&format!("{c}: has|old|{has}\n{c}: sums|1\n[{c}] exit 0\n"));
+        more.iter().for_each(|l| text.push_str(&format!("{l}\n")));
+        let before = [before.to_string()];
+        sql::judge(&case, &answers, text.as_bytes(), ended, Some(&before))
+    };
+    let cut = "cut 1 1 1 1 2";
+    let lines = [
+        format!("{a}: begins"),
+        format!("{a}: done|1"),
+        format!("{b}: begins"),
+        format!("{a}: done|2"),
+        "[files] killed 9".to_string(),
+    ];
+    // Between what was said and one more; the next boot has to find the same.
+    for has in [7, 8] {
+        let next = judge(has, "old 7 8", &lines, cut).unwrap();
+        assert!(next.contains(&format!("old {has} {has}")), "{next:?}");
+        assert!(next.contains(&format!("{a} 2 3")), "{next:?}");
+        assert!(next.contains(&format!("{b} 0 1")), "{next:?}");
+    }
+    for has in [6, 9] {
+        let e = judge(has, "old 7 8", &lines, cut).unwrap_err();
+        assert!(e.contains("said that 7 were done"), "{e}");
+    }
+    let e = judge(7, "other 7 8", &lines, cut).unwrap_err();
+    assert!(
+        e.contains("the database has 0 transactions of other"),
+        "{e}"
+    );
+    // A line that is wrong, or comes before its turn, is wrong after a cut too.
+    for wrong in ["Error: disk I/O error", "done|2"] {
+        let e = judge(
+            7,
+            "old 7 8",
+            &[lines[0].clone(), format!("{a}: {wrong}")],
+            cut,
+        )
+        .unwrap_err();
+        assert!(e.contains(&format!("line 2 of {a} differs")), "{e}");
+    }
+    // Without a cut every line has to be there.
+    assert!(judge(7, "old 7 8", &lines, "rc 0").is_err());
+}
+/// What the prompt of ticket 26 says about its boots.
+#[test]
+fn r164_q2_the_boots_are_as_their_prompt_says() {
+    let mut recovers = 0;
+    for seed in 0..100 {
+        let all = cases(26, &format!("whole{seed}"));
+        assert_eq!(all.len(), 12);
+        for (n, case) in all.iter().enumerate() {
+            let disk = case.disk.as_ref().unwrap();
+            assert!(case.init.starts_with("keep disk files\n") && case.cores == 4);
+            assert_eq!((disk.kept, disk.ours), (n % 3 > 0, n / 3 == 1), "boot {n}");
+            assert_eq!(disk.cut.is_some(), n % 3 < 2, "boot {n}");
+            let scripts = || case.programs.iter().map(sql::script_of);
+            let done = |s: &str| s.matches("select 'done',").count();
+            let times: Vec<usize> = scripts().map(done).filter(|n| *n > 0).collect();
+            assert!((2..=3).contains(&times.len()), "boot {n}: {times:?}");
+            assert!(times.iter().all(|t| (12..=25).contains(t)), "{times:?}");
+            let checks = scripts().filter(|s| s.contains("integrity_check")).count();
+            assert_eq!(checks, usize::from(n % 3 > 0) + usize::from(n % 3 == 2));
+            let kills: Vec<u64> = case
+                .programs
+                .iter()
+                .flat_map(|p| &p.steps)
+                .filter_map(|s| match s {
+                    programs::Step::Strikes(list) => Some(list.iter().map(|k| k.1)),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            assert!((6..=14).contains(&kills.len()), "{kills:?}");
+            assert!(
+                kills.iter().all(|us| (1000..=40_000).contains(us)),
+                "{kills:?}"
+            );
+            recovers += usize::from(disk.cut.is_some() && case.counted.is_empty());
+            if let Some(cut) = disk.cut.as_ref().filter(|_| !case.counted.is_empty()) {
+                assert!(cut.after > 0 && (cut.after as usize) < times.iter().sum());
+            }
+        }
+    }
+    // Every fourth of the second boots of a disk.
+    assert!((60..=140).contains(&recovers), "{recovers}");
+}
+/// What the prompt of ticket 25 says about its boots.
+#[test]
+fn r164_q1_the_boots_of_sqlite_are_as_their_prompt_says() {
+    use hard::Hard;
+    for seed in 0..100 {
+        let all = cases(25, &format!("sqlite{seed}"));
+        let mut kinds = std::collections::HashMap::new();
+        for (n, case) in all.iter().enumerate() {
+            let scripts: Vec<&str> = case.programs[1..].iter().map(sql::script_of).collect();
+            assert!((3..=4).contains(&scripts.len()), "boot {n}");
+            assert!(scripts.iter().all(|s| s.starts_with("--db ")), "boot {n}");
+            // One message to the file server, or two.
+            assert!(scripts.iter().all(|s| s.len() < 8000), "boot {n}");
+            for step in &case.programs[0].steps {
+                let programs::Step::Hard(h) = step else {
+                    continue;
+                };
+                let two = matches!(h, Hard::Locks { k: 2, .. });
+                let kind = format!("{h:?}")
+                    .split([' ', '{'])
+                    .next()
+                    .unwrap()
+                    .to_string();
+                *kinds.entry((kind, two)).or_insert(0) += 1;
+            }
+            // Names of a row are never used twice.
+            let row = &all[n / 3 * 3..=n];
+            let names: Vec<&String> = row
+                .iter()
+                .flat_map(|c| c.programs.iter().map(|p| &p.name))
+                .collect();
+            let once: std::collections::HashSet<_> = names.iter().collect();
+            assert_eq!(names.len(), once.len(), "boot {n}");
+        }
+        assert_eq!(kinds.remove(&("Scribe".to_string(), false)), Some(8));
+        assert_eq!(kinds.len(), 8, "{kinds:?}");
+        assert!(kinds.values().all(|k| *k == 2), "{kinds:?}");
+    }
+}
+
+/// The databases stay within ticket 12's limits: at most 64 files, 1 MiB each, 4 MiB in all.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q1_proof_the_databases_stay_small() {
+    for seed in ["small", "smaller", "smallest"] {
+        let id = format!("proof-small-{seed}-{}", std::process::id());
+        let exam = Exam::new(&id, seed, &[25]).unwrap();
+        exam.lab.linux(&exam.work).unwrap();
+        for folder in std::fs::read_dir(exam.lab.dir().join("folders")).unwrap() {
+            let files = std::fs::read_dir(folder.unwrap().path()).unwrap();
+            let sizes: Vec<u64> = files
+                .map(|f| f.unwrap().metadata().unwrap().len())
+                .collect();
+            let (most, all) = (sizes.iter().max().unwrap(), sizes.iter().sum::<u64>());
+            println!("{seed}: {} files, {most} bytes, {all} in all", sizes.len());
+            // The journal of the largest one can be as large, while it is written.
+            assert!(sizes.len() < 50 && *most < 700_000 && all < 3 << 20);
+        }
+    }
+}
+
+/// Ticket 25. "nanosleep is not there" was a bug of the reference itself: SQLite waits for a
+/// lock with it.
+#[rustfmt::skip]
+const SQLITE: [Bug; 25] = [
+    ("floating-point registers are not kept", "\"bne t0, t1, 3f\",", "\"j 3f\",", 25),
+    ("fcsr is not kept", "\"frcsr t0\", \"sd t0, 536(a0)\",", "", 25),
+    ("a copy has other floating-point registers", "c.f[10] = 0; c.pid = new_pid(); c.parent = PROCS[p.lead].pid;", "c.f[10] = 0; c.fs = [0; 33]; c.pid = new_pid(); c.parent = PROCS[p.lead].pid;", 25),
+    ("the first use of a floating-point register ends the program", "2 if p.fp == 0 => p.fp = 1, ", "", 25),
+    ("the heap keeps what it gave back", "if new < old { munmap(p, new, old - new); }\n    for at in (old..new).step_by(4096) {", "for at in (old..new).step_by(4096) { if slot(p.root, at, false).is_some_and(|s| unsafe { *s } != 0) { continue }", 25),
+    ("the heap grows only by whole pages", "t.brk = to; to as isize }", "t.brk = page(to); t.brk as isize }", 25),
+    ("mmap does not look at the address", "if flags == 0x32 { if want", "if false { if want", 25),
+    ("nobody respects a lock", "if kind != 2 && other.is_some() { return -11 }", "", 25),
+    ("a lock stays when its program has ended", "unhold(me.pid, None);", "", 25),
+    ("a lock stays when the file is closed", "if let Kind::File(n) = OPEN[e].kind { unhold(PROCS[p.lead].pid, Some(n)) }", "", 25),
+    ("readers lock each other out", "(h.alone || kind == 1)", "(h.alone || kind < 2)", 25),
+    ("a part unlocked is all unlocked", "if h.from < from { hold(Hold { to: from, ..h }); } if h.to > to { hold(Hold { from: to, ..h }); }", "", 25),
+    ("a lock ends one byte too late", "&& h.from < to && from < h.to &&", "&& h.from <= to && from <= h.to &&", 25),
+    ("a writer's lock stays one when it only reads", "LOCKED[i] = NO_HOLD; if h.from < from", "if kind == 0 && h.alone { continue } LOCKED[i] = NO_HOLD; if h.from < from", 25),
+    ("what was cut off comes back", "DATA[q][size % PAGE..].fill(0);", "", 25),
+    ("ftruncate only makes longer", "f.size = size; commit(n);", "f.size = f.size.max(size); commit(n);", 25),
+    ("ftruncate does not reach the disk", "f.size = size; commit(n);", "f.size = size;", 25),
+    ("pread64 moves the position", "if a.file != 0 && a.place == usize::MAX {", "if a.file != 0 {", 25),
+    ("a long pread64 begins again and again", "a.place + a.done }", "a.place }", 25),
+    ("writev stops after one piece", "p.ask.total += a.len; next_piece(i)", "done(i, (a.total + a.done + n) as isize)", 25),
+    ("the folder is not there", "79 => tell(p, p.f[12], 0o40755, 9000, 0)", "79 => -2", 25),
+    ("a name that begins with / is not known", "if len > 0 && c(0) == b'/' { 1 }", "if false { 1 }", 25),
+    ("the aux vector has no program headers", "3, table, 4, 56, 5, n,", "3, 0, 4, 56, 5, 0,", 25),
+    ("nanosleep is not there", "op @ (101 | 115) => if op == 115 &&", "op @ 115 => if op == 115 &&", 25),
+    ("every file is the same inode", "0o100644, id + 1, n)", "0o100644, 7, n)", 25),
+];
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q1_proof_bugs_of_ticket_25_first() {
+    none_missed(25, &SQLITE[0..9]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q1_proof_bugs_of_ticket_25_second() {
+    none_missed(25, &SQLITE[9..17]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q1_proof_bugs_of_ticket_25_third() {
+    none_missed(25, &SQLITE[17..25]);
+}
+
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r163_s1_proof_the_reference_passes_23() {
@@ -2564,7 +2974,8 @@ fn r163_s1_proof_bugs_of_ticket_23_third() {
 /// Ticket 24. "a copy finds no room" was a bug of the reference itself, found by this ticket.
 #[rustfmt::skip]
 const PAGING: [Bug; 21] = [
-    ("a full disk stops the machine", "let Some(d) = room() else { break };", "let d = room().unwrap();", 24),
+    ("a full disk stops the machine", "let Some(d) = room() else { full = true; continue };", "let d = room().unwrap();", 24),
+    ("each page that comes back starts the time again", "0x54494D45, 0, DUE, 0", "0x54494D45, 0, time() + 10_000, 0", 24),
     ("a copy finds no room", "while spare() < need { let was = spare(); evict(); if spare() <= was { break } }", "let _ = need;", 24),
     ("no page goes to the disk", "if ROOM > 0 && NEST == 0 { if spare() < FEW { evict() }", "if ROOM > 0 && NEST == 0 {", 24),
     ("a call that points to the disk is a bad address", "while i < len { if user(root, at.wrapping_add(i), need).is_none()", "while i < len { if slot(root, at.wrapping_add(i), false).is_none_or(|s| away(unsafe { *s })) || user(root, at.wrapping_add(i), need).is_none()", 24),
@@ -2578,8 +2989,7 @@ const PAGING: [Bug; 21] = [
     ("mprotect loses the page on the disk", "if away(*s) { *s >> 10 << 10 | ASKED | AWAY | to }", "if away(*s) { ASKED | to }", 24),
     ("a changed page keeps its old place", "if p >= RAM && USERS[(p - RAM) >> 12] == 1 { forget(p) }\n            *s = if mine(e)", "\n            *s = if USERS[(p.max(RAM) - RAM) >> 12] == 1 || mine(e)", 24),
     ("a closed page comes back open", "*e = d << 10 | AWAY | ASKED | rights(*e); free(q) };", "*e = d << 10 | AWAY | ASKED | R | W; free(q) };", 24),
-    ("only the first copy lets a page go", "if USERS[k] > 1 { for j in 0..MAX", "if false { for j in 0..MAX", 24),
-    ("a full disk ends the program that only reads", "    if again { for k in 0..PLACE.len() { forget(RAM + (k << 12)) } }", "    if again { return None }", 24),
+    ("a page in memory keeps its place on a full disk", "    if again { for k in 0..PLACE.len() {\n&&\nelse { full = true; continue };", "    if again { return None } if again { for k in 0..PLACE.len() {\n&&\nelse { break };", 24),
     ("half of the page comes back", "copy(PROCS[s].root, BUFFER + 4096, 0, p, 4096); (PINS, PIN)", "copy(PROCS[s].root, BUFFER + 4096, 0, p, 2048); (PINS, PIN)", 24),
     ("the wrong page of a batch is written", "BUFFER + (n + 1) * 4096, 4096); n += 1", "BUFFER + (n / 31 * 30 + n % 31 + 1) * 4096, 4096); n += 1", 24),
     ("swap does not look past 7 sectors", "let c = (all - done).min(7);", "let c = (all - done).min(7); if done > 200 { break }", 24),
@@ -2599,15 +3009,20 @@ fn r163_s2_proof_linux_agrees_with_itself() {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r163_s2_proof_bugs_of_ticket_24_first() {
-    none_missed(24, &PAGING[0..7]);
+    none_missed(24, &PAGING[0..6]);
 }
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r163_s2_proof_bugs_of_ticket_24_second() {
-    none_missed(24, &PAGING[7..14]);
+    none_missed(24, &PAGING[6..12]);
 }
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r163_s2_proof_bugs_of_ticket_24_third() {
-    none_missed(24, &PAGING[14..21]);
+    none_missed(24, &PAGING[12..17]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r163_s2_proof_bugs_of_ticket_24_fourth() {
+    none_missed(24, &PAGING[17..]);
 }

@@ -1,11 +1,12 @@
-//! Reference microkernel, tickets 0-24: the bundle, programs in user mode, page
+//! Reference microkernel, tickets 0-25: the bundle, programs in user mode, page
 //! tables, checked calls, a timer that shares the processor, sleeping, copies
 //! of a program, memory on request, messages, shared memory, a console and a
 //! file server that are programs, pipes, a disk whose driver is a program,
 //! servers that start again, and no panic when a program takes all there is,
 //! up to eight processors, of which one at a time is in the kernel, threads that
 //! wait with `futex`, copies that share their pages until one writes, signals, and
-//! pages that a program of its own moves to the disk when memory is short.
+//! pages that a program of its own moves to the disk when memory is short, and what
+//! a C library and SQLite ask for.
 #![no_std]
 #![no_main]
 use core::arch::{asm, global_asm};
@@ -25,13 +26,19 @@ global_asm!(
     "sd s2, 144(a0)", "sd s3, 152(a0)", "sd s4, 160(a0)", "sd s5, 168(a0)", "sd s6, 176(a0)", "sd s7, 184(a0)", "sd s8, 192(a0)", "sd s9, 200(a0)", "sd s10, 208(a0)", "sd s11, 216(a0)",
     "sd t3, 224(a0)", "sd t4, 232(a0)", "sd t5, 240(a0)", "sd t6, 248(a0)",
     "csrr t0, sscratch", "sd t0, 80(a0)", "csrr t0, sepc", "sd t0, 0(a0)",
-    "ld sp, 256(a0)", "call on_trap",
+    // The floating-point registers, if the program has changed them (sstatus.FS is 3).
+    "csrr t0, sstatus", "srli t0, t0, 13", "andi t0, t0, 3", "li t1, 3", "bne t0, t1, 3f",
+    "fsd f0, 280(a0)", "fsd f1, 288(a0)", "fsd f2, 296(a0)", "fsd f3, 304(a0)", "fsd f4, 312(a0)", "fsd f5, 320(a0)", "fsd f6, 328(a0)", "fsd f7, 336(a0)", "fsd f8, 344(a0)", "fsd f9, 352(a0)", "fsd f10, 360(a0)", "fsd f11, 368(a0)", "fsd f12, 376(a0)", "fsd f13, 384(a0)", "fsd f14, 392(a0)", "fsd f15, 400(a0)", "fsd f16, 408(a0)", "fsd f17, 416(a0)", "fsd f18, 424(a0)", "fsd f19, 432(a0)", "fsd f20, 440(a0)", "fsd f21, 448(a0)", "fsd f22, 456(a0)", "fsd f23, 464(a0)", "fsd f24, 472(a0)", "fsd f25, 480(a0)", "fsd f26, 488(a0)", "fsd f27, 496(a0)", "fsd f28, 504(a0)", "fsd f29, 512(a0)", "fsd f30, 520(a0)", "fsd f31, 528(a0)", "frcsr t0", "sd t0, 536(a0)",
+    "3: ld sp, 256(a0)", "call on_trap",
     // pause(at): the kernel stops here, its place in `at`, while two servers run; `leap`
     // goes on from there.
     ".globl pause", "pause:", "addi sp, sp, -112", "sd ra, 0(sp)", "sd s0, 8(sp)", "sd s1, 16(sp)", "sd s2, 24(sp)", "sd s3, 32(sp)", "sd s4, 40(sp)", "sd s5, 48(sp)", "sd s6, 56(sp)", "sd s7, 64(sp)", "sd s8, 72(sp)", "sd s9, 80(sp)", "sd s10, 88(sp)", "sd s11, 96(sp)", "sd sp, 0(a0)", "call deep",
     ".globl leap", "leap:", "mv sp, a0", "ld ra, 0(sp)", "ld s0, 8(sp)", "ld s1, 16(sp)", "ld s2, 24(sp)", "ld s3, 32(sp)", "ld s4, 40(sp)", "ld s5, 48(sp)", "ld s6, 56(sp)", "ld s7, 64(sp)", "ld s8, 72(sp)", "ld s9, 80(sp)", "ld s10, 88(sp)", "ld s11, 96(sp)", "addi sp, sp, 112", "ret",
     ".globl enter", "enter:", // a0 = frame, a1 = satp, a2 = this processor's stack
-    "sd a2, 256(a0)", "csrw satp, a1", "sfence.vma", "ld t0, 0(a0)", "csrw sepc, t0", "csrw sscratch, a0",
+    // A program that never used floating-point registers has none: its first use traps.
+    "li t0, 0x6000", "csrc sstatus, t0", "ld t1, 272(a0)", "beqz t1, 4f", "csrs sstatus, t0", "ld t0, 536(a0)", "fscsr t0",
+    "fld f0, 280(a0)", "fld f1, 288(a0)", "fld f2, 296(a0)", "fld f3, 304(a0)", "fld f4, 312(a0)", "fld f5, 320(a0)", "fld f6, 328(a0)", "fld f7, 336(a0)", "fld f8, 344(a0)", "fld f9, 352(a0)", "fld f10, 360(a0)", "fld f11, 368(a0)", "fld f12, 376(a0)", "fld f13, 384(a0)", "fld f14, 392(a0)", "fld f15, 400(a0)", "fld f16, 408(a0)", "fld f17, 416(a0)", "fld f18, 424(a0)", "fld f19, 432(a0)", "fld f20, 440(a0)", "fld f21, 448(a0)", "fld f22, 456(a0)", "fld f23, 464(a0)", "fld f24, 472(a0)", "fld f25, 480(a0)", "fld f26, 488(a0)", "fld f27, 496(a0)", "fld f28, 504(a0)", "fld f29, 512(a0)", "fld f30, 520(a0)", "fld f31, 528(a0)", "li t0, 0x2000", "csrc sstatus, t0",
+    "4: sd a2, 256(a0)", "csrw satp, a1", "sfence.vma", "ld t0, 0(a0)", "csrw sepc, t0", "csrw sscratch, a0",
     "ld ra, 8(a0)", "ld sp, 16(a0)", "ld gp, 24(a0)", "ld tp, 32(a0)", "ld t0, 40(a0)", "ld t1, 48(a0)", "ld t2, 56(a0)", "ld s0, 64(a0)", "ld s1, 72(a0)",
     "ld a1, 88(a0)", "ld a2, 96(a0)", "ld a3, 104(a0)", "ld a4, 112(a0)", "ld a5, 120(a0)", "ld a6, 128(a0)", "ld a7, 136(a0)",
     "ld s2, 144(a0)", "ld s3, 152(a0)", "ld s4, 160(a0)", "ld s5, 168(a0)", "ld s6, 176(a0)", "ld s7, 184(a0)", "ld s8, 192(a0)", "ld s9, 200(a0)", "ld s10, 208(a0)", "ld s11, 216(a0)",
@@ -153,9 +160,11 @@ fn from_user(root: usize, va: usize) -> Option<usize> { let mut v = [0u8; 8];
 /// Linux's protection bits (1 read, 2 write, 4 run) as page bits.
 fn perms(prot: usize) -> usize { prot << 1 & (R | W | X) | if prot & 2 != 0 { R } else { 0 } }
 const LARGEST: usize = 4 << 30;
-fn mmap(p: &mut Proc, len: usize, prot: usize, flags: usize) -> isize {
-    if len == 0 || flags != 0x22 && flags != 0x21 { return -22 } if len > LARGEST { return -12 }
-    let (at, n) = (team(p).free_at, (len + 4095) >> 12); team(p).free_at += (n + 1) << 12;
+fn mmap(p: &mut Proc, want: usize, len: usize, prot: usize, flags: usize) -> isize {
+    if len == 0 || !matches!(flags, 0x21 | 0x22 | 0x32) { return -22 } if len > LARGEST { return -12 }
+    let (mut at, n) = (team(p).free_at, (len + 4095) >> 12);
+    // At this address, whatever is there now.
+    if flags == 0x32 { if want & 4095 != 0 { return -22 } if want < 4096 || want + len > TOP - STACK - 65536 { return -12 } at = want; munmap(p, at, len); team(p).free_at = team(p).free_at.max(if at >= AREA { at + ((n + 1) << 12) } else { 0 }) } else { team(p).free_at += (n + 1) << 12; }
     for i in 0..n { match slot(p.root, at + (i << 12), true) { Some(s) => unsafe { *s = ASKED | perms(prot);
         // Shared memory exists at once: otherwise parent and child could each get a page of their own.
         if flags == 0x21 { let Some(q) = page() else { munmap(p, at, len); return -12 }; *s = q >> 12 << 10 | ASKED | SHARED | if perms(prot) == 0 { HELD } else { perms(prot) | V | U | AD } } }, None => { munmap(p, at, len); return -12 } } } at as isize }
@@ -163,6 +172,10 @@ fn pages(at: usize, len: usize) -> Option<usize> { if at & 4095 != 0 || len >= 1
 fn munmap(p: &mut Proc, at: usize, len: usize) -> isize {
     let Some(n) = pages(at, len) else { return -22 }; if n == 0 { return -22 }
     for i in 0..n { if let Some(s) = slot(p.root, at + (i << 12), false) { unsafe { if away(*s) { left(*s >> 10) } if *s & (V | HELD) != 0 { free(*s >> 10 << 12) } *s = 0; CHANGED = true } } } 0 }
+/// `brk`: the new end of the heap, or the old one if that is not possible.
+fn brk(p: &mut Proc, to: usize) -> isize { let t = team(p); if to < t.heap || to > t.heap + LARGEST { return t.brk as isize } let page = |a: usize| (a + 4095) & !4095; let (old, new) = (page(t.brk), page(to));
+    if new < old { munmap(p, new, old - new); }
+    for at in (old..new).step_by(4096) { match slot(p.root, at, true) { Some(s) => unsafe { *s = ASKED | R | W }, None => { if at > old { munmap(p, old, at - old); } return t.brk as isize } } } t.brk = to; to as isize }
 fn mprotect(p: &mut Proc, at: usize, len: usize, prot: usize) -> isize {
     let Some(n) = pages(at, len) else { return -22 };
     for i in 0..n { match slot(p.root, at + (i << 12), false) { Some(s) if unsafe { *s } != 0 => unsafe {
@@ -189,17 +202,18 @@ fn forget(p: usize) { unsafe { let k = &mut PLACE[(p - RAM) >> 12]; if *k > 0 { 
 static mut PINS: [usize; 8] = [0; 8]; static mut PIN: usize = 0;
 fn pin(p: usize) { unsafe { PIN = (PIN + 1) % 8; PINS[PIN] = p } }
 fn room() -> Option<usize> { unsafe { for again in [true, false] { while LOOK < ROOM { if PLACES[LOOK] == 0 { return Some(LOOK) } LOOK += 1 }
-    // Nothing is free: pages that are in memory need no place.
-    if again { for k in 0..PLACE.len() { forget(RAM + (k << 12)) } } } None } }
+    // Nothing is free: pages that are in memory need no place, unless a copy of the program
+    // needs it: then they can go again for nothing.
+    if again { for k in 0..PLACE.len() { if PLACE[k] > 0 && PLACES[PLACE[k] as usize - 1] == 1 { forget(RAM + (k << 12)) } } } } None } }
 /// Where the search for the next page goes on: the program, and the address.
 static mut HAND: (usize, usize) = (0, AREA); const AREA: usize = 0x20_0000_0000;
 /// Up to 32 pages of areas go to the disk, in turn over all programs; not those of servers.
-fn evict() { unsafe { let Some(s) = idle() else { return }; let kept = (PINS, PIN); let mut list = [0usize; BATCH]; let mut n = 0; let mut rounds = 0; let goal = spare() + BATCH;
+fn evict() { unsafe { let Some(s) = idle() else { return }; let kept = (PINS, PIN); let mut list = [0usize; BATCH]; let mut n = 0; let mut rounds = 0; let mut full = false; let goal = spare() + BATCH;
     while rounds < 3 && n < BATCH && spare() < goal { let (i, va) = HAND; if i >= MAX { HAND = (0, AREA); rounds += 1; continue }
         let p = &PROCS[i]; if matches!(p.state, State::Free | State::Dead(_)) || p.lead != i || p.server || va >= TEAMS[i].free_at { HAND = (i + 1, AREA); continue }
         let Some(e) = slot(p.root, va, false) else { HAND.1 = (va | (1 << 21) - 1) + 1; continue }; HAND.1 += 4096;
         let v = *e; let q = v >> 10 << 12; if v & ASKED == 0 || v & SHARED != 0 || v & (V | HELD) == 0 || q < RAM || q == zero() || kept.0.contains(&q) { continue }
-        let k = (q - RAM) >> 12; if PLACE[k] == 0 { let Some(d) = room() else { break }; PLACES[d] = 1; PLACE[k] = d as u32 + 1; HERE[d] = k as u16; list[n] = d; copy(0, q, PROCS[s].root, BUFFER + (n + 1) * 4096, 4096); n += 1 }
+        let k = (q - RAM) >> 12; if PLACE[k] == 0 { if full { continue } let Some(d) = room() else { full = true; continue }; PLACES[d] = 1; PLACE[k] = d as u32 + 1; HERE[d] = k as u16; list[n] = d; copy(0, q, PROCS[s].root, BUFFER + (n + 1) * 4096, 4096); n += 1 }
         let d = PLACE[k] as usize - 1; CHANGED = true; let mut go = |e: *mut usize| { PLACES[d] += 1; *e = d << 10 | AWAY | ASKED | rights(*e); free(q) };
         // Copies of a program have the page at the same address.
         if USERS[k] > 1 { for j in 0..MAX { if j != i && PROCS[j].lead == j && !matches!(PROCS[j].state, State::Free | State::Dead(_)) { if let Some(e) = slot(PROCS[j].root, va, false) { if *e & (V | HELD) != 0 && *e >> 10 << 12 == q { go(e) } } } } } go(e) }
@@ -221,10 +235,16 @@ fn job(s: usize, op: usize, list: &[usize]) -> usize { unsafe { let (cur, h) = (
 #[no_mangle] extern "C" fn deep() -> ! { unsafe { let h = HART; loop {
     for i in 0..MAX { let p = &mut PROCS[i]; if p.pid != SERVICE[5] && p.pid != SERVICE[3] { continue } if p.on == h + 1 { p.on = 0 } if p.state == State::Ready { go(i) } }
     asm!("csrw satp, {}", "sfence.vma", in(reg) 8usize << 60 | KERNEL >> 12); sbi(0x54494D45, 0, usize::MAX, 0); unlock(); asm!("wfi"); lock(h); interrupted() } } }
-fn swap(p: &mut Proc, result: usize, at: usize, places: usize) -> isize { unsafe { if SERVICE[5] != p.pid { return -1 } p.state = State::Job; p.on = 0; RESULT = result; BUFFER = at; ROOM = places.min(MOST); if NEST != 0 { tick(); leap(NEST) } 0 } }
+fn swap(p: &mut Proc, result: usize, at: usize, places: usize) -> isize { unsafe { if SERVICE[5] != p.pid { return -1 } p.state = State::Job; p.on = 0; RESULT = result; BUFFER = at; ROOM = places.min(MOST); if NEST != 0 {
+    // The program's time goes on, or one that always waits for pages would keep all others out.
+    sbi(0x54494D45, 0, DUE, 0); leap(NEST) } 0 } }
 
 // ---- programs ----
 #[repr(C)] #[derive(Clone, Copy)] struct Proc { f: [usize; 32], stack: usize, root: usize,
+    /// Whether it has used floating-point registers; these, and fcsr.
+    fp: usize, fs: [usize; 33],
+    /// Where the heap begins (`brk`).
+    heap: usize,
     /// The processor that runs it now, plus one; another one wants it to end.
     on: usize, doomed: bool,
      state: State, pid: usize, parent: usize, name: &'static str, ask: Ask,
@@ -245,8 +265,10 @@ fn swap(p: &mut Proc, result: usize, at: usize, places: usize) -> isize { unsafe
     /// For each signal: the handler (0 default, 1 ignore), its flags, what it blocks.
     acts: [[usize; 3]; 65],
     /// When signal 14 comes (0: never), and how long after that again.
-    alarm: usize, every: usize }
-static mut TEAMS: [Team; MAX] = [Team { fds: [SHUT; FDS], free_at: 0, acts: [[0; 3]; 65], alarm: 0, every: 0 }; MAX];
+    alarm: usize, every: usize,
+    /// The heap: where it begins and ends.
+    heap: usize, brk: usize }
+static mut TEAMS: [Team; MAX] = [Team { fds: [SHUT; FDS], free_at: 0, acts: [[0; 3]; 65], alarm: 0, every: 0, heap: 0, brk: 0 }; MAX];
 fn team(p: &Proc) -> &'static mut Team { unsafe { &mut *core::ptr::addr_of_mut!(TEAMS[p.lead]) } }
 #[derive(Clone, Copy, PartialEq)] enum State { Free, Ready, Sleep(usize), Wait(isize, usize), Dead(usize),
     /// Waits until this program takes its message; the number says since when.
@@ -275,7 +297,7 @@ fn team(p: &Proc) -> &'static mut Team { unsafe { &mut *core::ptr::addr_of_mut!(
 const INIT: usize = 0; const NOBODY: usize = usize::MAX;
 const MAX: usize = 64; static mut PIDS: usize = 0;
 fn new_pid() -> usize { unsafe { PIDS += 1; PIDS } }
-static mut PROCS: [Proc; MAX] = [Proc { f: [0; 32], stack: 0, on: 0, doomed: false, root: 0, state: State::Free, pid: 0, parent: 0, name: "", ask: NOTHING, server: false, provided: false, keep: false, lead: 0, clear: 0, fate: None, mask: 0, waits: 0, about: [0; 32], before: None }; MAX];
+static mut PROCS: [Proc; MAX] = [Proc { f: [0; 32], stack: 0, on: 0, doomed: false, root: 0, fp: 0, fs: [0; 33], heap: 0, state: State::Free, pid: 0, parent: 0, name: "", ask: NOTHING, server: false, provided: false, keep: false, lead: 0, clear: 0, fate: None, mask: 0, waits: 0, about: [0; 32], before: None }; MAX];
 static mut CUR: usize = 0;
 const TOP: usize = 0x3f_ffff_f000; const STACK: usize = 1 << 20; const BACK: usize = TOP - STACK - 65536;
 fn load(name: &'static str) -> Result<Proc, &'static str> {
@@ -283,10 +305,11 @@ fn load(name: &'static str) -> Result<Proc, &'static str> {
     if b.len() < 64 || &b[..5] != b"\x7fELF\x02" || r16(a + 18) != 243 || r16(a + 16) != 2 { return Err("not a program") }
     let root = space().ok_or("no memory")?; let p = fill(name, b, root); if p.is_err() { drop_space(root, 2) } p }
 fn fill(name: &'static str, b: &'static [u8], root: usize) -> Result<Proc, &'static str> { let a = b.as_ptr() as usize;
-    let (ph, n) = (r64(a + 32), r16(a + 56));
+    let (ph, n) = (r64(a + 32), r16(a + 56)); let (mut heap, mut table) = (0, 0);
     for i in 0..n { let p = a + ph + i * 56; if r32(p) != 1 { continue }
         let (fl, o, va, fs, ms) = (r32(p + 4), r64(p + 8), r64(p + 16), r64(p + 32), r64(p + 40));
         if o + fs > b.len() || va + ms > TOP - STACK || fs > ms { return Err("bad program") }
+        heap = heap.max((va + ms + 4095) & !4095); if o <= ph && ph < o + fs { table = va + ph - o }
         let perm = V | U | AD | if fl & 4 != 0 { R } else { 0 } | if fl & 2 != 0 { W | R } else { 0 } | if fl & 1 != 0 { X } else { 0 };
         let mut v = va & !4095; while v < va + ms { let e = slot(root, v, true).ok_or("no memory")?;
             unsafe { if *e & V == 0 { *e = page().ok_or("no memory")? >> 12 << 10 } *e |= perm;
@@ -294,13 +317,17 @@ fn fill(name: &'static str, b: &'static [u8], root: usize) -> Result<Proc, &'sta
                 if s < t { core::ptr::copy_nonoverlapping((a + o + s - va) as *const u8, (pa + (s & 4095)) as *mut u8, t - s) } } v += 4096 } }
     for k in 0..STACK / 4096 { unsafe { *slot(root, TOP - (k + 1) * 4096, true).ok_or("no memory")? = page().ok_or("no memory")? >> 12 << 10 | V | U | R | W | AD } }
     unsafe { *slot(root, BACK, true).ok_or("no memory")? = back as *const () as usize >> 12 << 10 | V | U | R | X | AD }
-    // argc = 1, argv[0] = the name, no environment, an empty aux vector.
-    let sp = TOP - 128; let k = user(root, sp, W).unwrap(); unsafe { let q = k as *mut usize; *q = 1; *q.add(1) = sp + 64; core::ptr::copy_nonoverlapping(name.as_ptr(), (k + 64) as *mut u8, name.len()) }
+    // argc = 1, argv[0] = the name, no environment, and the aux vector: where the program
+    // headers are, how long one is and how many, the size of a page, where the program
+    // begins, and where 16 random bytes are.
+    let sp = TOP - 512; let k = user(root, sp, W).unwrap(); let start = r64(a + 24); let some = time().wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let words = [1, sp + 256, 0, 0, 3, table, 4, 56, 5, n, 6, 4096, 9, start, 25, sp + 320, 0, 0];
+    unsafe { core::ptr::copy_nonoverlapping(words.as_ptr(), k as *mut usize, words.len()); core::ptr::copy_nonoverlapping(name.as_ptr(), (k + 256) as *mut u8, name.len()); ((k + 320) as *mut [usize; 2]).write([some, some.rotate_left(29) ^ k]) }
     let mut f = [0; 32]; f[0] = r64(a + 24); f[2] = sp; unsafe { asm!("fence.i") }
-    Ok(Proc { f, stack: 0, on: 0, doomed: false, root, state: State::Ready, pid: new_pid(), parent: INIT, name, ask: NOTHING, server: false, provided: false, keep: false, lead: 0, clear: 0, fate: None, mask: 0, waits: 0, about: [0; 32], before: None })
+    Ok(Proc { f, stack: 0, on: 0, doomed: false, root, fp: 0, fs: [0; 33], heap, state: State::Ready, pid: new_pid(), parent: INIT, name, ask: NOTHING, server: false, provided: false, keep: false, lead: 0, clear: 0, fate: None, mask: 0, waits: 0, about: [0; 32], before: None })
 }
 fn start(name: &'static str, server: bool, keep: bool) { match load(name) { Err(e) => { say!("[{}] {}", name, e); }
-    Ok(mut p) => unsafe { p.server = server; p.keep = keep; for i in 0..MAX { if PROCS[i].state == State::Free { p.lead = i; PROCS[i] = p; let mut fds = [SHUT; FDS]; fds[..3].fill(0); TEAMS[i] = Team { fds, free_at: AREA, acts: [[0; 3]; 65], alarm: 0, every: 0 }; return } } say!("[{}] too many programs", name); } } }
+    Ok(mut p) => unsafe { p.server = server; p.keep = keep; for i in 0..MAX { if PROCS[i].state == State::Free { p.lead = i; PROCS[i] = p; let mut fds = [SHUT; FDS]; fds[..3].fill(0); TEAMS[i] = Team { fds, free_at: AREA, acts: [[0; 3]; 65], alarm: 0, every: 0, heap: p.heap, brk: p.heap }; return } } say!("[{}] too many programs", name); } } }
 fn stop(why: &'static str, n: usize) { end(unsafe { CUR }, why, n) }
 /// The program of thread `i` ends with all its threads, whatever they do or wait for now.
 fn end(i: usize, why: &'static str, n: usize) { unsafe { let l = PROCS[i].lead; let mut busy = false;
@@ -310,7 +337,7 @@ fn end(i: usize, why: &'static str, n: usize) { unsafe { let l = PROCS[i].lead; 
     if busy { if PROCS[l].fate.is_none() { PROCS[l].fate = Some((why, n)) } return }
     let me = PROCS[l]; if me.parent == INIT { say!("[{}] {} {}", me.name, why, n); }
     asm!("csrw satp, {}", "sfence.vma", in(reg) 8usize << 60 | KERNEL >> 12); drop_space(me.root, 2);
-    for e in TEAMS[l].fds { release(e as usize) }
+    for e in TEAMS[l].fds { release(e as usize) } unhold(me.pid, None);
     for p in PROCS.iter_mut() { if p.state != State::Free && p.parent == me.pid { p.parent = NOBODY; if let State::Dead(_) = p.state { p.state = State::Free } } }
     let status = if why == "exit" { n << 8 } else { n };
     PROCS[l].fate = None; PROCS[l].state = if me.parent == INIT || me.parent == NOBODY { State::Free } else { State::Dead(status) };
@@ -368,12 +395,12 @@ fn post(l: usize, sig: usize, about: usize) { unsafe { let l = PROCS[l].lead; le
 fn handlers(i: usize) -> bool { unsafe { loop { let p = &mut PROCS[i]; let due = p.waits & !p.mask; if due == 0 { return true } let sig = due.trailing_zeros() as usize + 1; p.waits &= !(1 << (sig - 1));
     let [handler, flags, more] = TEAMS[p.lead].acts[sig];
     if handler < 2 { if handler == 1 || matches!(sig, 17 | 18 | 23 | 28) { continue } CUR = i; stop("killed", sig); return false }
-    let sp = p.f[2].wrapping_sub(FRAME) & !15; let mut room = [0usize; FRAME / 8]; room[0] = sig; room[2] = if sig < 32 { p.about[sig] } else { 0 }; room[MASK / 8] = p.before.take().unwrap_or(p.mask); room[REGISTERS / 8] = p.f[0]; room[REGISTERS / 8 + 1..REGISTERS / 8 + 32].copy_from_slice(&p.f[1..32]);
+    let sp = p.f[2].wrapping_sub(FRAME) & !15; let mut room = [0usize; FRAME / 8]; room[0] = sig; room[2] = if sig < 32 { p.about[sig] } else { 0 }; room[MASK / 8] = p.before.take().unwrap_or(p.mask); room[REGISTERS / 8] = p.f[0]; room[REGISTERS / 8 + 1..REGISTERS / 8 + 32].copy_from_slice(&p.f[1..32]); room[REGISTERS / 8 + 32..].copy_from_slice(&p.fs);
     let bytes = core::slice::from_raw_parts(room.as_ptr() as *const u8, FRAME); if !to_user(p.root, sp, bytes) { CUR = i; stop("killed", 11); return false }
     p.f[0] = handler; p.f[1] = BACK; p.f[2] = sp; p.f[10] = sig; p.f[11] = sp; p.f[12] = sp + 128;
     p.mask |= more | if flags & NODEFER == 0 { 1 << (sig - 1) } else { 0 }; p.mask &= !(1 << 8 | 1 << 18); if flags & RESETHAND != 0 { TEAMS[p.lead].acts[sig][0] = 0 } } } }
 /// `rt_sigreturn`: everything is again as the frame says.
-fn resume(p: &mut Proc) { let at = p.f[2]; for i in 0..32 { match from_user(p.root, at + REGISTERS + i * 8) { Some(v) => p.f[i] = v, None => return stop("killed", 11) } } p.mask = from_user(p.root, at + MASK).unwrap_or(0) & !(1 << 8 | 1 << 18) }
+fn resume(p: &mut Proc) { let at = p.f[2]; for i in 0..32 { match from_user(p.root, at + REGISTERS + i * 8) { Some(v) => p.f[i] = v, None => return stop("killed", 11) } } if p.fp != 0 { for i in 0..33 { if let Some(v) = from_user(p.root, at + REGISTERS + 256 + i * 8) { p.fs[i] = v } } } p.mask = from_user(p.root, at + MASK).unwrap_or(0) & !(1 << 8 | 1 << 18) }
 /// The program did something that has a signal: its handler, or its end.
 fn fault(p: &mut Proc, sig: usize, at: usize) -> bool { let bit = 1 << (sig - 1); if team(p).acts[sig][0] < 2 || p.mask & bit != 0 { stop("killed", sig); return false } p.waits |= bit; p.about[sig] = at; true }
 fn sigaction(p: &Proc, sig: usize, new: usize, old: usize, size: usize) -> isize { if size != 8 || sig < 1 || sig > 64 || new != 0 && (sig == 9 || sig == 19) { return -22 }
@@ -441,7 +468,7 @@ fn receive(p: Proc) -> Option<isize> { unsafe { let from = p.f[10] as isize;
     if best.0 == usize::MAX { PROCS[CUR].state = State::Receive(from); return None }
     deliver(best.1, CUR); Some(PROCS[CUR].f[10] as isize) } }
 // ---- open files ----
-#[derive(Clone, Copy, PartialEq)] enum Kind { Free, Console, File(usize), Read(usize), Write(usize) }
+#[derive(Clone, Copy, PartialEq)] enum Kind { Free, Console, File(usize), Read(usize), Write(usize), Folder }
 /// One open file: children share it, with its position. 0 is the console.
 #[derive(Clone, Copy)] struct Open { kind: Kind, users: usize, at: usize, flags: usize }
 static mut OPEN: [Open; 256] = [Open { kind: Kind::Free, users: 0, at: 0, flags: 0 }; 256];
@@ -449,15 +476,19 @@ const FDS: usize = 64; const SHUT: u8 = 255; const APPEND: usize = 0x400;
 fn number(p: &Proc, fd: usize) -> Option<usize> { let fds = &team(p).fds; if fd < FDS && fds[fd] != SHUT { Some(fds[fd] as usize) } else { None } }
 fn lowest(p: &Proc) -> Option<usize> { team(p).fds.iter().position(|e| *e == SHUT) }
 fn entry(kind: Kind, flags: usize) -> Option<usize> { unsafe { let e = (1..255).find(|&e| OPEN[e].kind == Kind::Free)?; OPEN[e] = Open { kind, users: 1, at: 0, flags }; Some(e) } }
+/// A program closes one of its numbers: its locks on that file end, even if it has others.
+fn shut(p: &Proc, e: usize) { unsafe { if let Kind::File(n) = OPEN[e].kind { unhold(PROCS[p.lead].pid, Some(n)) } } release(e) }
 fn release(e: usize) { unsafe { if e == 0 || e == SHUT as usize { return } let o = &mut OPEN[e]; o.users -= 1; if o.users > 0 { return }
     if let Kind::Read(k) | Kind::Write(k) = o.kind { let q = &mut PIPES[k]; q.ends[matches!(o.kind, Kind::Write(_)) as usize] = false; if q.ends == [false; 2] { for p in q.pages { free(p) } } } o.kind = Kind::Free } }
 
 // ---- calls that a server answers ----
 /// What a call still wants: the call's number (0: nothing), the open file (or an
 /// `openat`'s flags), the program's buffer, how much of it is done, how much was
-/// asked for last, and the length of the note.
-#[derive(Clone, Copy)] struct Ask { op: usize, file: usize, ptr: usize, len: usize, done: usize, last: usize, note: usize }
-const NOTHING: Ask = Ask { op: 0, file: 0, ptr: 0, len: 0, done: 0, last: 0, note: 0 };
+/// asked for last, and the length of the note. `place`: where in the file, if not at its
+/// position (`pread64`, `ftruncate`). `list` and `left`: the pieces that come after this one
+/// (`readv`, `writev`), and `total` what those before it gave.
+#[derive(Clone, Copy)] struct Ask { op: usize, file: usize, ptr: usize, len: usize, done: usize, last: usize, note: usize, place: usize, list: usize, left: usize, total: usize }
+const NOTHING: Ask = Ask { op: 0, file: 0, ptr: 0, len: 0, done: 0, last: 0, note: 0, place: usize::MAX, list: 0, left: 0, total: 0 };
 static mut NOTES: [[u8; 4096]; MAX] = [[0; 4096]; MAX];
 fn note(i: usize) -> usize { unsafe { core::ptr::addr_of_mut!(NOTES[i]) as usize } }
 /// Which program is the console (1), keeps the files (2), drives the disk (3)
@@ -470,23 +501,33 @@ fn provide(p: &mut Proc, k: usize) -> isize { if k < 1 || k > 5 { return -22 } i
     unsafe { SERVICE[k] = p.pid; COMING[k] = false; for i in 0..MAX { if PROCS[i].state == State::Held(k) { if PROCS[i].ask.op == 0 { done(i, p.pid as isize) } else { ask(i) } } } } 0 }
 fn done(i: usize, r: isize) { unsafe { PROCS[i].f[10] = r as usize; PROCS[i].ask = NOTHING; PROCS[i].state = State::Ready } }
 /// Send the next message of program `i`'s call.
-fn ask(i: usize) { unsafe { let p = &mut PROCS[i]; let a = p.ask; let o = OPEN[if a.op == 63 || a.op == 64 || a.op == 62 { a.file } else { 0 }];
+fn ask(i: usize) { unsafe { let p = &mut PROCS[i]; let a = p.ask; let o = OPEN[if matches!(a.op, 46 | 62 | 63 | 64 | 80) { a.file } else { 0 }];
     let (service, name) = match o.kind { Kind::File(n) => (2, n), _ if a.op == 64 => (1, p.f[10]), _ => (2, a.file) };
     let Some(s) = server(service) else { if COMING[service] { p.state = State::Held(service); return } return done(i, -5) };
-    let last = (a.len - a.done).min(4064); let carried = if a.op == 63 || a.op == 62 { 0 } else { last };
-    let at = if service == 1 || a.op != 63 && a.op != 64 { 0 } else if a.op == 64 && o.flags & APPEND != 0 { usize::MAX } else { o.at };
-    *(note(i) as *mut [usize; 4]) = [a.op, name, at, if a.op == 63 { last } else { 0 }];
+    let last = (a.len - a.done).min(4064); let carried = if matches!(a.op, 46 | 62 | 63 | 80 | STAT) { 0 } else { last };
+    let at = if a.op == 46 { a.place } else if service == 1 || a.op != 63 && a.op != 64 { 0 } else if a.place != usize::MAX { a.place + a.done } else if a.op == 64 && o.flags & APPEND != 0 { usize::MAX } else { o.at };
+    // `fstat` asks for the size, `newfstatat` first for the file's number.
+    *(note(i) as *mut [usize; 4]) = [match a.op { 80 | STAT => 62, 79 => 56, op => op }, name, at, if a.op == 63 { last } else { 0 }];
     copy(p.root, a.ptr + a.done, 0, note(i) + 32, carried);
     p.ask.last = last; p.ask.note = 32 + carried; TURN += 1; p.state = State::Send(PROCS[s].pid, TURN); let me = p.pid as isize;
     if let State::Receive(from) = PROCS[s].state { if from == -1 || from == me { deliver(i, s) } } } }
 /// The server's answer is in the note.
 fn answered(i: usize) { unsafe { let p = &mut PROCS[i]; let a = p.ask; let [n, second] = *(note(i) as *const [usize; 2]); let r = n as isize;
-    if r < 0 { return done(i, if a.done > 0 { a.done as isize } else { r }) }
-    match a.op { 63 | 64 => { if a.op == 63 { copy(0, note(i) + 16, p.root, a.ptr + a.done, n) } if a.file != 0 { OPEN[a.file].at = second }
-            p.ask.done += n; if n < a.last || a.done + n >= a.len { done(i, (a.done + n) as isize) } else { ask(i) } }
+    if r < 0 { return done(i, if a.total + a.done > 0 { (a.total + a.done) as isize } else { r }) }
+    match a.op { 63 | 64 => { if a.op == 63 { copy(0, note(i) + 16, p.root, a.ptr + a.done, n) } if a.file != 0 && a.place == usize::MAX { OPEN[a.file].at = second }
+            p.ask.done += n; if n < a.last { done(i, (a.total + a.done + n) as isize) } else if a.done + n >= a.len { p.ask.total += a.len; next_piece(i) } else { ask(i) } }
         56 => done(i, match entry(Kind::File(n), a.file) { None => -23, Some(e) => { match lowest(p) { Some(fd) => { team(p).fds[fd] = e as u8; fd as isize } None => { release(e); -24 } } } }),
         62 => { let at = r.wrapping_add(a.ptr as isize); if at >= 0 { OPEN[a.file].at = at as usize } done(i, if at < 0 { -22 } else { at }) }
+        79 => { p.ask = Ask { op: STAT, file: n, ..NOTHING }; ask(i) }
+        STAT | 80 => { let id = if a.op == STAT { a.file } else { match OPEN[a.file].kind { Kind::File(id) => id, _ => 0 } }; let r = tell(p, if a.op == STAT { p.f[12] } else { p.f[11] }, 0o100644, id + 1, n); done(i, r) }
         _ => done(i, r) } } }
+/// The second half of `newfstatat`: the size of the file with this number.
+const STAT: usize = 81;
+/// Linux's `struct stat`: device, inode, mode, links, owner, size, blocks.
+fn tell(p: &Proc, to: usize, mode: usize, inode: usize, size: usize) -> isize { let s = [1usize, inode, mode | 1 << 32, 1000 | 1000 << 32, 0, 0, size, 4096, size.div_ceil(512), 0, 0, 0, 0, 0, 0, 0];
+    if to_user(p.root, to, unsafe { core::slice::from_raw_parts(s.as_ptr() as *const u8, 128) }) { 0 } else { -14 } }
+/// The next piece of a `readv` or `writev`, or its end.
+fn next_piece(i: usize) { unsafe { let p = &mut PROCS[i]; while p.ask.left > 0 { let (at, len) = (from_user(p.root, p.ask.list).unwrap_or(0), from_user(p.root, p.ask.list + 8).unwrap_or(0)); p.ask.left -= 1; p.ask.list += 16; if len > 0 { p.ask.ptr = at; p.ask.len = len; p.ask.done = 0; return ask(i) } } done(i, p.ask.total as isize) } }
 /// The length of a name in the program's memory, which ends with a zero byte.
 fn name_len(root: usize, at: usize) -> Option<usize> { (0..256).find_map(|n| match user(root, at.wrapping_add(n), R) { None => Some(None), Some(b) if unsafe { *(b as *const u8) } == 0 => Some(Some(n)), _ => None }).flatten() }
 
@@ -541,7 +582,10 @@ fn pipe(i: usize) -> Option<isize> { unsafe { let p = &mut PROCS[i]; let len = p
 fn key() -> Option<u8> { let c: isize; unsafe { asm!("ecall", in("a7") 2, lateout("a0") c, lateout("a1") _) } u8::try_from(c).ok() }
 fn alive_or_not(pid: usize) -> bool { unsafe { PROCS.iter().any(|p| p.pid == pid && !matches!(p.state, State::Free | State::Dead(_))) } }
 fn time() -> usize { let t; unsafe { asm!("rdtime {}", out(reg) t) } t }
-fn tick() { let t: usize; unsafe { asm!("rdtime {}", out(reg) t) } sbi(0x54494D45, 0, t + 10_000, 0) }
+/// When the time of the program that runs now is over; `swap` and the disk, which work for
+/// it, have their own.
+static mut DUE: usize = 0;
+fn tick() { let t = time() + 10_000; unsafe { if NEST == 0 { DUE = t } } sbi(0x54494D45, 0, t, 0) }
 /// Run program `i` on this processor; the lock is free from here on.
 fn go(i: usize) -> ! { unsafe { let h = HART; RUNS[h] = i; let p = &mut PROCS[i]; p.on = h + 1; let (f, root) = (p.f.as_ptr(), p.root); unlock(); enter(f, 8 << 60 | root >> 12, if NEST != 0 { NEST } else { stack(h) }) } }
 fn next() -> ! { unsafe { if NEST != 0 { deep() } let h = HART; for p in PROCS.iter_mut() { if p.on == h + 1 { p.on = 0 } }
@@ -570,14 +614,59 @@ fn print(root: usize, ptr: usize, len: usize) -> isize { let mut done = 0;
     done = 0; while done < len { let v = ptr + done; let n = (4096 - (v & 4095)).min(len - done); put(bytes(user(root, v, R).unwrap(), n)); done += n } len as isize }
 /// `read` and `write`; `None` when the program has to wait.
 fn transfer(p: &mut Proc, op: usize) -> Option<isize> { unsafe { let (ptr, len) = (p.f[11], p.f[12].min(0x7fff_f000)); let Some(e) = number(p, p.f[10]) else { return Some(-9) }; let o = OPEN[e];
+    if o.kind == Kind::Folder { return Some(if op == 63 { -21 } else { -9 }) }
     let open = match o.kind { Kind::Console => true, Kind::Read(_) => op == 63, Kind::Write(_) => op == 64, _ => if op == 63 { o.flags & 3 != 1 } else { o.flags & 3 != 0 } };
     if !open { return Some(-9) }
     if o.kind == Kind::Console { if op == 63 { if !own(p.root, ptr, len, W) { return Some(-14) } if len == 0 { return Some(0) } p.state = State::Key; return None } if server(1).is_none_or(|s| PROCS[s].pid == p.pid) { return Some(print(p.root, ptr, len)) } }
     if !own(p.root, ptr, len, if op == 63 { W } else { R }) { return Some(-14) } if len == 0 { return Some(0) }
     if let Kind::Read(_) | Kind::Write(_) = o.kind { p.ask.done = 0; p.state = State::Pipe; return None }
     p.ask = Ask { op, file: e, ptr, len, ..NOTHING }; ask(CUR); None } }
-/// `openat` and `unlinkat`.
-fn by_name(p: &mut Proc, op: usize, at: usize, flags: usize) -> Option<isize> { let Some(len) = name_len(p.root, at) else { return Some(-14) }; if op == 56 && lowest(p).is_none() { return Some(-24) }
+/// `readv` and `writev`.
+fn vector(p: &mut Proc, op: usize) -> Option<isize> { let (list, n) = (p.f[11], p.f[12]); let Some(e) = number(p, p.f[10]) else { return Some(-9) }; if n > 1024 { return Some(-22) } let mut first = None;
+    for k in 0..n { let (Some(at), Some(len)) = (from_user(p.root, list.wrapping_add(k * 16)), from_user(p.root, list.wrapping_add(k * 16 + 8))) else { return Some(-14) }; if len > 1 << 38 { return Some(-22) } if !own(p.root, at, len, if op == 63 { W } else { R }) { return Some(-14) } if len > 0 && first.is_none() { first = Some((k, at, len)) } }
+    let Some((k, at, len)) = first else { return Some(0) }; let (kind, flags) = unsafe { (OPEN[e].kind, OPEN[e].flags) };
+    match kind { Kind::File(_) => { if op == 63 && flags & 3 == 1 || op == 64 && flags & 3 == 0 { return Some(-9) } p.ask = Ask { op, file: e, ptr: at, len, list: list + (k + 1) * 16, left: n - k - 1, ..NOTHING }; unsafe { ask(CUR) } None }
+        // All pieces come out together.
+        Kind::Console if op == 64 && server(1).is_none() => { let mut all = 0; for k in 0..n { let (at, len) = (from_user(p.root, list + k * 16).unwrap_or(0), from_user(p.root, list + k * 16 + 8).unwrap_or(0)); print(p.root, at, len); all += len } Some(all as isize) }
+        // Elsewhere the first one, which the caller has to expect.
+        _ => { p.f[11] = at; p.f[12] = len; transfer(p, op) } } }
+/// `pread64`, `pwrite64`, `ftruncate` and `fstat`.
+fn placed(p: &mut Proc, op: usize) -> Option<isize> { let (a1, a2, a3) = (p.f[11], p.f[12], p.f[13]); let Some(e) = number(p, p.f[10]) else { return Some(-9) }; let (kind, way) = unsafe { (OPEN[e].kind, OPEN[e].flags & 3) };
+    let Kind::File(_) = kind else { return Some(match op { 80 => tell(p, a1, match kind { Kind::Folder => 0o40755, Kind::Console => 0o20620, _ => 0o10600 }, 9000, 0), 46 => -22, _ if kind == Kind::Folder => -21, _ => -29 }) };
+    let place = if op == 46 { a1 } else { a3 }; if op != 80 && (place as isize) < 0 { return Some(-22) }
+    p.ask = match op { 80 => { if !own(p.root, a1, 128, W) { return Some(-14) } Ask { op, file: e, ..NOTHING } } 46 => { if way == 0 { return Some(-22) } Ask { op, file: e, place, ..NOTHING } }
+        _ => { if op == 67 && way == 1 || op == 68 && way == 0 { return Some(-9) } if !own(p.root, a1, a2, if op == 67 { W } else { R }) { return Some(-14) } if a2 == 0 { return Some(0) } Ask { op: op - 4, file: e, ptr: a1, len: a2.min(0x7fff_f000), place, ..NOTHING } } };
+    unsafe { ask(CUR) } None }
+
+// ---- locks on parts of files ----
+/// Of the program with this number (0: free) on this file: bytes `from` to `to`, for all
+/// that read, or for one that writes.
+#[derive(Clone, Copy)] struct Hold { who: usize, file: usize, alone: bool, from: usize, to: usize }
+const NO_HOLD: Hold = Hold { who: 0, file: 0, alone: false, from: 0, to: 0 }; static mut LOCKED: [Hold; 512] = [NO_HOLD; 512];
+/// This program's locks on this file, or on all, are gone.
+fn unhold(who: usize, file: Option<usize>) { unsafe { for h in LOCKED.iter_mut() { if h.who == who && file.is_none_or(|f| h.file == f) { *h = NO_HOLD } } } }
+fn hold(h: Hold) -> bool { unsafe { match LOCKED.iter_mut().find(|x| x.who == 0) { Some(x) => { *x = h; true } None => false } } }
+fn fcntl(p: &Proc, fd: usize, op: usize, at: usize) -> isize { let Some(e) = number(p, fd) else { return -9 }; let flags = unsafe { OPEN[e].flags };
+    match op { 1 | 2 => return 0, 3 => return flags as isize, 5 | 6 => {} _ => return -22 }
+    let Kind::File(file) = (unsafe { OPEN[e].kind }) else { return -9 }; let (Some(first), Some(from), Some(len)) = (from_user(p.root, at), from_user(p.root, at.wrapping_add(8)), from_user(p.root, at.wrapping_add(16))) else { return -14 };
+    let (kind, whence) = (first & 0xffff, first >> 16 & 0xffff); if kind > 2 || whence != 0 || (from as isize) < 0 || (len as isize) < 0 || op == 5 && kind == 2 { return -22 } let to = if len == 0 { usize::MAX } else { from + len };
+    let who = unsafe { PROCS[p.lead].pid }; let me = Hold { who, file, alone: kind == 1, from, to };
+    let other = unsafe { LOCKED.iter().filter(|h| h.who != 0 && h.who != who && h.file == file && h.from < to && from < h.to && (h.alone || kind == 1)).min_by_key(|h| h.from) };
+    if op == 5 { let Some(h) = other else { return if to_user(p.root, at, &2u16.to_le_bytes()) { 0 } else { -14 } }; let words = [if h.alone { 1usize } else { 0 }, h.from, if h.to == usize::MAX { 0 } else { h.to - h.from }, h.who]; for (i, w) in words.iter().enumerate() { if !to_user(p.root, at + i * 8, &w.to_le_bytes()) { return -14 } } return 0 }
+    if kind != 2 && other.is_some() { return -11 } if kind == 0 && flags & 3 == 1 || kind == 1 && flags & 3 == 0 { return -9 }
+    // What it had there before gives way: a part in the middle leaves two.
+    unsafe { for i in 0..LOCKED.len() { let h = LOCKED[i]; if h.who != who || h.file != file || h.from >= to || from >= h.to { continue } LOCKED[i] = NO_HOLD; if h.from < from { hold(Hold { to: from, ..h }); } if h.to > to { hold(Hold { from: to, ..h }); } } }
+    if kind != 2 && !hold(me) { return -37 } 0 }
+
+/// What a name means: a file (where it stands, how long it is), the folder, or nothing.
+enum Named { File(usize, usize), Folder, Nothing }
+fn named(root: usize, mut at: usize) -> Option<Named> { let mut len = name_len(root, at)?; let c = |i: usize| user(root, at + i, R).map_or(0, |b| unsafe { *(b as *const u8) });
+    let skip = if len > 0 && c(0) == b'/' { 1 } else if len > 1 && c(0) == b'.' && c(1) == b'/' { 2 } else { 0 }; if (skip..len).any(|i| c(i) == b'/') { return Some(Named::Nothing) }
+    if skip > 0 && len == skip || len == skip + 1 && c(skip) == b'.' { return Some(Named::Folder) } at += skip; len -= skip; Some(Named::File(at, len)) }
+/// `openat`, `unlinkat` and `newfstatat`.
+fn by_name(p: &mut Proc, op: usize, at: usize, flags: usize) -> Option<isize> { let Some(named) = named(p.root, at) else { return Some(-14) }; if op == 56 && lowest(p).is_none() { return Some(-24) }
+    let (at, len) = match named { Named::File(at, len) => (at, len), Named::Nothing => return Some(-2), Named::Folder => return Some(match op { 79 => tell(p, p.f[12], 0o40755, 9000, 0), 35 => -21, _ if flags & 0x43 != 0 => -21, _ => match (entry(Kind::Folder, flags), lowest(p)) { (Some(e), Some(fd)) => { team(p).fds[fd] = e as u8; fd as isize } _ => -23 } }) };
+    if op == 79 && !own(p.root, p.f[12], 128, W) { return Some(-14) }
     p.ask = Ask { op, file: flags, ptr: at, len, ..NOTHING }; unsafe { ask(CUR) } None }
 fn seek(p: &mut Proc, fd: usize, by: usize, whence: usize) -> Option<isize> { unsafe { let Some(e) = number(p, fd) else { return Some(-9) }; let Kind::File(_) = OPEN[e].kind else { return Some(-29) };
     let from = match whence { 0 => 0, 1 => OPEN[e].at, 2 => { p.ask = Ask { op: 62, file: e, ptr: by, ..NOTHING }; ask(CUR); return None } _ => return Some(-22) };
@@ -587,11 +676,16 @@ fn pipe2(p: &mut Proc, at: usize, flags: usize) -> isize { if flags != 0 { retur
     let mut fds = [0u8; 8]; for (n, kind) in [Kind::Read(k), Kind::Write(k)].into_iter().enumerate() { let (Some(e), Some(fd)) = (entry(kind, 0), lowest(p)) else { return -23 }; team(p).fds[fd] = e as u8; fds[n * 4] = fd as u8 }
     to_user(p.root, at, &fds); 0 }
 fn dup3(p: &mut Proc, old: usize, new: usize, flags: usize) -> isize { if old == new || flags != 0 { return -22 } let Some(e) = number(p, old) else { return -9 }; if new >= FDS { return -9 }
-    if let Some(gone) = number(p, new) { release(gone) } team(p).fds[new] = e as u8; unsafe { OPEN[e].users += 1 } new as isize }
+    if let Some(gone) = number(p, new) { shut(p, gone) } team(p).fds[new] = e as u8; unsafe { OPEN[e].users += 1 } new as isize }
 fn call(p: &mut Proc) -> bool { let (a0, a1, a2) = (p.f[10], p.f[11], p.f[12]); p.f[0] += 4;
     let r = match p.f[17] { op @ (63 | 64) => match transfer(p, op) { Some(r) => r, None => return true },
         56 => match by_name(p, 56, a1, a2) { Some(r) => r, None => return true }, 35 => match by_name(p, 35, a1, 0) { Some(r) => r, None => return true },
-        57 => match number(p, a0) { Some(e) => { release(e); team(p).fds[a0] = SHUT; 0 } None => -9 }, 62 => match seek(p, a0, a1, a2) { Some(r) => r, None => return true },
+        57 => match number(p, a0) { Some(e) => { shut(p, e); team(p).fds[a0] = SHUT; 0 } None => -9 }, 62 => match seek(p, a0, a1, a2) { Some(r) => r, None => return true },
+        65 | 66 => match vector(p, p.f[17] - 2) { Some(r) => r, None => return true }, 46 | 67 | 68 | 80 => match placed(p, p.f[17]) { Some(r) => r, None => return true },
+        79 => match by_name(p, 79, a1, 0) { Some(r) => r, None => return true }, 25 => fcntl(p, a0, a1, a2),
+        // What a call has done is on the disk already (ticket 15).
+        82 | 83 => match number(p, a0) { Some(e) if matches!(unsafe { OPEN[e].kind }, Kind::File(_) | Kind::Folder) => 0, Some(_) => -22, None => -9 },
+        17 => if a1 < 2 { -34 } else if to_user(p.root, a0, b"/\0") { 2 } else { -14 }, 96 => { p.clear = a0; p.pid as isize } 174..=177 => 1000,
         59 => pipe2(p, a0, a1), 24 => dup3(p, a0, a1, a2), 503 => provide(p, a0), 129 => { let r = kill(a0 as isize, a1); if p.state != State::Ready { return true } r }
         504 => if a0 < 1 || a0 > 4 { -22 } else { match server(a0) { Some(s) => unsafe { PROCS[s].pid as isize }, None if unsafe { COMING[a0] } => { p.state = State::Held(a0); return true } None => -3 } },
         520 => { let r = swap(p, a0, a1, a2); if r == 0 { return true } r }
@@ -599,7 +693,7 @@ fn call(p: &mut Proc) -> bool { let (a0, a1, a2) = (p.f[10], p.f[11], p.f[12]); 
         113 => { let t: usize; unsafe { asm!("rdtime {}", out(reg) t) } if a0 > 1 { -22 } else { let mut v = [0; 16];
             v[..8].copy_from_slice(&(t / 10_000_000).to_le_bytes()); v[8..].copy_from_slice(&(t % 10_000_000 * 100).to_le_bytes());
             if to_user(p.root, a1, &v) { 0 } else { -14 } } }
-        115 => if a0 > 1 || a1 != 0 { -22 } else { match (from_user(p.root, a2), from_user(p.root, a2.wrapping_add(8))) { (Some(s), Some(n)) => {
+        op @ (101 | 115) => if op == 115 && (a0 > 1 || a1 != 0) { -22 } else { let a2 = if op == 101 { a0 } else { a2 }; match (from_user(p.root, a2), from_user(p.root, a2.wrapping_add(8))) { (Some(s), Some(n)) => {
             if (s as isize) < 0 || n >= 1_000_000_000 { -22 } else { p.f[10] = 0;
                 p.state = State::Sleep(time().saturating_add(s.saturating_mul(10_000_000)).saturating_add(n.div_ceil(100) + 1)); return true } } _ => -14 } },
         500 | 502 | 508 => match send(*p) { Some(r) => r, None => return true }, 501 => match receive(*p) { Some(r) => r, None => return true },
@@ -610,14 +704,14 @@ fn call(p: &mut Proc) -> bool { let (a0, a1, a2) = (p.f[10], p.f[11], p.f[12]); 
         220 => if a0 == 0x3d0f00 { thread(p, a1, a2, p.f[13], p.f[14]) } else if a0 != 17 || a1 != 0 { -22 } else { fork(p) },
         98 => match futex(p, a0, a1, a2, p.f[13]) { Some(r) => r, None => return true },
         260 => { match unsafe { reap(CUR, a0 as isize, a1) } { Some(r) => r, None if a2 & 1 != 0 => 0, None => { p.state = State::Wait(a0 as isize, a1); return true } } }
-        222 => mmap(p, a1, a2, p.f[13]), 215 => munmap(p, a0, a1), 233 => discard(p, a0, a1, a2), 226 => mprotect(p, a0, a1, a2),
+        222 => mmap(p, a0, a1, a2, p.f[13]), 214 => brk(p, a0), 215 => munmap(p, a0, a1), 233 => discard(p, a0, a1, a2), 226 => mprotect(p, a0, a1, a2),
         _ => -38 }; p.f[10] = r as usize; false }
 #[no_mangle] extern "C" fn on_trap(_f: *mut usize) -> ! { let (cause, status): (usize, usize); unsafe { asm!("csrr {}, scause", "csrr {}, sstatus", out(reg) cause, out(reg) status) }
     if status & 0x100 != 0 { let (e, v): (usize, usize); unsafe { asm!("csrr {}, sepc", "csrr {}, stval", out(reg) e, out(reg) v) } panic!("trap {} at {:x} value {:x}", cause, e, v) }
     lock((unsafe { *_f.add(32) } + 65535 - stack(0)) / 65536);
     let p = unsafe { &mut *core::ptr::addr_of_mut!(PROCS[CUR]) }; if p.doomed { if cause == 0x8000_0000_0000_0005 { tick() } p.doomed = false; let (why, n) = unsafe { PROCS[p.lead].fate.unwrap_or(("killed", 9)) }; stop(why, n); next() } let mut again = true; let at: usize; unsafe { asm!("csrr {}, stval", out(reg) at) }
     let need = match cause { 12 => X, 13 => R, _ => W };
-    match cause { 12 | 13 | 15 if user(p.root, at, need).is_some() => {} 12 | 13 | 15 if starved(p.root, at, need) => { stop("killed", 9); again = false } 0x8000_0000_0000_0005 => { tick(); again = false } 0x8000_0000_0000_0009 => { interrupted(); again = false } 8 => again = !call(p), 2 => again = fault(p, 4, p.f[0]), 3 => again = fault(p, 5, p.f[0]), _ => again = fault(p, 11, at) }
+    match cause { 12 | 13 | 15 if user(p.root, at, need).is_some() => {} 12 | 13 | 15 if starved(p.root, at, need) => { stop("killed", 9); again = false } 0x8000_0000_0000_0005 => { tick(); again = false } 0x8000_0000_0000_0009 => { interrupted(); again = false } 8 => again = !call(p), 2 if p.fp == 0 => p.fp = 1, 2 => again = fault(p, 4, p.f[0]), 3 => again = fault(p, 5, p.f[0]), _ => again = fault(p, 11, at) }
     if again && handlers(unsafe { CUR }) { go(unsafe { CUR }) } next() }
 
 // ---- init: `list`, `run a`, `together a b c`, `server a`, `keep a` ----
@@ -633,7 +727,8 @@ fn step() -> bool { let s = find("init").expect("no init"); unsafe {
         Some(c @ ("run" | "server" | "keep")) => { SERVERS = (c != "run", c == "keep"); WAITING = line.trim_start().strip_prefix(c).unwrap_or("") } Some("together") => for n in w { start(n, false, false) }, Some(c) => { say!("init: unknown command {}", c); } } } true }
 fn ready() { unsafe { asm!("csrw stvec, {}", "csrs sie, {}", "csrc sstatus, {}", in(reg) trap as usize, in(reg) 0x220usize, in(reg) 0x100usize); COUNT += 1 } }
 /// The processors that the first one started; `wfi` lets them wait for work.
-#[no_mangle] extern "C" fn joined(h: usize) -> ! { lock(h); ready(); tick(); next() }
+/// The firmware clears what may interrupt a processor when it starts it.
+#[no_mangle] extern "C" fn joined(h: usize) -> ! { lock(h); ready(); if h == 0 { for (a, v) in [(0x2080, 6), (0x20_1000, 0)] { poke(PLIC - DEVICES + a, v) } } tick(); next() }
 #[no_mangle] extern "C" fn kmain(h: usize) -> ! { let _ = RAM_END; lock(h); ready();
     unsafe { OPEN[0].kind = Kind::Console } for (a, v) in [(4, 1), (8, 1), (0x2080, 6), (0x20_1000, 0)] { poke(PLIC - DEVICES + a, v) } unsafe { KERNEL = space().unwrap(); asm!("csrw satp, {}", "sfence.vma", in(reg) 8usize << 60 | KERNEL >> 12) } say!("sdb-os: ready"); tick();
     // Those that do not exist give an error.

@@ -102,6 +102,12 @@ fn write(n: usize, at: usize, from: &[u8]) -> isize { unsafe { let f = &mut TABL
         move_all(true, PAGES_AT + q * 8, DATA[q].as_mut_ptr(), PAGE) }
     for k in first..=last { core::mem::swap(&mut f.pages[k], &mut new[k - first]) } f.size = f.size.max(at + from.len()); commit(n);
     for q in new { if q != NONE && !f.pages[first..=last].contains(&q) { USED[q as usize] = false } } from.len() as isize } }
+/// The file ends here now. The rest of its last page becomes zeros, in a page of its own:
+/// the old one stays true until the record is written.
+fn cut(n: usize, size: usize) -> isize { unsafe { let f = &mut TABLE[n]; if size > LARGEST { return -27 } let last = size / PAGE; let mut old = NONE;
+    if size < f.size && size % PAGE > 0 && f.pages[last] != NONE { let Some(q) = USED.iter().position(|u| !*u) else { return -28 }; USED[q] = true; old = f.pages[last]; DATA[q] = DATA[old as usize]; DATA[q][size % PAGE..].fill(0); move_all(true, PAGES_AT + q * 8, DATA[q].as_mut_ptr(), PAGE); f.pages[last] = q as u16 }
+    let mut gone = f.pages; for (k, p) in gone.iter_mut().enumerate() { if k * PAGE >= size { f.pages[k] = NONE } else { *p = NONE } } f.size = size; commit(n);
+    for p in gone.into_iter().chain([old]) { if p != NONE { USED[p as usize] = false } } 0 } }
 fn read(n: usize, at: usize, to: &mut [u8]) -> usize { unsafe { let f = &TABLE[n]; let len = to.len().min(f.size.saturating_sub(at));
     for (i, b) in to[..len].iter_mut().enumerate() { let p = f.pages[(at + i) / PAGE]; *b = if p == NONE { 0 } else { DATA[p as usize][(at + i) % PAGE] } } len } }
 #[no_mangle]
@@ -119,7 +125,7 @@ extern "C" fn umain() -> ! { unsafe {
         let [op, a, b, c] = (ASKED.as_ptr() as *const [usize; 4]).read_volatile(); let more = &ASKED[32..got as usize]; let known = a < FILES && TABLE[a].long > 0;
         let mut second = 0; let mut long = 16;
         let r = match op { 56 => open(more, a), 35 => match find(more) { Some(n) => { empty(&mut TABLE[n]); TABLE[n].long = 0; commit(n); 0 } None => -2 },
-            _ if !known => -9, 62 => TABLE[a].size as isize,
+            _ if !known => -9, 46 => cut(a, b), 62 => TABLE[a].size as isize,
             63 => { let n = read(a, b, &mut SAID[16..16 + c.min(4064)]); second = b + n; long += n; n as isize }
             64 => { let at = if b == usize::MAX { TABLE[a].size } else { b }; let n = write(a, at, more); second = at + more.len(); n }
             _ => -38isize };

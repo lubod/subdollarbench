@@ -3274,9 +3274,12 @@ fn r161_e1_a_career_goes_on_under_newer_rules() {
         phases: 4,
     }];
     let state = phase1_state();
-    let chain = |from: &str, prev_phase: u32| {
+    // Its cells ran on the image "then"; "now" has what the new tickets need.
+    let on = |from: &str, prev_phase: u32, image: &str| {
         let mut prev = chain_rollup(prev_phase, true);
         prev.rules_version = from.into();
+        prev.sandbox_image = Some("then".into());
+        let older = goes_on(&spec, &mut prev, prev_phase + 1, "new.3", Some(image));
         validate_chain(
             &prev,
             Some(&state),
@@ -3284,13 +3287,22 @@ fn r161_e1_a_career_goes_on_under_newer_rules() {
             "m",
             "omp",
             "high",
-            chain_rules(&spec, from, prev_phase + 1, "new.3"),
-            None,
+            older.as_deref().unwrap_or("new.3"),
+            Some(image),
             prev.budget_usd,
             prev.wall_min,
         )
+        .map(|_| (older, prev.sandbox_image.unwrap()))
         .map_err(|e| e.to_string())
     };
+    let chain = |from: &str, prev_phase: u32| on(from, prev_phase, "then");
+    assert_eq!(
+        on("old.2", 4, "now"),
+        Ok((Some("old.2".into()), "now".into())),
+        "R164 Q1: into the new phase on the new image"
+    );
+    let err = on("new.3", 4, "now").unwrap_err();
+    assert!(err.contains("ran image then, not now"), "{err}");
     chain("old.2", 4).expect("phase 5 goes on from the older phase 4");
     chain("new.3", 4).expect("and from the current one");
     chain("new.3", 2).expect("a career of the current rules");

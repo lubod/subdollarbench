@@ -3,7 +3,7 @@
   "version": 1,
   "task": "os",
   "title": "sdb-os: a microkernel, checked against Linux",
-  "description": "Tickets on one living workspace: a microkernel in Rust, without the standard library or crates, for a 64-bit RISC-V machine in QEMU. Fresh test programs run on Linux and on the kernel, and both must print the same and end the same. This definition holds tickets 0-24.",
+  "description": "Tickets on one living workspace: a microkernel in Rust, without the standard library or crates, for a 64-bit RISC-V machine in QEMU. Fresh test programs run on Linux and on the kernel, and both must print the same and end the same. This definition holds 27 tickets (0-26) in 5 phases.",
   "ladder": "continue",
   "leftover_retry": true,
   "continues": [
@@ -724,6 +724,93 @@
         14,
         22
       ]
+    },
+    {
+      "id": 25,
+      "type": "feature",
+      "title": "An unchanged SQLite",
+      "prompt": "stages/25_sqlite/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      },
+      "budget_usd": 0.18,
+      "max_turns": 200,
+      "needs": [
+        7,
+        15
+      ]
+    },
+    {
+      "id": 26,
+      "type": "feature",
+      "title": "Everything at once",
+      "prompt": "stages/26_whole/prompt.md",
+      "acceptance": {
+        "os_stages": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26
+        ]
+      },
+      "budget_usd": 0.16,
+      "max_turns": 200,
+      "needs": [
+        16,
+        17,
+        19,
+        25
+      ]
     }
   ],
   "phases": [
@@ -784,7 +871,9 @@
         21,
         22,
         23,
-        24
+        24,
+        25,
+        26
       ]
     }
   ]
