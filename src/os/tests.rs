@@ -267,6 +267,13 @@ fn r143_o3_the_judge_accepts_only_the_right_output() {
 
 /// Run the container's driver on this host, with stand-ins for QEMU.
 fn drive(name: &str, qemu: Option<&str>) -> (String, f64) {
+    let (text, seconds, _) = drive_with(name, qemu, &[]);
+    (text, seconds)
+}
+
+/// The same with other settings. Also the names of the boots, one for each run, if the
+/// stand-in writes them to `$SDB_OS_LAB/ran`.
+fn drive_with(name: &str, qemu: Option<&str>, env: &[(&str, &str)]) -> (String, f64, String) {
     use std::os::unix::fs::PermissionsExt;
     let dir = temp(name);
     for sub in ["bundles", "bin"] {
@@ -276,7 +283,12 @@ fn drive(name: &str, qemu: Option<&str>) -> (String, f64) {
         fs::write(dir.join("bundles").join(id), b"x").unwrap();
     }
     fs::write(dir.join("rows"), "1-0\n1-1\n1-2\n1-3\n2-0\n").unwrap();
-    fs::write(dir.join("limits"), "2 5\n").unwrap();
+    // Ticket 1 has the time of SDB_OS_BOOT_SECONDS, unless a test says it here.
+    let limits = env
+        .iter()
+        .find(|e| e.0 == "limits")
+        .map_or("2 5 2\n", |e| e.1);
+    fs::write(dir.join("limits"), limits).unwrap();
     if let Some(script) = qemu {
         let path = dir.join("bin/qemu-system-riscv64");
         fs::write(&path, script).unwrap();
@@ -293,11 +305,47 @@ fn drive(name: &str, qemu: Option<&str>) -> (String, f64) {
         .env("SDB_OS_JOBS", "1")
         .env("SDB_OS_BOOT_SECONDS", "0.3")
         .env("PATH", dir.join("bin"))
+        .envs(env.iter().copied())
         .output()
         .unwrap();
     let text = fs::read_to_string(dir.join("results")).unwrap_or_default();
+    let ran = fs::read_to_string(dir.join("ran")).unwrap_or_default();
     let _ = fs::remove_dir_all(&dir);
-    (text, started.elapsed().as_secs_f64())
+    (text, started.elapsed().as_secs_f64(), ran)
+}
+
+/// R166 F1, F2: each boot that ran out of time gets a second run with twice the time, until
+/// one hangs there too; the slow ones that then got none are no failures. When the check has
+/// taken too long, there are no second runs.
+#[test]
+fn r166_f1_every_slow_boot_gets_a_second_run() {
+    // A boot may take 0.8 s, 1.6 s alone. All of ticket 1 take 1.1 s, one of them for ever.
+    let qemu = |hangs: &str| {
+        format!("#!/bin/sh\nb=\"${{*##*bundles/}}\"; b=\"${{b%%,*}}\"; echo $b >> $SDB_OS_LAB/ran\ncase $b in {hangs}) exec /bin/sleep 9;; 1-*) exec /bin/sleep 1.1;; esac\necho up\n")
+    };
+    let run = |name: &str, hangs: &str, tries: &str| {
+        let env = [
+            ("SDB_OS_JOBS", "4"),
+            ("SDB_OS_BOOT_SECONDS", "0.8"),
+            ("SDB_OS_TRIES_SECONDS", tries),
+        ];
+        let (text, _, ran) = drive_with(name, Some(&qemu(hangs)), &env);
+        let got = super::lab::finished(&text).expect(&text);
+        let all: Vec<String> = got.into_iter().map(|r| r.1).collect();
+        (all.join(","), ran.lines().count())
+    };
+    let slow = run("slow", "none", "60");
+    assert_eq!(slow, ("rc 0,rc 0,rc 0,rc 0,rc 0".into(), 9));
+    let first = run("first-hangs", "1-0", "60");
+    assert_eq!(first, ("hang,slow,slow,slow,rc 0".into(), 6));
+    let third = run("third-hangs", "1-2", "60");
+    assert_eq!(third, ("rc 0,rc 0,hang,slow,rc 0".into(), 8));
+    // Ticket 19: its second run gets the same time once more.
+    let env = [("SDB_OS_JOBS", "4"), ("limits", "1 0.8 1\n2 5 2\n")];
+    let (text, _, _) = drive_with("same-time", Some(&qemu("none")), &env);
+    assert!(text.starts_with("1-0 hang\n1-1 slow\n"), "{text}");
+    let late = run("late", "none", "0");
+    assert_eq!(late, ("late,late,late,late,rc 0".into(), 5));
 }
 
 /// R159 L4: tickets 17, 18, 24 and 26 have 30 seconds for a boot and say so, the others
@@ -308,6 +356,10 @@ fn r159_l4_some_tickets_have_more_time() {
         .filter(|t| super::cases::seconds(*t) != 10)
         .collect();
     assert_eq!(more, [17, 18, 24, 26]);
+    let same: Vec<u32> = (0..super::cases::TITLES.len() as u32)
+        .filter(|t| super::cases::second_run(*t) != 2)
+        .collect();
+    assert_eq!(same, [19], "R166 F1: whose second run gets no more time");
     let stages = crate::config::get_repo_root().join("campaigns/sdb-os/stages");
     for (stage, seconds) in [
         ("0_boot", 10),
@@ -1839,6 +1891,58 @@ fn r154_f2_proof_a_repair_is_checked_on_the_failed_boot() {
         .for_each(|d| drop(fs::remove_dir_all(d)));
 }
 
+/// R166: the reference, but it starts slowly: for `forever` never, with a program of this
+/// name aboard, and else after 4.5 seconds. They are the host's (the machine's clock on the
+/// wall, which counts nanoseconds), so a loaded host changes nothing.
+fn starts_slowly(forever: &str) -> String {
+    let wait = format!("say!(\"sdb-os: ready\"); tick();\n    unsafe {{ let clock = || {{ let low = ((0x10_1000 + DEVICES) as *const u32).read_volatile() as usize; ((0x10_1004 + DEVICES) as *const u32).read_volatile() as usize * (1 << 32) + low }}; let begin = clock(); let long = if find(\"{forever}\").is_some() {{ usize::MAX }} else {{ 4_500_000_000 }}; while clock() - begin < long {{}} }} tick();");
+    planted(&[(
+        "it starts slowly",
+        "say!(\"sdb-os: ready\"); tick();",
+        &wait,
+    )])
+}
+
+/// R166 F1: a right kernel whose boots of ticket 9 all take longer than their time beside
+/// others, and not twice as long alone, passes.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r166_f1_proof_a_slow_kernel_passes() {
+    let mut exam = Exam::new("proof-r166-slow", "slow", &[9]).unwrap();
+    exam.lab.boot_seconds = Some(4);
+    let server = fs::read_to_string(reference().join(SOURCES[1])).unwrap();
+    let dir = workspace("r166-slow", &starts_slowly("nobody"), Some(&server));
+    let result = graded(&mut exam, &dir).remove(0);
+    assert!(result.passed, "{}", result.error.unwrap());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// R166 F1, F2: a kernel that hangs in one boot fails, and only this boot comes again in the
+/// next check; two that were slow and got no second run do not.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r166_f2_proof_only_the_hang_comes_again() {
+    let mut exam = Exam::new("proof-r166-hang", "slow", &[9]).unwrap();
+    exam.lab.boot_seconds = Some(4);
+    // The first three boots at the same time.
+    exam.lab.jobs = 3;
+    let server = fs::read_to_string(reference().join(SOURCES[1])).unwrap();
+    let hangs = &cases(9, "slow")[0].programs[0].name;
+    let dir = workspace("r166-hang", &starts_slowly(hangs), Some(&server));
+    let error = graded(&mut exam, &dir).remove(0).error.expect("it hangs");
+    println!("{error}");
+    assert!(error.starts_with("boot 1 of 8: "), "{error}");
+    assert!(error.contains("still on when the time was up"), "{error}");
+    let boots: Vec<usize> = exam.failed.iter().map(|o| o.boot).collect();
+    assert_eq!(boots, [0], "what comes again");
+    // When the check has taken too long already, it says so, and nothing comes again.
+    exam.lab.tries_seconds = 0;
+    let error = graded(&mut exam, &dir).remove(0).error.expect("no time");
+    assert!(error.contains("no time was left for it"), "{error}");
+    assert!(exam.failed.is_empty(), "{:?}", exam.failed);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// R155 D1: kernels and drivers that ticket 14 must catch.
 const DRIVING: [Bug; 12] = [
     ("the devices are out of sight while no program is chosen", "in(reg) 8usize << 60 | KERNEL >> 12);\n    'scan", "in(reg) 0usize);\n    'scan", 14),
@@ -2251,14 +2355,15 @@ fn r157_h1_proof_linux_agrees_with_itself() {
 }
 
 /// R157 H2: kernels that ticket 19 must catch.
-const CORES: [Bug; 8] = [
+/// Not here (R166-1): a processor without work that sleeps on while a program is ready. Its
+/// boots take 0.1 or 5-6 of the 10 seconds; only the 6 that these proofs give caught it.
+const CORES: [Bug; 7] = [
     ("only one processor works", "for other in 0..HARTS { if other != h {", "for other in 0..HARTS { if false {", 19),
     ("three processors work", "for other in 0..HARTS { if other != h {", "for other in 0..HARTS { if other != h && other != (h + 1) % 4 {", 19),
     ("nobody waits for the lock", "while LOCK.swap(true, core::sync::atomic::Ordering::Acquire) {", "while false {", 19),
     ("two processors run one program", "if PROCS[i].on > 0 { alive |= counts; continue }\n", "", 19),
     ("an idle processor keeps the old page table", "    asm!(\"csrw satp, {}\", \"sfence.vma\", in(reg) 8usize << 60 | KERNEL >> 12);\n    'scan: loop {", "    'scan: loop {", 19),
     ("lines are printed without the lock", "fn print(root: usize, ptr: usize, len: usize) -> isize { let mut done = 0;", "fn print(root: usize, ptr: usize, len: usize) -> isize { let h = unsafe { HART }; unlock(); let r = printed(root, ptr, len); lock(h); r }\nfn printed(root: usize, ptr: usize, len: usize) -> isize { let mut done = 0;", 19),
-    ("an idle processor sleeps on", "if COUNT > 1 { first = first.min(now + 10_000) }", "", 19),
     ("messages are copied without the lock", "    copy(source, start, sink, at, len.min(room));", "    let h = HART; unlock(); copy(source, start, sink, at, len.min(room)); lock(h);", 19),
 ];
 

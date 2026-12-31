@@ -42,6 +42,8 @@ pub struct Lab {
     /// with planted bugs set it: many of those kernels hang.
     pub(super) boot_seconds: Option<u32>,
     pub(super) jobs: usize,
+    /// After so many seconds no slow boot gets a second run (R166 F1).
+    pub(super) tries_seconds: u32,
 }
 
 /// How many programs or boots run at the same time, each on a core of its own.
@@ -58,6 +60,13 @@ pub enum Built {
     /// The model's own failure, in words for the model.
     Failed(String),
 }
+
+/// Seconds after which no slow boot gets a second run any more (R166 F1), and for how much
+/// longer the last one may take: twice the largest limit of a boot, and starting it.
+const TRIES_SECS: u32 = 900;
+const LAST_TRY_SECS: u32 = 100;
+/// What [`Boot::ended`] says of a boot that these seconds left no time for.
+pub(super) const LATE: &str = "late";
 
 /// How one boot went: the serial output and the machine's end.
 pub struct Boot {
@@ -82,6 +91,7 @@ impl Lab {
             cpuset: crate::grading::cpuset_args(&crate::grading::fast_cpuset()),
             boot_seconds: None,
             jobs: jobs(cfg!(test)),
+            tries_seconds: TRIES_SECS,
         };
         lab.put("drive.py", include_str!("lab/drive.py").as_bytes())?;
         lab.put("screen.py", super::given::SCREEN_PY.as_bytes())?;
@@ -326,8 +336,9 @@ impl Lab {
         Ok(all)
     }
 
-    /// Boot the kernel once per case. `None`: not run, because an earlier case
-    /// of the ticket hung, or because the model has no server for it (`served`).
+    /// Boot the kernel once per case. `None`: not run, because another boot of the ticket
+    /// hung, or because the model has no server for it (`served`); or it ran out of time beside
+    /// others and got no run alone, because another one had hung there too (R166 F2).
     pub fn boot(
         &self,
         cases: &[(u32, Vec<Case>)],
@@ -413,11 +424,11 @@ impl Lab {
             .iter()
             .map(|(t, _)| {
                 let seconds = self.boot_seconds.unwrap_or(super::cases::seconds(*t));
-                format!("{t} {seconds}\n")
+                format!("{t} {seconds} {}\n", super::cases::second_run(*t))
             })
             .collect();
         self.put("limits", limits.as_bytes())?;
-        let results = self.drive("boot", 900)?;
+        let results = self.drive("boot", TRIES_SECS + LAST_TRY_SECS)?;
         let mut all = Vec::new();
         for (ticket, cs) in cases {
             let mut one = Vec::new();
@@ -428,8 +439,15 @@ impl Lab {
                     continue;
                 }
                 let ended = find(&results, &id)?;
-                one.push(if ended == "skipped" {
+                one.push(if ended == "skipped" || ended == "slow" {
                     None
+                } else if ended == LATE {
+                    Some(Boot {
+                        serial: Vec::new(),
+                        ended,
+                        disk: None,
+                        screen: None,
+                    })
                 } else {
                     Some(Boot {
                         serial: fs::read(self.dir.join(format!("bundles/{id}.out")))
@@ -524,7 +542,10 @@ impl Lab {
             mode,
             (&self.dir, "/lab"),
             seconds,
-            &[("SDB_OS_JOBS", &self.jobs.to_string())],
+            &[
+                ("SDB_OS_JOBS", &self.jobs.to_string()),
+                ("SDB_OS_TRIES_SECONDS", &self.tries_seconds.to_string()),
+            ],
             &["python3", "-I", "/lab/drive.py", mode],
         )?;
         let text = fs::read_to_string(self.dir.join("results")).unwrap_or_default();

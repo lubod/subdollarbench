@@ -30,6 +30,17 @@ pub fn seconds(ticket: u32) -> u32 {
     }
 }
 
+/// How often a slow boot's second run, alone, gets that time (R166 F1). In ticket 19 time
+/// is what is measured: its prompt says that a machine with fewer than four processors at
+/// work does not end within its 10 seconds, and with three it ends after 20.
+pub fn second_run(ticket: u32) -> u32 {
+    if ticket == 19 {
+        1
+    } else {
+        2
+    }
+}
+
 /// The line the kernel prints when it is up; grading starts after it.
 pub const READY: &str = "sdb-os: ready";
 
