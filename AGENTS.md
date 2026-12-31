@@ -316,7 +316,7 @@ It writes `<git-common-dir>/sdb-gates/<commit>.txt` (full),
 - **A round that changes sdb-os** (`src/os/`, `campaigns/sdb-os/`,
   `Dockerfile.os`) also runs **every** sdb-os proof on the gated commit
   before `ready` (operator, 2026-12-29, DECISIONS #71):
-  `scripts/os-proofs.sh --lanes 6`, about 12 min. Its record,
+  `scripts/os-proofs.sh --lanes 6`, about 35 min. Its record,
   `<commit>.os.txt`, must end in `RESULT: PASS`. No mode of the gate runs
   these proofs; the gate's record asks for them in its `also:` line.
 - **The live proofs not chosen** still run 20 times in the flake bar
@@ -365,7 +365,7 @@ It writes `<git-common-dir>/sdb-gates/<commit>.txt` (full),
   them).
 - **sdb-os** (rounds 152, 159):
   `SDB_CAMPAIGN=sdb-os scripts/flake-bar.sh --passes 20 --lanes 6` runs its
-  own proofs through `scripts/os-proofs.sh`, 20 times each (about 4 h; 20 h
+  own proofs through `scripts/os-proofs.sh`, 20 times each (about 11 h; 45 h
   without `--lanes`). Never start it under the `cargo-test.lock`:
   `os-proofs.sh` takes that lock itself. Its $0 rehearsal is
   `scripts/os-rehearsal.sh`.

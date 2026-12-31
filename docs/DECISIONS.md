@@ -1644,3 +1644,16 @@ Operator, 2026-12-30: "sdb-os looks OK for the models, prepare a plan to make it
 - **Tried ($0):** SQLite 3.46.0, the version that grades sdb-sql, builds unchanged as a static
   RISC-V program of 0.9 MB that keeps ticket 1's rules for programs. A small transaction
   makes 20 different Linux calls.
+
+## 75. Rounds 161-165 merged, round 166 opened (2026-12-31)
+
+Operator, 2026-12-31: "ano" to: merge rounds 161-165 and push; an agent whose harness died may
+keep its container as long as it cannot spend after about 35 s (round 161 E3); build round 166,
+merge and push it when its checks pass, and start the long check.
+
+- **`os.3` is on master:** 27 tickets, 5 phases, 82 points. The stack changes no grader path of
+  sdb-sql (key `15a3e7448cf3`), but its harness: sdb-sql needs a new $0 rehearsal before its next
+  paid cell.
+- **The long check waits for round 166**, because a change of the check makes it void. It takes
+  about 11 h now (110 proofs, the heavy ones three at a time), not 4.
+- The paid pilot of phase 5 (at most $2.97) still needs its own word.

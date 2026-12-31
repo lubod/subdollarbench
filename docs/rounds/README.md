@@ -160,9 +160,9 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [158](158.md) | sdb-os, ticket 20: a 3D game | merged |
 | [159](159.md) | sdb-os's proofs run in lanes, and all of them belong to `ready` | merged |
 | [160](160.md) | A ticket's money counts its helper agents, and a phase stays out of peak hours | merged |
-| [161](161.md) | Finished sdb-os careers can go on into a fifth phase | open |
-| [162](162.md) | sdb-os, tickets 21 and 22: threads, and copies that share memory | open |
-| [163](163.md) | sdb-os, tickets 23 and 24: signals, and more memory than the machine has | open |
-| [164](164.md) | sdb-os, tickets 25 and 26: an unchanged SQLite, and the power goes while it works | open |
-| [165](165.md) | sdb-os: how fast a kernel is, shown beside its points | open |
-| [166](166.md) | sdb-os: every slow boot gets a second try | draft |
+| [161](161.md) | Finished sdb-os careers can go on into a fifth phase | merged |
+| [162](162.md) | sdb-os, tickets 21 and 22: threads, and copies that share memory | merged |
+| [163](163.md) | sdb-os, tickets 23 and 24: signals, and more memory than the machine has | merged |
+| [164](164.md) | sdb-os, tickets 25 and 26: an unchanged SQLite, and the power goes while it works | merged |
+| [165](165.md) | sdb-os: how fast a kernel is, shown beside its points | merged |
+| [166](166.md) | sdb-os: every slow boot gets a second try | open |
