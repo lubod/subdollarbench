@@ -16,9 +16,10 @@ fn again(at: usize, p: usize, v: usize) { let t = times(p) + 1; pour(at, p, v ^ 
 fn lost(at: usize, pages: usize, n: usize, pick: usize, of: impl Fn(usize) -> usize) -> usize { (0..n).filter(|&i| { let p = some(i, pick, pages); !holds(at, p, of(p)) }).count() }
 
 /// Writes all, then changes and reads pages here and there, and at the end looks at some.
-/// It gives nothing back: the next program needs the room.
-pub fn brim(o: &mut Line, pages: usize, steps: usize, v: usize) { let at = area(pages * PAGE, false); unsafe { TIMES = [0; LEAVES] } for p in 0..pages { pour(at, p, v) } let mut bad = 0;
-    for i in 0..steps { let p = some(i, v, pages); if !holds(at, p, v ^ times(p)) { bad += 1 } if i % 3 > 0 { again(at, p, v) } } o.s(b"brim ").d(bad); let more = lost(at, pages, pages / 6, !v, |p| v ^ times(p)); let q = v % pages; o.s(b" then ").d(more as isize).s(b" ").d(small(sum(at + q * PAGE, PAGE))).end(); }
+/// It gives nothing back: the next program needs the room. With many `looks` more pages
+/// come back than the disk has free places: one that is in memory again must not keep its own.
+pub fn brim(o: &mut Line, pages: usize, steps: usize, looks: usize, v: usize) { let at = area(pages * PAGE, false); unsafe { TIMES = [0; LEAVES] } for p in 0..pages { pour(at, p, v) } let mut bad = 0;
+    for i in 0..steps { let p = some(i, v, pages); if !holds(at, p, v ^ times(p)) { bad += 1 } if i % 3 > 0 { again(at, p, v) } } o.s(b"brim ").d(bad); let more = lost(at, pages, looks, !v, |p| v ^ times(p)); let q = v % pages; o.s(b" then ").d(more as isize).s(b" ").d(small(sum(at + q * PAGE, PAGE))).end(); }
 
 /// `k` children have copies, each writes to all of its own but every seventh page; `times`
 /// over, so that in all more goes to the disk than it has room for.
@@ -48,8 +49,8 @@ pub fn errands(o: &mut Line, pages: usize, n: usize, v: usize) { let shut = area
     sys(226, shut, CLOSED * PAGE, 3); wrong += (0..CLOSED).filter(|&p| !holds(shut, p, !v)).count(); give_back(shut, CLOSED * PAGE); o.s(b" rights ").d(wrong as isize); let c = fork(); if c == 0 { let bad = lost(at, pages, pages / 9, v ^ 3, |_| v); sys(94, bad.min(255), 0, 0); } for p in (0..pages).step_by(3) { give_back(at + p * PAGE, PAGE); } let left = (0..pages / 9).filter(|&i| { let p = some(i, !v, pages / 3) * 3 + 1 + i % 2; p < pages && !holds(at, p, v) }).count();
     let (_, s) = wait(c, 0); o.s(b" copy "); ended(o, s); let c = fork(); if c == 0 { black_box(unsafe { ((at + pages / 3 * 3 * PAGE) as *const u8).read_volatile() }); if pages % 3 == 0 { unsafe { (at as *mut u8).write_volatile(1) } } sys(94, 2, 0, 0); } let (_, s) = wait(c, 0); o.s(b" left ").d(left as isize).s(b" "); ended(o, s); o.end(); for x in f { sys(57, x as usize, 0, 0); } give_back(at, pages * PAGE); }
 
-/// A child wants more than the machine and its disk have. It may be ended for that; what the
-/// program has stays, wherever it is.
+/// A child wants more than the machine and its disk have, at the end in small steps. It may be
+/// ended for that; what the program has stays, wherever it is, and it looks at it all the while.
 pub fn flood(o: &mut Line, pages: usize, more: usize, v: usize) { let at = area(pages * PAGE, false); for p in 0..pages { pour(at, p, v) }
-    let c = fork(); if c == 0 { let a = area(more * PAGE, false); for p in 0..more { pour(a, p, v) } sys(94, 0, 0, 0); } let (_, s) = wait(c, 0); o.s(if s == 0 || s == 9 { b"flood over" } else { b"flood wrong" });
-    let bad = (0..pages).filter(|&p| !holds(at, p, v)).count(); for p in 0..pages { pour(at, p, !v) } let more = (0..pages).filter(|&p| !holds(at, p, !v)).count(); o.s(b" kept ").d(bad as isize).s(b" ").d(more as isize).s(b" ").d(small(sum(at, PAGE))).end(); give_back(at, pages * PAGE); }
+    let c = fork(); if c == 0 { let a = area(more * PAGE, false); for p in 0..more { pour(a, p, v); if p > more / 2 && p % 16 == 0 { nap(0, 500_000); } } sys(94, 0, 0, 0); } let mut torn = 0; let mut i = 0; let s = loop { let (r, s) = wait(c, 1); if r != 0 { break s } for _ in 0..16 { i += 1; if !holds(at, some(i, v, pages), v) { torn += 1 } } }; o.s(if s == 0 || s == 9 { b"flood over" } else { b"flood wrong" });
+    let bad = torn + (0..pages).filter(|&p| !holds(at, p, v)).count(); for p in 0..pages { pour(at, p, !v) } let more = (0..pages).filter(|&p| !holds(at, p, !v)).count(); o.s(b" kept ").d(bad as isize).s(b" ").d(more as isize).s(b" ").d(small(sum(at, PAGE))).end(); give_back(at, pages * PAGE); }

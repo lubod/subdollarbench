@@ -63,7 +63,7 @@ pub enum Hard {
     Oddities,
     Stuck { kind: u64 },
     // Ticket 24, `lab/paging.rs`.
-    Brim { pages: u64, steps: u64, v: u64 },
+    Brim { pages: u64, steps: u64, looks: u64, v: u64 },
     Litter { pages: u64, k: u64, times: u64, v: u64 },
     Laundry { base: u64, pages: u64, rounds: u64, v: u64 },
     Errands { pages: u64, n: u64, v: u64 },
@@ -117,11 +117,11 @@ impl Hard {
             Hard::Last { pages, times, .. } => format!("{times} times starts a child that ends at once, and then writes to all of its {}", mib(pages)),
             Hard::Shares { pages, .. } => format!("a shared and a private area of {}; a child and its child write to both", mib(pages)),
             Hard::Full { pages, k, .. } => format!("{k} children each write to all of their copy of {}: more than there is", mib(pages)),
-            Hard::Brim { pages, steps, .. } => format!("fills {} with numbers, looks at {steps} pages here and there and changes most of them, and reads all again", mib(pages)),
+            Hard::Brim { pages, steps, looks, .. } => format!("fills {} with numbers, looks at {steps} pages here and there and changes most of them, and then looks at {looks}", mib(pages)),
             Hard::Litter { pages, k, times, .. } => format!("fills {}; {times} times {k} children write to their copies, all but every seventh page, and look at them", mib(pages)),
             Hard::Laundry { base, pages, rounds, .. } => format!("keeps {} in use while as much again and {} are filled {rounds} times and given back, one with madvise, the other with munmap", mib(base), mib(pages)),
             Hard::Errands { pages, n, .. } => format!("fills {}; {n} times each: write and read (pipe), clock_gettime, wait4 and rt_sigprocmask with addresses there, and pages there get other rights with mprotect; then a copy of all, and every third page is given back", mib(pages)),
-            Hard::Flood { pages, more, .. } => format!("fills {}; a child wants {}, more than there is; then it looks at its own and writes to all of it", mib(pages), mib(more)),
+            Hard::Flood { pages, more, .. } => format!("fills {}; a child wants {}, more than there is, while it looks at its own; then it writes to all of it", mib(pages), mib(more)),
             Hard::Scribe { files } => format!("writes the file{} {}", if files.len() == 1 { "" } else { "s" }, files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(", ")),
             Hard::Sql { text } => format!("is SQLite; its script:\n{}", text.lines().map(|l| format!("    {}\n", l.chars().take(400).collect::<String>())).collect::<String>()),
             Hard::Reals { k, .. } => format!("{k} children and the program itself each give all 32 floating-point registers and fcsr values of their own, compute, make a call, and look; one is made while they are full; then all calculate with them"),
@@ -179,7 +179,7 @@ impl Hard {
             Hard::Last { pages, times, v } => format!("last(&mut o, {pages}, {times}, {v});"),
             Hard::Shares { pages, v } => format!("shares(&mut o, {pages}, {v});"),
             Hard::Full { pages, k, v } => format!("full(&mut o, {pages}, {k}, {v});"),
-            Hard::Brim { pages, steps, v } => format!("brim(&mut o, {pages}, {steps}, {v});"),
+            Hard::Brim { pages, steps, looks, v } => format!("brim(&mut o, {pages}, {steps}, {looks}, {v});"),
             Hard::Litter { pages, k, times, v } => format!("litter(&mut o, {pages}, {k}, {times}, {v});"),
             Hard::Laundry { base, pages, rounds, v } => format!("laundry(&mut o, {base}, {pages}, {rounds}, {v});"),
             Hard::Errands { pages, n, v } => format!("errands(&mut o, {pages}, {n}, {v});"),
@@ -331,7 +331,8 @@ pub fn case(ticket: u32, rng: &mut Rng, n: usize) -> Case {
         files.push(("big".into(), vec![0; BIG]));
         disk = Some(super::cases::Disk {
             sectors: 8 * match n {
-                0..=2 => 256 * 16,
+                0 => 256 * 19,
+                1 | 2 => 256 * 16,
                 4 => 256 * 20,
                 3 => 256 * 10,
                 _ => 256 * rng.range(24, 40),
@@ -642,7 +643,12 @@ const BIG: usize = 60 << 20;
 fn paging(rng: &mut Rng, n: usize) -> Vec<Vec<Hard>> {
     let (v, w) = (rng.draw() >> 8, rng.draw() >> 8);
     match n {
-        0 => (0..3).map(|i| vec![Hard::Brim { pages: rng.range(17_500, 18_000), steps: rng.range(500, 900), v: v ^ i }]).collect(),
+        0 => {
+            let mut all: Vec<_> = (0..2).map(|i| vec![Hard::Brim { pages: rng.range(17_500, 18_000), steps: rng.range(500, 900), looks: 3000, v: v ^ i }]).collect();
+            // Until every place of the disk was used, by pages that are in memory again.
+            all.push(vec![Hard::Brim { pages: rng.range(19_050, 19_190), steps: rng.range(500, 900), looks: 20_000, v: v ^ 2 }]);
+            all
+        }
         1 => {
             // All pages but each seventh are there k + 1 times.
             let k = rng.range(2, 3);
@@ -660,8 +666,8 @@ fn paging(rng: &mut Rng, n: usize) -> Vec<Vec<Hard>> {
             let one = rng.range(5000, 9000);
             let other = rng.range(17_500, 19_000) - one;
             vec![
-                vec![Hard::Brim { pages: one, steps: rng.range(800, 1200), v }],
-                vec![Hard::Brim { pages: other, steps: rng.range(800, 1200), v: w }],
+                vec![Hard::Brim { pages: one, steps: rng.range(800, 1200), looks: one / 6, v }],
+                vec![Hard::Brim { pages: other, steps: rng.range(800, 1200), looks: other / 6, v: w }],
             ]
         }
         6 => vec![

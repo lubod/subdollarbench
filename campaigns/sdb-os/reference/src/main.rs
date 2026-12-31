@@ -202,17 +202,18 @@ fn forget(p: usize) { unsafe { let k = &mut PLACE[(p - RAM) >> 12]; if *k > 0 { 
 static mut PINS: [usize; 8] = [0; 8]; static mut PIN: usize = 0;
 fn pin(p: usize) { unsafe { PIN = (PIN + 1) % 8; PINS[PIN] = p } }
 fn room() -> Option<usize> { unsafe { for again in [true, false] { while LOOK < ROOM { if PLACES[LOOK] == 0 { return Some(LOOK) } LOOK += 1 }
-    // Nothing is free: pages that are in memory need no place.
-    if again { for k in 0..PLACE.len() { forget(RAM + (k << 12)) } } } None } }
+    // Nothing is free: pages that are in memory need no place, unless a copy of the program
+    // needs it: then they can go again for nothing.
+    if again { for k in 0..PLACE.len() { if PLACE[k] > 0 && PLACES[PLACE[k] as usize - 1] == 1 { forget(RAM + (k << 12)) } } } } None } }
 /// Where the search for the next page goes on: the program, and the address.
 static mut HAND: (usize, usize) = (0, AREA); const AREA: usize = 0x20_0000_0000;
 /// Up to 32 pages of areas go to the disk, in turn over all programs; not those of servers.
-fn evict() { unsafe { let Some(s) = idle() else { return }; let kept = (PINS, PIN); let mut list = [0usize; BATCH]; let mut n = 0; let mut rounds = 0; let goal = spare() + BATCH;
+fn evict() { unsafe { let Some(s) = idle() else { return }; let kept = (PINS, PIN); let mut list = [0usize; BATCH]; let mut n = 0; let mut rounds = 0; let mut full = false; let goal = spare() + BATCH;
     while rounds < 3 && n < BATCH && spare() < goal { let (i, va) = HAND; if i >= MAX { HAND = (0, AREA); rounds += 1; continue }
         let p = &PROCS[i]; if matches!(p.state, State::Free | State::Dead(_)) || p.lead != i || p.server || va >= TEAMS[i].free_at { HAND = (i + 1, AREA); continue }
         let Some(e) = slot(p.root, va, false) else { HAND.1 = (va | (1 << 21) - 1) + 1; continue }; HAND.1 += 4096;
         let v = *e; let q = v >> 10 << 12; if v & ASKED == 0 || v & SHARED != 0 || v & (V | HELD) == 0 || q < RAM || q == zero() || kept.0.contains(&q) { continue }
-        let k = (q - RAM) >> 12; if PLACE[k] == 0 { let Some(d) = room() else { break }; PLACES[d] = 1; PLACE[k] = d as u32 + 1; HERE[d] = k as u16; list[n] = d; copy(0, q, PROCS[s].root, BUFFER + (n + 1) * 4096, 4096); n += 1 }
+        let k = (q - RAM) >> 12; if PLACE[k] == 0 { if full { continue } let Some(d) = room() else { full = true; continue }; PLACES[d] = 1; PLACE[k] = d as u32 + 1; HERE[d] = k as u16; list[n] = d; copy(0, q, PROCS[s].root, BUFFER + (n + 1) * 4096, 4096); n += 1 }
         let d = PLACE[k] as usize - 1; CHANGED = true; let mut go = |e: *mut usize| { PLACES[d] += 1; *e = d << 10 | AWAY | ASKED | rights(*e); free(q) };
         // Copies of a program have the page at the same address.
         if USERS[k] > 1 { for j in 0..MAX { if j != i && PROCS[j].lead == j && !matches!(PROCS[j].state, State::Free | State::Dead(_)) { if let Some(e) = slot(PROCS[j].root, va, false) { if *e & (V | HELD) != 0 && *e >> 10 << 12 == q { go(e) } } } } } go(e) }
@@ -234,7 +235,9 @@ fn job(s: usize, op: usize, list: &[usize]) -> usize { unsafe { let (cur, h) = (
 #[no_mangle] extern "C" fn deep() -> ! { unsafe { let h = HART; loop {
     for i in 0..MAX { let p = &mut PROCS[i]; if p.pid != SERVICE[5] && p.pid != SERVICE[3] { continue } if p.on == h + 1 { p.on = 0 } if p.state == State::Ready { go(i) } }
     asm!("csrw satp, {}", "sfence.vma", in(reg) 8usize << 60 | KERNEL >> 12); sbi(0x54494D45, 0, usize::MAX, 0); unlock(); asm!("wfi"); lock(h); interrupted() } } }
-fn swap(p: &mut Proc, result: usize, at: usize, places: usize) -> isize { unsafe { if SERVICE[5] != p.pid { return -1 } p.state = State::Job; p.on = 0; RESULT = result; BUFFER = at; ROOM = places.min(MOST); if NEST != 0 { tick(); leap(NEST) } 0 } }
+fn swap(p: &mut Proc, result: usize, at: usize, places: usize) -> isize { unsafe { if SERVICE[5] != p.pid { return -1 } p.state = State::Job; p.on = 0; RESULT = result; BUFFER = at; ROOM = places.min(MOST); if NEST != 0 {
+    // The program's time goes on, or one that always waits for pages would keep all others out.
+    sbi(0x54494D45, 0, DUE, 0); leap(NEST) } 0 } }
 
 // ---- programs ----
 #[repr(C)] #[derive(Clone, Copy)] struct Proc { f: [usize; 32], stack: usize, root: usize,
@@ -579,7 +582,10 @@ fn pipe(i: usize) -> Option<isize> { unsafe { let p = &mut PROCS[i]; let len = p
 fn key() -> Option<u8> { let c: isize; unsafe { asm!("ecall", in("a7") 2, lateout("a0") c, lateout("a1") _) } u8::try_from(c).ok() }
 fn alive_or_not(pid: usize) -> bool { unsafe { PROCS.iter().any(|p| p.pid == pid && !matches!(p.state, State::Free | State::Dead(_))) } }
 fn time() -> usize { let t; unsafe { asm!("rdtime {}", out(reg) t) } t }
-fn tick() { let t: usize; unsafe { asm!("rdtime {}", out(reg) t) } sbi(0x54494D45, 0, t + 10_000, 0) }
+/// When the time of the program that runs now is over; `swap` and the disk, which work for
+/// it, have their own.
+static mut DUE: usize = 0;
+fn tick() { let t = time() + 10_000; unsafe { if NEST == 0 { DUE = t } } sbi(0x54494D45, 0, t, 0) }
 /// Run program `i` on this processor; the lock is free from here on.
 fn go(i: usize) -> ! { unsafe { let h = HART; RUNS[h] = i; let p = &mut PROCS[i]; p.on = h + 1; let (f, root) = (p.f.as_ptr(), p.root); unlock(); enter(f, 8 << 60 | root >> 12, if NEST != 0 { NEST } else { stack(h) }) } }
 fn next() -> ! { unsafe { if NEST != 0 { deep() } let h = HART; for p in PROCS.iter_mut() { if p.on == h + 1 { p.on = 0 } }

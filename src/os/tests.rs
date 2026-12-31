@@ -687,6 +687,7 @@ fn missed(ticket: u32, bugs: &[Bug], check: usize) -> Vec<&'static str> {
 /// The planted bugs still apply to the reference (no container needed).
 #[test]
 fn r143_o4_the_planted_bugs_apply() {
+    planted(&slow());
     let source = SOURCES
         .map(|f| fs::read_to_string(reference().join(f)).unwrap())
         .concat();
@@ -1579,7 +1580,7 @@ fn slow() -> [(&'static str, &'static str, &'static str); 3] {
             "{ -22 } else { fork(p) },",
             "{ -22 } else { let t = time() + 150_000; while time() < t { sbi(0x54494D45, 0, t, 0); unsafe { asm!(\"wfi\") } } tick(); fork(p) },",
         ),
-        ("a turn is 10 ms", "t + 10_000, 0) }", "t + 100_000, 0) }"),
+        ("a turn is 10 ms", "let t = time() + 10_000;", "let t = time() + 100_000;"),
         (
             "the turns go round the other way",
             "for k in 1..=MAX { let i = (CUR + k) % MAX;",
@@ -1622,8 +1623,23 @@ fn r157_h3_proof_slow_kernels_17_and_18() {
 }
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
-fn r157_h3_proof_slow_kernels_from_19() {
-    slow_kernels(19..cases::TITLES.len() as u32);
+fn r157_h3_proof_slow_kernels_19_to_21() {
+    slow_kernels(19..22);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h3_proof_slow_kernels_22_to_24() {
+    slow_kernels(22..25);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h3_proof_slow_kernels_25() {
+    slow_kernels(25..26);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h3_proof_slow_kernels_from_26() {
+    slow_kernels(26..cases::TITLES.len() as u32);
 }
 fn slow_kernels(tickets: std::ops::Range<u32>) {
     let list = |name: &str| {
@@ -2958,7 +2974,8 @@ fn r163_s1_proof_bugs_of_ticket_23_third() {
 /// Ticket 24. "a copy finds no room" was a bug of the reference itself, found by this ticket.
 #[rustfmt::skip]
 const PAGING: [Bug; 21] = [
-    ("a full disk stops the machine", "let Some(d) = room() else { break };", "let d = room().unwrap();", 24),
+    ("a full disk stops the machine", "let Some(d) = room() else { full = true; continue };", "let d = room().unwrap();", 24),
+    ("each page that comes back starts the time again", "0x54494D45, 0, DUE, 0", "0x54494D45, 0, time() + 10_000, 0", 24),
     ("a copy finds no room", "while spare() < need { let was = spare(); evict(); if spare() <= was { break } }", "let _ = need;", 24),
     ("no page goes to the disk", "if ROOM > 0 && NEST == 0 { if spare() < FEW { evict() }", "if ROOM > 0 && NEST == 0 {", 24),
     ("a call that points to the disk is a bad address", "while i < len { if user(root, at.wrapping_add(i), need).is_none()", "while i < len { if slot(root, at.wrapping_add(i), false).is_none_or(|s| away(unsafe { *s })) || user(root, at.wrapping_add(i), need).is_none()", 24),
@@ -2972,8 +2989,7 @@ const PAGING: [Bug; 21] = [
     ("mprotect loses the page on the disk", "if away(*s) { *s >> 10 << 10 | ASKED | AWAY | to }", "if away(*s) { ASKED | to }", 24),
     ("a changed page keeps its old place", "if p >= RAM && USERS[(p - RAM) >> 12] == 1 { forget(p) }\n            *s = if mine(e)", "\n            *s = if USERS[(p.max(RAM) - RAM) >> 12] == 1 || mine(e)", 24),
     ("a closed page comes back open", "*e = d << 10 | AWAY | ASKED | rights(*e); free(q) };", "*e = d << 10 | AWAY | ASKED | R | W; free(q) };", 24),
-    ("only the first copy lets a page go", "if USERS[k] > 1 { for j in 0..MAX", "if false { for j in 0..MAX", 24),
-    ("a full disk ends the program that only reads", "    if again { for k in 0..PLACE.len() { forget(RAM + (k << 12)) } }", "    if again { return None }", 24),
+    ("a page in memory keeps its place on a full disk", "    if again { for k in 0..PLACE.len() {\n&&\nelse { full = true; continue };", "    if again { return None } if again { for k in 0..PLACE.len() {\n&&\nelse { break };", 24),
     ("half of the page comes back", "copy(PROCS[s].root, BUFFER + 4096, 0, p, 4096); (PINS, PIN)", "copy(PROCS[s].root, BUFFER + 4096, 0, p, 2048); (PINS, PIN)", 24),
     ("the wrong page of a batch is written", "BUFFER + (n + 1) * 4096, 4096); n += 1", "BUFFER + (n / 31 * 30 + n % 31 + 1) * 4096, 4096); n += 1", 24),
     ("swap does not look past 7 sectors", "let c = (all - done).min(7);", "let c = (all - done).min(7); if done > 200 { break }", 24),
@@ -2993,15 +3009,20 @@ fn r163_s2_proof_linux_agrees_with_itself() {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r163_s2_proof_bugs_of_ticket_24_first() {
-    none_missed(24, &PAGING[0..7]);
+    none_missed(24, &PAGING[0..6]);
 }
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r163_s2_proof_bugs_of_ticket_24_second() {
-    none_missed(24, &PAGING[7..14]);
+    none_missed(24, &PAGING[6..12]);
 }
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r163_s2_proof_bugs_of_ticket_24_third() {
-    none_missed(24, &PAGING[14..21]);
+    none_missed(24, &PAGING[12..17]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r163_s2_proof_bugs_of_ticket_24_fourth() {
+    none_missed(24, &PAGING[17..]);
 }
