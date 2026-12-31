@@ -1690,10 +1690,19 @@ fn r157_h3_proof_slow_kernels_25() {
 }
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
-fn r157_h3_proof_slow_kernels_from_26() {
-    slow_kernels(26..cases::TITLES.len() as u32);
+fn r157_h3_proof_slow_kernels_from_26_first() {
+    slow_kernels_with(26..cases::TITLES.len() as u32, 0..1);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r157_h3_proof_slow_kernels_from_26_second() {
+    slow_kernels_with(26..cases::TITLES.len() as u32, 1..2);
 }
 fn slow_kernels(tickets: std::ops::Range<u32>) {
+    slow_kernels_with(tickets, 0..2);
+}
+/// `which` of the two seeds: a proof has 300 seconds, and one with both came too near.
+fn slow_kernels_with(tickets: std::ops::Range<u32>, which: std::ops::Range<usize>) {
     let list = |name: &str| {
         std::env::var(name)
             .ok()
@@ -1706,7 +1715,8 @@ fn slow_kernels(tickets: std::ops::Range<u32>) {
         vec![
             "g6".into(),
             seeds(std::env::var("SDB_OS_SEED").ok())[3].clone(),
-        ]
+        ][which]
+            .to_vec()
     });
     let server = fs::read_to_string(reference().join(SOURCES[1])).unwrap();
     let slow = slow();
@@ -2771,7 +2781,7 @@ fn r164_q2_proof_bugs_of_ticket_26_second() {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r164_q2_proof_bugs_of_ticket_26_third() {
-    none_missed_in_three(&WHOLE[4..6]);
+    none_missed_in_three(&WHOLE[4..5]);
 }
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
@@ -2786,7 +2796,7 @@ fn r164_q2_proof_bugs_of_ticket_26_fifth() {
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r164_q2_proof_bugs_of_ticket_26_sixth() {
-    none_missed_in_three(&WHOLE[10..12]);
+    none_missed_in_three(&WHOLE[10..11]);
 }
 #[test]
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
@@ -2797,6 +2807,17 @@ fn r164_q2_proof_bugs_of_ticket_26_seventh() {
 #[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
 fn r164_q2_proof_bugs_of_ticket_26_eighth() {
     none_missed_in_three(&WHOLE[14..15]);
+}
+/// The two that may need all three checks have a proof of their own.
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q2_proof_bugs_of_ticket_26_ninth() {
+    none_missed_in_three(&WHOLE[5..6]);
+}
+#[test]
+#[ignore = "needs the sdb-os image; scripts/os-proofs.sh"]
+fn r164_q2_proof_bugs_of_ticket_26_tenth() {
+    none_missed_in_three(&WHOLE[11..12]);
 }
 /// Ticket 26: what may differ after a power cut, and what may not.
 #[test]
