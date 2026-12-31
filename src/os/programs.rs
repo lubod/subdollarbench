@@ -632,6 +632,8 @@ pub enum Step {
     },
     /// Uses every page of its data and bss, and 180 KiB of stack.
     Touch,
+    /// Tickets 21 and later (`hard.rs`).
+    Hard(super::hard::Hard),
     /// Ticket 12: one call on the open file in `slot`.
     Open {
         slot: u64,
@@ -997,6 +999,7 @@ impl Step {
             Ptr::At(a) => format!("{a:#x}"),
         };
         match self {
+            Step::Hard(h) => h.story(),
             Step::Say(t) => format!("prints {} bytes", t.len()),
             Step::Mix { rounds, .. } => {
                 format!("computes in 12 registers for {rounds} rounds and prints the result")
@@ -1223,6 +1226,7 @@ impl Step {
             Step::Relay { rounds, seed } => format!("o.s(b\"relay \").d(relay({rounds}, {seed}) as isize).end();"),
             Step::ChurnShared { len, times } => format!("o.s(b\"shared churn \").d(churn_shared({len}, {times}) as isize).end();"),
             Step::Message(m) => m.code(),
+            Step::Hard(h) => h.code(),
             Step::Blocks(b) => b.code(),
             Step::Look(names) => format!("look(&mut o, &[{}]); o.end();", strings(names)),
             Step::Clear(names) => format!("cleared(&mut o, &[{}]);", strings(names)),
@@ -1345,8 +1349,12 @@ fn source(steps: &[Step], rng: &mut Rng) -> String {
     } else {
         String::new()
     };
+    let hard = match steps.iter().any(|s| matches!(s, Step::Hard(_))) {
+        true => super::hard::USES,
+        false => "",
+    };
     format!(
-        "{}{}{messages}#[no_mangle]\nextern \"C\" fn umain(sp: *const usize) -> ! {{\n    let mut o = Line {{ b: [0; 256], n: 0 }};\n    let me = name(sp);\n{main}    loop {{}}\n}}\n",
+        "{}{hard}{}{messages}#[no_mangle]\nextern \"C\" fn umain(sp: *const usize) -> ! {{\n    let mut o = Line {{ b: [0; 256], n: 0 }};\n    let me = name(sp);\n{main}    loop {{}}\n}}\n",
         HEAD,
         parts.join("")
     )

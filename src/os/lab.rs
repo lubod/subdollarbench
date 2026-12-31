@@ -87,6 +87,7 @@ impl Lab {
         lab.put("screen.py", super::given::SCREEN_PY.as_bytes())?;
         lab.put("lib/lab.rs", super::programs::LAB.as_bytes())?;
         lab.put("lib/talk.rs", super::programs::TALK.as_bytes())?;
+        lab.put("lib/hard.rs", super::hard::LIBRARY.as_bytes())?;
         lab.put("prog.ld", super::given::PROG_LD.as_bytes())?;
         lab.put("ws/link.ld", super::given::LINK_LD.as_bytes())?;
         lab.put("ws/prog.ld", super::given::PROG_LD.as_bytes())?;

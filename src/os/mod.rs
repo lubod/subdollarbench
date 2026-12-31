@@ -7,6 +7,7 @@
 //! new flake bar.
 
 pub mod cases;
+pub mod hard;
 pub mod lab;
 pub mod programs;
 
@@ -37,11 +38,13 @@ pub mod given {
 
 /// The rules version of sdb-os runs. **Not frozen yet**: nothing graded under
 /// `os.*` is published.
+/// - os.3 (R162): phase 5, tickets 21 and later. Tickets 0-20 are those of os.2
+///   (`r161_e1_the_old_tickets_did_not_change`), so careers of os.2 may go on into it.
 /// - os.2 (R154): the harness's file server checks its registers (ticket 12); a
 ///   failed boot stays in the later checks of its ticket; no order or time of
 ///   tickets 5, 8, 10, 11 and 13 rests on what the prompts don't promise.
 /// - os.1: the pilot of 2026-12-29 (DECISIONS #68-#70).
-pub const RULES_VERSION: &str = "os.2";
+pub const RULES_VERSION: &str = "os.3";
 
 /// The image the model works in and the kernel is graded in (`Dockerfile.os`).
 pub const IMAGE: &str = "subdollar-sandbox-os";

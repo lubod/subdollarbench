@@ -87,6 +87,8 @@ FLAGS = ["--edition", "2021", "-Copt-level=2", "-Cpanic=abort", "--target", TARG
 USES_LAB = ["--extern", f"lab={LAB}/lib/liblab.rlib"]
 # A program that uses messages has a twin for Linux, which has no such calls.
 TALKS = "use talk::*;"
+# One of tickets 21 and later.
+HARD = "use hard::*;"
 
 
 def library(name, out, *flags):
@@ -100,6 +102,7 @@ def libraries():
     library("lab", "liblab.rlib")
     library("talk", "libtalk-kernel.rlib", *USES_LAB)
     library("talk", "libtalk-twin.rlib", *USES_LAB, "--cfg", "twin")
+    library("hard", "libhard.rlib", *USES_LAB)
 
 
 def build(work):
@@ -108,10 +111,12 @@ def build(work):
     programs of one name in two boots would overwrite each other's."""
     number, name = work
     base = f"{LAB}/programs/{name}"
-    talks = TALKS in open(base + ".rs").read()
+    text = open(base + ".rs").read()
+    talks = TALKS in text
+    hard = ["--extern", f"hard={LAB}/lib/libhard.rlib"] if HARD in text else []
     for elf, talk in [(base + ".elf", "kernel")] + ([(base + ".twin", "twin")] if talks else []):
         r = subprocess.run(
-            ["rustc", "--crate-name", f"program{number}", *FLAGS, *USES_LAB, *(["--extern", f"talk={LAB}/lib/libtalk-{talk}.rlib"] if talks else []),
+            ["rustc", "--crate-name", f"program{number}", *FLAGS, *USES_LAB, *(["--extern", f"talk={LAB}/lib/libtalk-{talk}.rlib"] if talks else []), *hard,
              "-Clink-arg=-s", f"-Clink-arg=-T{LAB}/prog.ld", base + ".rs", "-o", elf],
             capture_output=True, text=True)
         if r.returncode:
@@ -127,8 +132,13 @@ def linux(group):
         elf = base + (".twin" if os.path.exists(base + ".twin") else ".elf")
         # argv[0] is the name before the first dot; the rest numbers the case.
         pressed = open(base + ".keys", "rb") if os.path.exists(base + ".keys") else None
-        out, how = limited(["qemu-riscv64", "-0", name.split(".")[0], elf], 30,
-                           None if folder == "-" else f"{LAB}/{folder}", keys=pressed)
+        # The emulator can hang when a program with threads copies itself (a lock of its
+        # own stays taken in the copy). Those programs make their files anew: once more.
+        for seconds in [15, 30, 30] if HARD in open(base + ".rs").read() else [30]:
+            out, how = limited(["qemu-riscv64", "-0", name.split(".")[0], elf], seconds,
+                               None if folder == "-" else f"{LAB}/{folder}", keys=pressed)
+            if how != "hang":
+                break
         open(base + ".out", "wb").write(out)
         lines.append(f"{name} {how}")
     return "\n".join(lines)
