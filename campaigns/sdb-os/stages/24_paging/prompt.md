@@ -41,14 +41,15 @@ memory cannot hold, but not for all. Not everything is read one after the other:
 that moves a page for every 4 or 5 accesses is fast enough. A program
 
 - fills up to 75 MiB, then reads and changes pages here and there; three such programs one
-  after the other move more to the disk than it has room for;
+  after the other move more to the disk than it has room for, the last one alone: what is in
+  memory again needs its place there no more;
 - fills some, and 2 or 3 children write to most of their copies and look at them, twice;
 - keeps some in use while other areas are filled and given back over and over, also more in
   all than the disk has;
 - uses addresses in such areas for `write` and `read` on a pipe, `clock_gettime`, `wait4` and
   `rt_sigprocmask`, protects single pages, starts children all the while;
 - in one boot, with a disk of 10 MiB, has a child that wants more than memory and
-  disk together.
+  disk together, while the program looks at its own pages.
 
 One boot may take 30 seconds.
 

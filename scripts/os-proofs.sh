@@ -23,7 +23,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 common="$(git rev-parse --path-format=absolute --git-common-dir)"
 gates="$common/sdb-gates"
 lanes=1
-HEAVY='(ticket|passes)_(19|24|25|26)(_|$)|from_19$|to_26$|phase_5'
+HEAVY='(ticket|passes)_(19|24|25|26)(_|$)|kernels_(19_to_21|22_to_24|25|from_26)$|to_26$|phase_5'
 HEAVY_LANES=3
 results=""
 work=""
