@@ -890,6 +890,70 @@ struct BillingProxy {
     /// They were moved aside at this session's start, so they never make
     /// this session wait; the names are kept for the log.
     stale: Vec<String>,
+    /// R161 E3: tells the sidecar that this program is alive.
+    _alive: Option<Alive>,
+}
+
+/// R161 E3: an agent's container outlives a harness that is killed, and would
+/// spend on with nobody counting (2026-12-30). So the harness touches a file
+/// beside the bill every few seconds, and a second process in the sidecar ends
+/// the sidecar when the file has grown old. It is the agent's only way to the
+/// provider; no call gets through after that.
+struct Alive {
+    stop: Arc<AtomicBool>,
+}
+
+impl Alive {
+    const EVERY_SECS: u64 = if cfg!(test) { 1 } else { 5 };
+    /// Looks at the file every so many seconds; so many looks in a row must
+    /// find it older than `OLD_SECS`. A pause of the whole machine ends for
+    /// both sides at once, and the harness touches the file before the next look.
+    const LOOKS: u32 = 3;
+    const OLD_SECS: u64 = if cfg!(test) { 3 } else { 15 };
+
+    fn start(sidecar: &str, log: &std::path::Path) -> Self {
+        let file = PathBuf::from(format!("{}.alive", log.display()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let touch = |file: &std::path::Path| {
+            let _ = std::fs::write(file, chrono::Utc::now().to_rfc3339());
+        };
+        touch(&file);
+        let ended = stop.clone();
+        std::thread::spawn(move || {
+            let mut last = Instant::now();
+            while !ended.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(200));
+                if last.elapsed() >= Duration::from_secs(Self::EVERY_SECS) {
+                    touch(&file);
+                    last = Instant::now();
+                }
+            }
+        });
+        // SIGINT: the only signal that Python, as the container's first
+        // process, answers.
+        let watch = format!(
+            "n=0; while sleep {}; do t=$(stat -c %Y /billed/billed.jsonl.alive 2>/dev/null || echo 0); \
+             if [ $(($(date +%s) - t)) -gt {} ]; then n=$((n + 1)); else n=0; fi; \
+             if [ $n -ge {} ]; then echo 'the harness is gone: no more calls' > /proc/1/fd/2; kill -INT 1; fi; done",
+            Self::EVERY_SECS,
+            Self::OLD_SECS,
+            Self::LOOKS
+        );
+        let ok = Command::new("docker")
+            .args(["exec", "-d", sidecar, "sh", "-c", &watch])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !ok {
+            eprintln!("[BILLING] {sidecar}: no watch over this program; an agent could outlive it");
+        }
+        Self { stop }
+    }
+}
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -963,6 +1027,7 @@ impl BillingProxy {
                 start_offset,
                 url: String::new(),
                 stale,
+                _alive: None,
             });
         }
         let Some(net) = network else {
@@ -979,6 +1044,7 @@ impl BillingProxy {
                 start_offset,
                 url: String::new(),
                 stale,
+                _alive: None,
             });
         };
         let Some(id) = net.strip_prefix("subdollar-net-") else {
@@ -989,6 +1055,7 @@ impl BillingProxy {
                 start_offset,
                 url: String::new(),
                 stale,
+                _alive: None,
             });
         };
         let mgr = crate::sandbox::docker::SandboxManager::with_id(id);
@@ -1001,12 +1068,15 @@ impl BillingProxy {
                 anyhow!("billing proxy sidecar did not start on {net}; see its container log")
             }
         })?;
+        let name = mgr.egress_proxy_name();
+        let alive = Alive::start(&name, &log);
         Ok(Self {
-            name: mgr.egress_proxy_name(),
+            name,
             log,
             start_offset,
             url,
             stale,
+            _alive: Some(alive),
         })
     }
 

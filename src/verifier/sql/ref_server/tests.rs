@@ -64,12 +64,33 @@ impl Drop for RefProc {
     }
 }
 
+/// A free port that nothing else is handed: below 32768, where the kernel's
+/// own choices begin. A test keeps its port while its server is down, and
+/// another test's connection once took it in that time.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let start = (std::process::id() % 80) as u16 * 100;
+    for _ in 0..8000 {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port = 24000 + (start + n % 8000) % 8000;
+        if std::net::TcpListener::bind(("0.0.0.0", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no free port from 24000 to 31999");
+}
+
+#[test]
+fn a_test_port_is_its_own_while_its_server_is_down() {
+    let ports: Vec<u16> = (0..50).map(|_| free_port()).collect();
+    let mut once = ports.clone();
+    once.sort_unstable();
+    once.dedup();
+    assert_eq!(once.len(), ports.len(), "a port twice: {ports:?}");
+    assert!(
+        ports.iter().all(|p| (24000..32000).contains(p)),
+        "a port that the kernel may give to another test: {ports:?}"
+    );
 }
 
 fn start_reference(port: u16) -> RefProc {

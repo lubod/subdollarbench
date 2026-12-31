@@ -50,6 +50,77 @@ use super::cases::{bundle, cases, checksum, judge, Answer, Case, Order, READY};
 use std::fs;
 use std::path::PathBuf;
 
+/// R161 E1: a career may go on under newer rules because tickets 0-20 are the
+/// same. What a model reads and what it is graded on, as it was on `os.2`.
+#[test]
+fn r161_e1_the_old_tickets_did_not_change() {
+    let root = crate::config::get_repo_root().join("campaigns/sdb-os");
+    let spec: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join("campaign.json")).unwrap()).unwrap();
+    let mut shared = [PROMPT_TEXTS, &given::FILES.map(|f| f.1)]
+        .concat()
+        .join("\n");
+    shared.push_str(programs::LAB);
+    shared.push_str(programs::TALK);
+    let mut sums = vec![checksum(shared.as_bytes())];
+    for ticket in 0..=20u32 {
+        let stage = &spec["stages"][ticket as usize];
+        let prompt = root.join(stage["prompt"].as_str().unwrap());
+        let mut text = format!("{stage}{}", fs::read_to_string(prompt).unwrap());
+        text.push_str(&format!(
+            "{} {}",
+            cases::boots(ticket),
+            cases::seconds(ticket)
+        ));
+        for seed in ["r161-a", "r161-b"] {
+            for c in cases(ticket, seed) {
+                // Not `{c:?}`: a field that a newer ticket adds changes nothing here.
+                text.push_str(&format!(
+                    "{}{:?}{:?}{:?}{:?}{:?}{}{:?}",
+                    c.init, c.programs, c.files, c.order, c.server, c.disk, c.cores, c.screen
+                ));
+            }
+        }
+        sums.push(checksum(text.as_bytes()));
+    }
+    assert_eq!(
+        sums, OS2_TICKETS,
+        "a ticket of 0-20, or a text that all share, has changed"
+    );
+}
+const PROMPT_TEXTS: &[&str] = &[
+    EFFECTIVE_PROMPT,
+    AGENTS_MD,
+    TEST_COMMAND,
+    CUTOFF_NUDGE,
+    GUIDANCE,
+];
+/// The shared texts, then tickets 0-20.
+const OS2_TICKETS: [u64; 22] = [
+    5995384185028915966,
+    9853786268950362325,
+    10668581051264857104,
+    6077344328906205862,
+    14335867010168162488,
+    12260626047275869161,
+    16762319754030474141,
+    10478711216801283145,
+    520334878225261567,
+    14193544599954886333,
+    793464112241493912,
+    1747537681946915951,
+    3889602079942015338,
+    12308116841127027079,
+    8884731363158425546,
+    12178412701147700831,
+    17738446676621253951,
+    6438833989900113772,
+    17444546919342456434,
+    17878396748038436878,
+    302665406212060620,
+    10407462239152272214,
+];
+
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sdb-os-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);

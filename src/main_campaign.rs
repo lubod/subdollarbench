@@ -632,6 +632,7 @@ pub async fn run(
     }
     let runs_dir = RunArchiver::resolve_runs_dir();
     let mut refork_info: Option<campaign::ReforkInfo> = None;
+    let mut continued_rules: Option<String> = None;
 
     let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S").to_string();
     let model_tag = model.replace(['/', ':'], "_");
@@ -676,6 +677,14 @@ pub async fn run(
                 .ok()
                 .and_then(|t| serde_json::from_str::<campaign::LadderState>(&t).ok());
             let phase = phase.expect("a chain implies a phase");
+            let rules = campaign::rules_version_of(&lc.spec.task);
+            let from = campaign::chain_rules(&lc.spec, &rollup.rules_version, phase, rules);
+            if from != rules {
+                println!(
+                    "[CONTINUE] rules {from} go on under {rules}: the older tickets did not change"
+                );
+                continued_rules = Some(from.to_string());
+            }
             let mut state = campaign::validate_chain(
                 &rollup,
                 state.as_ref(),
@@ -683,7 +692,7 @@ pub async fn run(
                 &model,
                 &harness.to_string(),
                 &effort,
-                campaign::rules_version_of(&lc.spec.task),
+                from,
                 launch_image.as_deref(),
                 budget_usd,
                 wall_min.unwrap_or(0),
@@ -1173,6 +1182,7 @@ pub async fn run(
     }
 
     rollup.refork = refork_info.clone();
+    rollup.continued_rules = continued_rules;
     // R54 F1: the board badges and never ranks these.
     rollup.rehearsal = rehearsal;
     rollup.smoke = smoke;
@@ -1969,6 +1979,7 @@ mod tests {
             grading_wait_s: 0.0,
             harness_fault: None,
             refork: None,
+            continued_rules: None,
             rehearsal: false,
             smoke: false,
         }
@@ -2200,6 +2211,7 @@ mod tests {
                 phases: Vec::new(),
                 leftover_retry: false,
                 bill_cap_usd: None,
+                continues: Vec::new(),
             },
             root: dir.clone(),
         };
