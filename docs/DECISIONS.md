@@ -1666,3 +1666,30 @@ merge and push it when its checks pass, and start the long check.
 - **An `os.2` career does go on** (tried at $0 on a copy of Luna's first one, without a model):
   phase 5 takes it under `os.3` on the new image, tickets 0-20 still pass, 21, 22,
   23 and 25 fail as long as nobody has written them, and 24 and 26 wait for 22 and 25.
+
+## 76. The paid pilot of sdb-os phase 5 (2027-01-01)
+
+Operator, 2027-01-01: "ano, spusti piatu fázu a pošli commity na GitHub": phase 5 after career 1
+of three models, at most $2.97.
+
+| Model | Tickets 21-26 won | Points of 30 | Career of 82 | Billed |
+|---|---|---:|---:|---:|
+| DeepSeek V4.1 Flash | 21, 22, 23, 25 | 20 | 68 | $0.97 |
+| GPT-6 Luna | 21, 22 | 10 | 62 | $0.95 |
+| Mistral 5 Nano | none | 0 | 39.8 | $0.99 |
+
+- **No harness fault.** Every failed ticket was read: each is the kernel's own. All three phases
+  are complete, $2.90 in all, between 47 min and 1 h 41 min.
+- **The best model got 67 %** of the phase; 60-80 % was the aim. One career a model, so it says
+  little yet about single tickets.
+- **Nobody won 24 and nobody reached 26.** In 24 both stronger models passed every older ticket
+  and failed the ticket's own boots. 26 waited for 19 (DeepSeek), for 25 (Luna), and for money (Mistral).
+- **Money is what runs out:** Luna and Mistral spent their whole share on every new ticket.
+- **R167-1: leftover money is cut too small.** Luna had $0.18 left, shared among four lost
+  tickets: three tries of $0.04, each of which ended in the middle of an edit with a kernel
+  that does not build. DeepSeek's one try of $0.08 ended the same way.
+- **R167-2: an older ticket gets no second try.** `leftover_next` looks only at the phase's own
+  tickets (`src/campaign.rs:4088`), so DeepSeek's 19, lost again at the start of the phase, kept
+  26 shut although money was left.
+- **R167-3: the hints name the wrong points.** They show a ticket's `tier`
+  (`src/campaign.rs:3306`), "1 pts" for ticket 26, which counts 5. No score depends on it.
