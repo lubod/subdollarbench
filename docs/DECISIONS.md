@@ -1693,3 +1693,28 @@ of three models, at most $2.97.
   26 shut although money was left.
 - **R167-3: the hints name the wrong points.** They show a ticket's `tier`
   (`src/campaign.rs:3306`), "1 pts" for ticket 26, which counts 5. No score depends on it.
+
+## 77. Phase 5 after careers 2 and 3 of two models (2027-01-01)
+
+Operator, 2027-01-01: "ano, spusti ich a pošli záznam na GitHub": phase 5 after careers 2 and 3
+of DeepSeek V4.1 Flash and GPT-6 Luna, at most $3.96. Billed $3.85, no harness fault.
+
+| Career | Tickets 21-26 won | Points of 30 | Career of 82 |
+|---|---|---:|---:|
+| DeepSeek 1 / 2 / 3 | 21 22 23 25 / 21 22 / 21 22 25 26 | 20 / 10 / 20 | 68 / 62 / 72, mean 67.3 |
+| Luna 1 / 2 / 3 | 21 22 / 22 / none | 10 / 5 / 0 | 62 / 51.2 / 40, mean 51.1 |
+| Mistral 1 | none | 0 | 39.8 |
+
+- **Mistral's careers 2 and 3 have no phase 5:** in career 3 every new ticket waits for a lost
+  one, in career 2 three of the six do.
+- **Tickets, of the seven careers:** 21 won by 4, 22 by 5, 23 by 1, 25 by 2. 26 was reached once
+  and won (DeepSeek 3). **24 was tried five times and never won**: three times the first boot
+  that fills memory and disk failed, twice only the fifth, with `mprotect` on pages that are away.
+- **DeepSeek 2 lost ticket 25 though SQLite ran:** the boot of ticket 19 that it lost was run again
+  on the saved kernel, for $0. It hangs 7 of 7 times, also with 60 seconds (2 of 2); the kernel
+  before that ticket passes it 3 of 3 times.
+- **Luna 3 lost the phase to an old bug of its own:** the kernel it began with fails ticket 17 in
+  one of eight boots, on both seeds tried, and had passed it once by luck. Tickets 22 and 23
+  passed their own boots and were lost to 17. So this career says little about the new tickets.
+- **R167-4: "broke ticket 17" was not true there.** The harness does not look whether the kernel
+  before the change fails the same boot, and the model looks for the fault in its new code.
