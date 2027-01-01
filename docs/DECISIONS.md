@@ -1718,3 +1718,15 @@ of DeepSeek V4.1 Flash and GPT-6 Luna, at most $3.96. Billed $3.85, no harness f
   passed their own boots and were lost to 17. So this career says little about the new tickets.
 - **R167-4: "broke ticket 17" was not true there.** The harness does not look whether the kernel
   before the change fails the same boot, and the model looks for the fault in its new code.
+
+## 78. sdb-os stays at `os.3` (2027-01-01)
+
+Operator, 2027-01-01: "ano, zapíš opravy do kola 167 a pošli záznam na GitHub", to: keep the rules
+`os.3` as they are, write the four repairs into the draft of round 167, and push the record.
+
+- **Frozen:** tickets 0-26, their limits, and how a phase shares its money. Ticket 24 stays
+  although nobody has won it yet.
+- **Why:** the four faults meet every model alike, and a change would make the seven careers with
+  phase 5 incomparable with later ones.
+- **More models may run on `os.3`**, each on the operator's word: at most $4.95 a career.
+- Round 167 is a draft for `os.4`. It opens only when the operator wants a new version.

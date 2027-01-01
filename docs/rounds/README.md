@@ -166,3 +166,4 @@ in `archive/TODO_CAMPAIGNS-to-2026-10-22.md`.
 | [164](164.md) | sdb-os, tickets 25 and 26: an unchanged SQLite, and the power goes while it works | merged |
 | [165](165.md) | sdb-os: how fast a kernel is, shown beside its points | merged |
 | [166](166.md) | sdb-os: every slow boot gets a second try | merged |
+| [167](167.md) | sdb-os, for the next version: lost tickets get a real second chance | draft |
