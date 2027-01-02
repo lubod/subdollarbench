@@ -1730,3 +1730,22 @@ Operator, 2027-01-01: "ano, zapíš opravy do kola 167 a pošli záznam na GitHu
   phase 5 incomparable with later ones.
 - **More models may run on `os.3`**, each on the operator's word: at most $4.95 a career.
 - Round 167 is a draft for `os.4`. It opens only when the operator wants a new version.
+
+## 79. Kimi K3.2 Flash on sdb-os, one career (2027-01-01)
+
+Operator, 2027-01-01: "spusti sdb-os pre Kimi K3.2 Flash": one career on `os.3`, phases 1-5, at
+effort high, at most $4.95. The model check passed first ($0.003).
+
+| Phase | Points | Lost |
+|---|---:|---|
+| 1-3 | 32 of 32 | nothing; ticket 6 on its second try |
+| 4 | 12 of 20 | 18, 20 |
+| 5 | 0 of 30 | 21, 22, 23, 25; 24 and 26 waited for 22 and 25 |
+
+- **44 of 82 points, $3.61 billed, 4 h 6 min, no harness fault.** Each lost ticket was read:
+  the faults are the kernel's. First careers of the others: DeepSeek 68, Luna 62, Mistral 39.8.
+- **One career does not place it against Luna**, whose three careers gave 62, 51.2 and 40. All
+  three of DeepSeek's are above it (62-72).
+- **Leftover money again:** four second tries of $0.03-0.06 in phase 5, none passed, two did not
+  build. With the earlier ones that is 0 of 19 (round 167). In phase 2 a second try with up to
+  $0.14 won ticket 6 back and opened three more tickets.
